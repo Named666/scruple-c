@@ -64,5 +64,18 @@ int main(void)
     print_hex(address_hash, sizeof address_hash); putchar('\n');
     xsl_sqi_secret_key_wipe(hd_secret);
     memset(address_hash, 0, sizeof address_hash);
+
+    static const char mnemonic12[] =
+        "abandon abandon abandon abandon abandon abandon abandon abandon "
+        "abandon abandon abandon about";
+    if (!xsl_wallet_keypair_from_mnemonic(mnemonic12, "", 0, hd_public,
+                                          hd_secret, address_hash)) {
+        fputs("12-word mnemonic wallet key derivation failed\n", stderr);
+        return 1;
+    }
+    print_hex(hd_public, sizeof hd_public); putchar(' ');
+    print_hex(address_hash, sizeof address_hash); putchar('\n');
+    xsl_sqi_secret_key_wipe(hd_secret);
+    memset(address_hash, 0, sizeof address_hash);
     return 0;
 }
