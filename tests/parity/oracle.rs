@@ -41,9 +41,9 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(snapshots.join(";"));
     }
-    if mode == "rbf_policy_fixture" {
+    if mode == "rbf_policy_fixture" || mode == "dsproof_fixture" {
         use scruple::crypto::{address_hash_from_pubkey, generate_keypair_from_seed, multisig_address_hash, sign_message};
-        use scruple::types::{rbf_shrink_sighash, RbfShrinkProof, TxBump};
+        use scruple::types::{rbf_shrink_sighash, DoubleSpendProof, RbfShrinkProof, TxBump};
         let (sender, sender_secret) = generate_keypair_from_seed([0x42; 32]);
         let (recipient, recipient_secret) = generate_keypair_from_seed([0x43; 32]);
         let sender_hash = address_hash_from_pubkey(&sender);
@@ -87,7 +87,8 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
              vec![pay(old_value),
                   Output::new_v1(sender_hash, 99_950_000)], &coins[..])
         } else {
-            let value = if input == "rate" { 99_989_999 } else { 99_950_000 };
+            let value = if input == "below_relay" { 99_999_999 }
+                        else if input == "rate" { 99_989_999 } else { 99_950_000 };
             (vec![point(1)], vec![pay(value)], &coins[..1])
         };
         let tx = signed(inputs, outputs, spent);
@@ -121,6 +122,36 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         if multi {
             chain.add_to_mempool(second.clone()).expect("second initial spend");
+        }
+        if mode == "dsproof_fixture" {
+            let mut conflicting_tx = if matches!(input, "same" | "superseded") {
+                old.clone()
+            } else { bump.tx.clone() };
+            if input == "forged_sig" {
+                let sig = sign_message(&sender_secret, &[0x88; 32]).unwrap();
+                conflicting_tx.auth[0] = TxAuth::SingleSig { pubkey: sender, sig };
+            }
+            if input == "dead" { chain.mine_one_block(sender_hash, rx).expect("consume old input"); }
+            let original_txid = if input == "wrong" { [0xa5; 32] }
+                                else if input == "superseded" {
+                                    chain.add_rbf_bump(bump.clone()).expect("valid fee replacement").0
+                                } else { old_id };
+            let proof = DoubleSpendProof { original_txid, conflicting_tx,
+                outpoint: point(if input == "unbound" { 2 } else { 1 }) };
+            let expected = match chain.add_dsproof(proof.clone()) {
+                Ok(true) => {
+                    assert!(chain.has_dsproof_for_tx(&original_txid));
+                    assert!(!chain.add_dsproof(proof.clone()).unwrap());
+                    "accept"
+                }
+                Ok(false) => "ignore",
+                Err(_) => "reject",
+            };
+            let first = if input == "no_conflict" { "-".into() } else { hex::encode(old.to_bytes()) };
+            let replacement = if input == "superseded" { hex::encode(bump.to_bytes()) } else { "-".into() };
+            return Ok(format!("{} {} {} {} {} {} {}", expected, hex::encode(sender_hash),
+                hex::encode(coins[0].txid), hex::encode(coins[1].txid), first, replacement,
+                hex::encode(proof.to_bytes())));
         }
         let expected = match chain.add_rbf_bump(bump.clone()) {
             Ok((_, fee, replaced)) => {
@@ -357,6 +388,10 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "dsproof" => {
+            let proof = scruple::types::DoubleSpendProof::from_bytes(&buf)?;
+            hex::encode(proof.to_bytes())
+        },
         "bump" => {
             use scruple::types::{rbf_shrink_sighash, TxBump};
             let bump = TxBump::from_bytes(&buf)?;

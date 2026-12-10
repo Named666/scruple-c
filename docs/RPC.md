@@ -66,8 +66,12 @@ the replacement, then relays the original `TxBump` bundle to connected peers.
 
 The result gives `txid`, `fee`, `bytes`, and the ordered `replaced_txids`.
 The official Rust wallet’s `bump-fee` command works against this local RPC.
-`dsproofs` and double-spend alerts remain unimplemented in C; they are
-separate from rejecting an unauthorized replacement.
+`dsproofs` lists active double-spend proofs received and verified from peers.
+Each row identifies the outpoint, original transaction and conflicting
+transaction. Affected pending transactions set `double_spend_detected`,
+and `info` reports the total. C clears outdated proofs when their exact
+inputs no longer match the accepted chain. This slice does not originate
+new proofs from local conflicting transactions.
 
 ### Read wallet transaction history
 

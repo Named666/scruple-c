@@ -47,6 +47,7 @@ struct XslRpc {
     XslRpcPeerCount peer_count;
     XslRpcReadPool read_pool;
     XslRpcReadTx read_tx;
+    XslRpcReadProofs read_proofs;
     XslRpcSubmitTx submit_tx;
     XslRpcSubmitBump submit_bump;
     XslRpcSubmitBlock submit_block;
@@ -410,6 +411,7 @@ static int info(XslRpc *rpc, Output *out)
     if (ok && rpc->read_pool)
         ok = rpc->read_pool(rpc->store, add_saturating(tip.height, 1), NULL, &pool_len, &pool_bytes);
     int indexed = xsl_store_has_txindex(rpc->store);
+    size_t proof_count = rpc->read_proofs ? rpc->read_proofs(NULL, 0) : 0;
     if (!xsl_store_read_end(rpc->store) || !ok) return 0;
     uint32_t bits = xsl_next_target(rpc->net, history, n);
     char tip_hex[65], genesis_hex[65];
@@ -423,10 +425,10 @@ static int info(XslRpc *rpc, Output *out)
                ",\"utxo_count\":%" PRIu64 ",\"pruned_below_height\":0,\"next_target_bits\":\"0x%08" PRIx32
                "\",\"connected_peers\":%zu,\"ban_count\":0,\"network\":\"%s\",\"coinbase_maturity\":%u"
                ",\"block_reward\":%" PRIu64 ",\"dust_floor\":5000,\"txindex\":%s"
-               ",\"clock_skew_warnings\":0,\"dsproof_count\":0,\"peers\":[",
+               ",\"clock_skew_warnings\":0,\"dsproof_count\":%zu,\"peers\":[",
                tip.height, best.height, tip_hex, genesis_hex, pool_len, pool_bytes,
                utxos, bits, peers_connected, network, (unsigned)params->coinbase_maturity,
-               XSL_BLOCK_SUBSIDY, indexed ? "true" : "false");
+               XSL_BLOCK_SUBSIDY, indexed ? "true" : "false", proof_count);
     qsort(peers, count, sizeof peers[0], peer_order);
     for (size_t i = 0; i < count; ++i) {
         if (i) print(out, ",");
@@ -585,7 +587,8 @@ static int append_tx(Output *out, const uint8_t *bytes, size_t len, size_t index
         print(out, "],\"fee\":%" PRIu64 ",\"fee_per_byte\":%.17g", fee, (double)fee / (double)len);
     }
     if (pending || confirmed) {
-        print(out, ",\"double_spend_detected\":false,\"raw_hex\":\"");
+        print(out, ",\"double_spend_detected\":%s,\"raw_hex\":\"",
+              pending && pending->double_spend_detected ? "true" : "false");
         if (!reserve(out, 2*len + sizeof "\"}")) return 0;
         hexstr(bytes, len, out->p);
         out->p += 2*len;
@@ -1720,6 +1723,31 @@ static void get_mempool(Exchange *x)
     free(result);
 }
 
+static void get_dsproofs(Exchange *x)
+{
+    XslDsProofSummary *rows = malloc(XSL_MAX_DSPROOFS * sizeof *rows);
+    XslRpc *rpc = x->server;
+    size_t count = rows && rpc->read_proofs ? rpc->read_proofs(rows, XSL_MAX_DSPROOFS) : 0;
+    size_t cap = 128 + 256 * count;
+    char *buffer = rows ? malloc(cap) : NULL;
+    Output out = {.p = buffer, .left = cap, .ok = buffer && count <= XSL_MAX_DSPROOFS};
+    print(&out, "{\"ok\":true,\"result\":[");
+    for (size_t i = 0; out.ok && i < count; ++i) {
+        char original[65], conflict[65];
+        hexstr(rows[i].original_id, XSL_HASH_SIZE, original);
+        hexstr(rows[i].conflicting_id, XSL_HASH_SIZE, conflict);
+        const XslOutPoint *p = &rows[i].point;
+        print(&out, "%s{\"outpoint\":\"%" PRIu64 ":%" PRIu32 ":%" PRIu32
+                    "\",\"original_txid\":\"%s\",\"conflicting_txid\":\"%s\"}",
+                    i ? "," : "", p->height, p->tx_index, p->out_index, original, conflict);
+    }
+    print(&out, "]}");
+    if (out.ok) reply(x, "200 OK", "", buffer);
+    else error_reply(x, "200 OK", "", "Could not read double-spend proofs");
+    free(buffer);
+    free(rows);
+}
+
 static void handle(XslRpc *rpc, int fd)
 {
     int64_t now = millis();
@@ -1773,6 +1801,8 @@ static void handle(XslRpc *rpc, int fd)
         get_headers(&x, &params);
     } else if (method == XSL_RPC_JSON_MEMPOOL) {
         get_mempool(&x);
+    } else if (method == XSL_RPC_JSON_DSPROOFS) {
+        get_dsproofs(&x);
     } else if (method == XSL_RPC_JSON_INFO) {
         char *result = malloc(RESPONSE_MAX);
         if (result) {
@@ -1929,6 +1959,7 @@ static char *cookie_path(const char *database)
 
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
                       XslRpcPeerCount peer_count, XslRpcReadPool read_pool, XslRpcReadTx read_tx,
+                      XslRpcReadProofs read_proofs,
                       XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block, XslRpcSubmitBump submit_bump,
                       XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool,
                       XslRpcPoolHistory pool_history, char bound[6])
@@ -1948,6 +1979,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->peer_count = peer_count;
     rpc->read_pool = read_pool;
     rpc->read_tx = read_tx;
+    rpc->read_proofs = read_proofs;
     rpc->submit_tx = submit_tx;
     rpc->submit_bump = submit_bump;
     rpc->submit_block = submit_block;

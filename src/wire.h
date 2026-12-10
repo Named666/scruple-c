@@ -67,6 +67,16 @@ XslWireStatus xsl_tx_inspect(const uint8_t *data, size_t len, XslTxWire *out);
 /* Layout only; callers must enforce envelope byte limits, ownership signatures,
  * conflicts, replacement policy and fee checks before using a bump. */
 XslWireStatus xsl_tx_bump_inspect(const uint8_t *data, size_t len, XslTxBumpWire *out);
+typedef struct {
+    XslOutPoint point;
+    uint8_t original_id[32];
+    const uint8_t *conflicting_tx; /* Borrowed from the inspected payload. */
+    size_t tx_len;
+} XslDsProofWire;
+/* Canonical wire only. A parsed proof never authorizes an alert by itself. */
+XslWireStatus xsl_dsproof_inspect(const uint8_t *, size_t, XslDsProofWire *);
+/* Serialize an already inspected transaction span into a separate buffer. */
+size_t xsl_dsproof_encode(const XslDsProofWire *, uint8_t *, size_t);
 XslWireStatus xsl_block_inspect(const uint8_t *data, size_t len, XslBlockWire *out);
 
 #endif

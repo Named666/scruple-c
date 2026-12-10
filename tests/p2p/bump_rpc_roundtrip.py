@@ -123,6 +123,7 @@ def main(rust, binary, sync):
                     assert not got[1]["ok"] and "verification failed" in got[1]["error"], got
                     assert ids(port, token) == {old}
                     assert ids(ref, auth) == {old}
+                    wait_until(lambda: rpc(port, token, "info")["dsproof_count"] == 1)
 
                 with peer_session(p2p, tip, height=3) as (_, witness), \
                         capture_rpc(port, token, invalid_first) as (proxy, captured, failures):
@@ -136,7 +137,9 @@ def main(rust, binary, sync):
                     assert "Broadcasted Ownership-Proven FSS-RBF fee bump" in stdout
                     [(bundle, response)] = captured
                     assert response["result"]["replaced_txids"] == [old]
-                    assert receive(witness) == (12, bytes.fromhex(bundle))
+                    messages = [receive(witness), receive(witness)]
+                    assert (12, bytes.fromhex(bundle)) in messages
+                    assert sorted(kind for kind, _ in messages) == [12, 13]
 
                 [new] = ids(port, token)
                 assert new != old
