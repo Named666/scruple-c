@@ -2,7 +2,7 @@ use scruple::{
     chain::genesis_block,
     codec::{CodecError, Decoder},
     params::{Network, NetworkParams},
-    pow::genesis_randomx_seed,
+    pow::{bits_to_target, genesis_randomx_seed, next_target_bits, randomx_seed_height, target_to_bits, work_from_bits, U256},
     types::{Block, BlockHeader, Transaction},
 };
 use std::io::{self, BufRead};
@@ -37,6 +37,32 @@ fn run(mode: &str, input: &str) -> Result<String, CodecError> {
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "compact" | "work" => {
+            let bits = u32::from_be_bytes(buf.try_into().unwrap());
+            let value = if mode == "work" {
+                work_from_bits(bits)
+            } else {
+                bits_to_target(bits)
+            };
+            match value {
+                Ok(n) if mode == "work" => hex::encode(n.to_be_bytes()),
+                Ok(n) => format!("{} {:08x}", hex::encode(n.to_be_bytes()), target_to_bits(n)),
+                Err(_) => "bounds".to_string(),
+            }
+        }
+        "target" => format!("{:08x}", target_to_bits(U256::from_be_bytes(buf.as_slice().try_into().unwrap()))),
+        "epoch" => randomx_seed_height(u64::from_be_bytes(buf.try_into().unwrap())).unwrap_or(0).to_string(),
+        "lwma" => {
+            let network = [Network::Mainnet, Network::Testnet, Network::Devnet][buf[0] as usize];
+            let params = NetworkParams::for_network(network);
+            let mut d = Decoder::new(&buf[1..]);
+            let mut history = Vec::new();
+            while d.remaining() != 0 {
+                history.push(BlockHeader::decode(&mut d)?);
+            }
+            format!("{:08x}", next_target_bits(&params, &history))
+        }
+
         "varint" => {
             let mut d = Decoder::new(&buf);
             let v = d.read_varint()?;

@@ -18,17 +18,17 @@ int main(int argc, char **argv)
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
     const char *sources[] = {
-        "src/wire.c", "src/commitment.c", "vendor/blake3/blake3.c",
+        "src/wire.c", "src/commitment.c", "src/difficulty.c", "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
-        "build/wire.o", "build/commitment.o", "build/blake3.o",
+        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
     for (size_t i = 0; i < sizeof sources / sizeof sources[0]; ++i) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-Wall", "-Wextra",
                        "-Werror", "-O2", "-Isrc", "-Ivendor/blake3");
-        if (i < 2) nob_cmd_append(&cmd, "-pedantic");
+        if (i < 3) nob_cmd_append(&cmd, "-pedantic");
         else nob_cmd_append(&cmd, "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41",
                             "-DBLAKE3_NO_AVX2", "-DBLAKE3_NO_AVX512", "-DBLAKE3_USE_NEON=0");
         if (sanitize)

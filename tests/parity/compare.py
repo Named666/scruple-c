@@ -46,6 +46,39 @@ def fixtures():
         yield mode, case[:rng.randrange(len(case))]
 
 
+def difficulty_fixtures():
+    rng = random.Random(0x2048)
+    edge_bits = [0, 0x01010000, 0x01800000, 0x01000100, 0x03000001,
+                 0x1e0fffff, 0x1f0fffff, 0x200fffff, 0x207fffff, 0x21000001]
+    for exponent in range(34):
+        for mantissa in [0, 1, 0x100, 0x10000, 0x7fffff, 0x800000, rng.randrange(1 << 24)]:
+            edge_bits.append(exponent << 24 | mantissa)
+    for bits in edge_bits:
+        yield "compact", bits.to_bytes(4, "big")
+        yield "work", bits.to_bytes(4, "big")
+    for value in [0, 1, 127, 128, 255, 256, 2**255, 2**256 - 1,
+                  *(rng.getrandbits(256) for _ in range(900))]:
+        yield "target", value.to_bytes(32, "big")
+    for height in [0, 1, 2047, 2048, 2111, 2112, 2113, 4159, 4160, 2**64 - 1]:
+        yield "epoch", height.to_bytes(8, "big")
+
+    def header(time, bits):
+        return bytes(65) + time.to_bytes(8, "little") + bits.to_bytes(4, "little") + bytes(8)
+
+    for network in range(3):
+        for count in [0, 1, 2, 3, 60, 61, 62, 128]:
+            for delta in [0, 1, 150, 300, 600, 1800, 1801, 2**60]:
+                start = 2**64 - 100_000 if delta == 2**60 else 100_000
+                hs = b"".join(header(min(2**64 - 1, start + i * delta), 0x1e0fffff)
+                              for i in range(count))
+                yield "lwma", bytes([network]) + hs
+        for _ in range(150):
+            n = rng.randrange(2, 70)
+            hs = b"".join(header(rng.randrange(100_000), rng.choice(edge_bits))
+                          for _ in range(n))
+            yield "lwma", bytes([network]) + hs
+
+
 def run(executable, inputs):
     return subprocess.run(
         [executable], input=inputs, capture_output=True, text=True, check=True
@@ -55,7 +88,8 @@ def run(executable, inputs):
 def main():
     c, rust = sys.argv[1:]
     cases = ["genesis 0", "genesis 1", "genesis 2"]
-    cases += [f"{mode} {raw.hex()}" for mode, raw in fixtures()]
+    cases += [f"{mode} {raw.hex()}" for corpus in (fixtures, difficulty_fixtures)
+              for mode, raw in corpus()]
     initial = run(rust, "\n".join(cases[:3]) + "\n")
     for line in initial:
         genesis = line.split()[0]
@@ -66,7 +100,7 @@ def main():
     for i, (left, right) in enumerate(zip(actual, expected)):
         if left != right:
             raise SystemExit(f"case {i}: {cases[i][:160]}\nC: {left}\nRust: {right}")
-    print(f"{len(cases)} wire/commitment cases matched Rust byte-for-byte")
+    print(f"{len(cases)} wire, commitment and difficulty cases matched Rust byte-for-byte")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 #include "commitment.h"
 #include "wire_internal.h"
+#include "network_internal.h"
 #include "blake3.h"
 
 #include <string.h>
@@ -109,24 +110,30 @@ XslWireStatus xsl_block_root(const uint8_t *data, size_t len, XslHash out)
     return status;
 }
 
+const XslNetworkParams *xsl_network_params(XslNetwork network)
+{
+    static const XslNetworkParams values[] = {
+        {"scruple-mainnet-genesis-v1", 1796421600, 0x1e0fffff, 0x1f7fffff},
+        {"scruple-testnet-genesis-v1", 1796256000, 0x1f0fffff, 0x207fffff},
+        {"scruple-devnet-genesis-v1", 1796256000, 0x200fffff, 0x207fffff}
+    };
+    return (unsigned)network <= XSL_DEVNET ? &values[network] : NULL;
+}
+
 int xsl_genesis(XslNetwork network, uint8_t block[static XSL_GENESIS_SIZE], XslHash seed)
 {
-    static const struct { const char *label; uint64_t time; uint32_t target; } networks[] = {
-        {"scruple-mainnet-genesis-v1", 1796421600, 0x1e0fffff},
-        {"scruple-testnet-genesis-v1", 1796256000, 0x1f0fffff},
-        {"scruple-devnet-genesis-v1", 1796256000, 0x200fffff}
-    };
+    const XslNetworkParams *params = xsl_network_params(network);
+    if (!params) return 0;
     uint8_t message[sizeof "scruple-mainnet-genesis-v1" - 1 + 8] = {0};
     uint8_t amount[XSL_VARINT_MAX];
     XslHeader h = {0};
     uint8_t *tx = block + XSL_HEADER_SIZE + 1;
-    if (network != XSL_MAINNET && network != XSL_TESTNET && network != XSL_DEVNET) return 0;
-    size_t label_len = strlen(networks[network].label);
+    size_t label_len = strlen(params->label);
     h.version = 1;
-    h.timestamp = networks[network].time;
-    h.target_bits = networks[network].target;
+    h.timestamp = params->genesis_time;
+    h.target_bits = params->initial_bits;
     xsl_header_encode(&h, block);
-    memcpy(message, networks[network].label, label_len);
+    memcpy(message, params->label, label_len);
     memcpy(message + label_len, block + XSL_HEADER_TIMESTAMP_OFFSET, 8);
     hash("scruple-genesis-v1", message, label_len + 8, h.prev_hash);
     hash("scruple-rx-genesis", message, label_len + 8, seed);

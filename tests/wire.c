@@ -1,4 +1,4 @@
-#include "commitment.h"
+#include "difficulty.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -123,6 +123,25 @@ static void commitments(void)
     }
 }
 
+static void difficulty(void)
+{
+    XslHash bytes;
+    XslHeader history[2] = {{0}};
+    assert(xsl_target_from_bits(0x01010000, bytes));
+    assert(bytes[31] == 1 && xsl_target_bits(bytes) == 0x01010000);
+    assert(!xsl_target_from_bits(0x01000100, bytes));
+    assert(bytes[31] == 1); /* Failed decode does not write output. */
+    assert(xsl_work_from_bits(0x01010000, bytes));
+    assert(bytes[0] == 0x80 && bytes[31] == 0);
+    assert(xsl_next_target(XSL_MAINNET, NULL, 0) == 0x1e0fffff);
+    history[0].timestamp = UINT64_MAX;
+    history[1].timestamp = UINT64_MAX;
+    history[1].target_bits = 0x1e0fffff;
+    assert(xsl_next_target(XSL_MAINNET, history, 2) == 0x1e07ffff);
+    assert(xsl_epoch_seed_height(2111) == 0);
+    assert(xsl_epoch_seed_height(2112) == 2048);
+}
+
 int main(void)
 {
     varints();
@@ -130,6 +149,7 @@ int main(void)
     transactions();
     blocks();
     commitments();
-    puts("wire and commitments: 5 groups passed");
+    difficulty();
+    puts("wire, commitments and difficulty: 6 groups passed");
     return 0;
 }

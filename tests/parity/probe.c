@@ -1,4 +1,4 @@
-#include "commitment.h"
+#include "difficulty.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -39,6 +39,41 @@ static XslWireStatus run(const char *mode, char *value)
     }
     size_t len = unhex(value);
     const uint8_t *data = (const uint8_t *)value;
+    if (!strcmp(mode, "compact") || !strcmp(mode, "work")) {
+        uint32_t bits = 0;
+        int work = !strcmp(mode, "work");
+        assert(len == 4);
+        for (size_t i = 0; i < len; ++i) bits = (bits << 8) | data[i];
+        if (!(work ? xsl_work_from_bits(bits, id) : xsl_target_from_bits(bits, id)))
+            return XSL_WIRE_BOUNDS;
+        hex(id, sizeof id);
+        if (!work) printf(" %08" PRIx32, xsl_target_bits(id));
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "target")) {
+        assert(len == 32);
+        printf("%08" PRIx32, xsl_target_bits(data));
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "epoch")) {
+        uint64_t height = 0;
+        assert(len == 8);
+        for (size_t i = 0; i < len; ++i) height = (height << 8) | data[i];
+        printf("%" PRIu64, xsl_epoch_seed_height(height));
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "lwma")) {
+        XslHeader history[128];
+        assert(len >= 1 && (len - 1) % XSL_HEADER_SIZE == 0);
+        size_t n = (len - 1) / XSL_HEADER_SIZE;
+        assert(n <= sizeof history / sizeof history[0]);
+        for (size_t i = 0; i < n; ++i) {
+            s = xsl_header_decode(data + 1 + i * XSL_HEADER_SIZE, XSL_HEADER_SIZE, &history[i]);
+            if (s != XSL_WIRE_OK) return s;
+        }
+        printf("%08" PRIx32, xsl_next_target((XslNetwork)data[0], history, n));
+        return XSL_WIRE_OK;
+    }
     if (!strcmp(mode, "varint")) {
         uint64_t v;
         s = xsl_varint_decode(data, len, &v);
