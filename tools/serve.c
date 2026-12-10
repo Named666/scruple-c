@@ -530,6 +530,27 @@ static void serve_peer(const PeerTask *task, XslStore *store)
             if (inbox) xsl_peer_inbox_headers(inbox, xsl_relay_id(relay), payload, frame.payload_len);
             pthread_mutex_unlock(&sessions_mutex);
 #endif
+        } else if (handshaken &&
+                   (frame.kind == XSL_P2P_MSG_TX_STEM || frame.kind == XSL_P2P_MSG_TX_FLUFF)) {
+            if (frame.payload_len > XSL_MAX_TRANSACTION_BYTES) break;
+            if (!take_request(&window, frame.kind)) continue;
+            XslIndexedHeader tip;
+            if (!xsl_store_tip(store, &tip) || tip.height == UINT64_MAX) break;
+            int64_t now = clock_ms();
+            if (now < 0) break;
+            pthread_mutex_lock(&mempool_mutex);
+            (void)xsl_mempool_prune_expired(mempool, (uint64_t)(now / 1000));
+            XslBlockStatus validation;
+            XslHash txid;
+            uint64_t fee;
+            XslMempoolStatus accepted = xsl_mempool_add(
+                mempool, payload, frame.payload_len, tip.height + 1,
+                (uint64_t)(now / 1000), xsl_store_utxo, store,
+                xsl_verify_signature_reference, NULL, &validation, txid, &fee);
+            pthread_mutex_unlock(&mempool_mutex);
+            if (accepted == XSL_MEMPOOL_ACCEPTED)
+                xsl_relay_tx(xsl_relay_id(relay), XSL_P2P_MSG_TX_FLUFF,
+                             payload, frame.payload_len);
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
             if (frame.payload_len) break;
             if (!take_request(&window, frame.kind)) continue;
@@ -677,6 +698,14 @@ int main(int argc, char **argv)
         fputs("Could not bind P2P listener.\n", stderr);
         return 1;
     }
+#ifdef XSL_FOLLOW_ENABLED
+    mempool = xsl_mempool_new(net, XSL_DEFAULT_MEMPOOL_BYTES, XSL_DEFAULT_MEMPOOL_TTL_SECONDS);
+    if (!mempool) {
+        fputs("Could not initialize transaction mempool.\n", stderr);
+        close(listener);
+        return 1;
+    }
+#endif
     struct sockaddr_storage local;
     socklen_t local_len = sizeof local;
     char service[6];
@@ -691,6 +720,8 @@ int main(int argc, char **argv)
     if (!inbox) {
         fputs("Could not start inbound block validation.\n", stderr);
         close(listener);
+        xsl_mempool_free(mempool);
+        mempool = NULL;
         return 1;
     }
     XslFollow *manager = upstream_count ? xsl_follow_start(net, argv[2], upstream, upstream_count) : NULL;
