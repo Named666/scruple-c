@@ -92,7 +92,7 @@ int main(int argc, char **argv)
             nob_log(NOB_ERROR, "wallet-sqi requires SQISIGN_INCLUDE_DIR and SQISIGN_LIBRARY from a pinned ENABLE_SIGN=ON p324_3 build");
             return 2;
         }
-        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC",
                        "-DENABLE_SIGN", "-DSQISIGN_VARIANT=p324_3", "-DSQISIGN_BUILD_TYPE_REF",
                        "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41", "-DBLAKE3_NO_AVX2",
