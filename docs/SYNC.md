@@ -94,9 +94,24 @@ SQLITE_LIBRARY=/path/to/libsqlite3.so \
 build/scruple-c-serve testnet ./testnet.sqlite3 0.0.0.0 28333
 ```
 
+To publish a reachable address and a small static bootstrap list, pass numeric
+addresses explicitly. IPv6 addresses use brackets:
+
+```sh
+build/scruple-c-serve testnet ./testnet.sqlite3 0.0.0.0 28333 \
+  --external-addr 203.0.113.10:28333 \
+  --peer 198.51.100.20:28333 \
+  --peer '[2001:db8::30]:28333'
+```
+
+The external address is advertised in `HELLO`; the configured peers are
+returned in `PEERS`. Inputs are checked as numeric IP endpoints so the node
+does not advertise hostnames. The list is operator-supplied and is not
+discovered, refreshed, dialed, health-checked, or persisted by this command.
+
 This development step serves one peer at a time and exposes only already
 stored data. It does not yet validate inbound blocks, accept or relay
-transactions, maintain peer sessions concurrently, discover peers, score or
-ban peers, or persist peer metadata. Keep the listener on
+transactions, maintain peer sessions concurrently, discover peers
+automatically, score or ban peers, or persist peer metadata. Keep the listener on
 an isolated network until those controls and Rust interoperability coverage
 are complete. The existing outbound `sync` command remains separate.
