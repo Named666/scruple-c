@@ -51,6 +51,11 @@ XslMempoolStatus xsl_mempool_commit(XslMempool *, XslMempoolPreflight *,
                                     uint64_t now_seconds, XslBlockStatus *,
                                     XslHash txid, uint64_t *fee);
 void xsl_mempool_preflight_free(XslMempoolPreflight *);
+/* Evict expired entries and, if lookup is supplied, entries whose coins
+ * no longer match the guarded active chain. Any validation/storage failure
+ * leaves pool entries and byte/input indexes unchanged. */
+int xsl_mempool_prune(XslMempool *, uint64_t now, uint64_t next_height,
+                      XslUtxoLookup, void *, size_t *removed);
 size_t xsl_mempool_prune_expired(XslMempool *, uint64_t now_seconds);
 int xsl_mempool_remove(XslMempool *, const XslHash txid);
 int xsl_mempool_remove_spender(XslMempool *, const XslOutPoint *);

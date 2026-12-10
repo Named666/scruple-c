@@ -6,15 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { uint64_t amount; int coinbase, found; uint8_t owner[32]; } Fixture;
+typedef struct { uint64_t amount; int coinbase, found, changed; uint8_t owner[32]; } Fixture;
 
 static int lookup(void *ctx, const XslOutPoint *p, XslUtxo *out)
 {
     Fixture *f = ctx;
+    if (f->found < 0) return -1;
     if (!f->found || p->height != 1 || p->tx_index != 0 || p->out_index != 0) return 0;
     memset(out, 0, sizeof *out);
     out->point = *p;
-    memset(out->output.creating_txid, 0x55, 32);
+    memset(out->output.creating_txid, f->changed ? 0x56 : 0x55, 32);
     memcpy(out->output.address_hash, f->owner, 32);
     out->output.address_version = 1;
     out->output.amount = f->amount;
@@ -93,6 +94,25 @@ int main(void)
         printf("%s %s %u %u %zu %zu %llu %zu %u\n", name, status_name(status),
             (unsigned)first, (unsigned)second, before_count, before_bytes,
             (unsigned long long)pool_fee, expired, (unsigned)xsl_mempool_count(pool));
+        if (first == XSL_MEMPOOL_ACCEPTED) {
+            /* A backend failure must not release the reservation. Then
+             * replace just the creating txid (same owner, amount and point). */
+            if (xsl_mempool_add(pool, tx, len, 2, 100, lookup, &f,
+                               xsl_verify_signature_reference, NULL, &pool_validation,
+                               id, &pool_fee) != XSL_MEMPOOL_ACCEPTED) return 4;
+            size_t pruned = 0;
+            f.found = -1;
+            if (xsl_mempool_prune(pool, 101, 2, lookup, &f, &pruned) || pruned ||
+                xsl_mempool_bytes(pool) != len || xsl_mempool_count(pool) != 1) return 5;
+            f.found = 1;
+            f.changed = 1;
+            if (!xsl_mempool_prune(pool, 101, 2, lookup, &f, &pruned) || pruned != 1 ||
+                xsl_mempool_bytes(pool) || xsl_mempool_count(pool)) return 6;
+            f.changed = 0;
+            if (xsl_mempool_add(pool, tx, len, 2, 102, lookup, &f,
+                               xsl_verify_signature_reference, NULL, &pool_validation,
+                               id, &pool_fee) != XSL_MEMPOOL_ACCEPTED) return 7;
+        }
         xsl_mempool_free(pool);
         xsl_block_delta_free(delta);
     }

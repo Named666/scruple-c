@@ -17,7 +17,8 @@ typedef struct { XslNumericPeer relay, observer; } XslTestnetMiningPeers;
  * owns any mempool locking. Committed sees only durable blocks. */
 XslNodeMiner *xsl_node_miner_start(XslNetwork, const char *database, const XslHash payout,
                                    unsigned blocks, const XslTestnetMiningPeers *,
-                                   XslMinerReady, XslMinerTemplate, XslMinerCommitted);
+                                   XslMinerReady, XslMinerTemplate, XslMinerCommitted,
+                                   XslActiveChanged);
 void xsl_node_miner_stop(XslNodeMiner *);
 
 #endif
