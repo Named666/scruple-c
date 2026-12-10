@@ -88,7 +88,8 @@ windows: 32 header requests, 512 block requests, and 8 peer-list requests.
 Requests over the limit are ignored for the remainder of that window.
 The daemon serves up to 128 simultaneous inbound sessions, with at most four
 from one remote IP. Each session runs independently and opens its own SQLite
-store handle; reaching either cap causes new connections to be closed.
+store handle; the setup handle is closed before the listener starts. Reaching
+either cap causes new connections to be closed.
 
 ```sh
 SQLITE_INCLUDE_DIR=/path/to/sqlite/include \
