@@ -21,33 +21,44 @@ enum {
     REQUESTS_MAX = 24
 };
 
-int xsl_peer_connect(const char *address, const char *port)
+static int connect_addresses(struct addrinfo *result)
 {
-    struct addrinfo hints = {0}, *result = NULL;
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags = AI_NUMERICSERV;
-    if (getaddrinfo(address, port, &hints, &result) != 0) return -1;
     int fd = -1;
     for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) continue;
         int flags = fcntl(fd, F_GETFL);
         if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
-            if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+            if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) return fd;
             if (errno == EINPROGRESS) {
                 struct pollfd p = {fd, POLLOUT, 0};
-                int err;
+                int err = 0;
                 socklen_t n = sizeof err;
-                if (poll(&p, 1, 5000) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 &&
-                    err == 0) break;
+                if (poll(&p, 1, 5000) == 1 &&
+                    getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 && err == 0)
+                    return fd;
             }
         }
         close(fd);
         fd = -1;
     }
-    freeaddrinfo(result);
-    return fd;
+    return -1;
+}
+
+int xsl_peer_connect(const char *address, const char *port)
+{
+    const int families[] = {AF_INET, AF_INET6};
+    for (size_t i = 0; i < sizeof families / sizeof families[0]; ++i) {
+        struct addrinfo hints = {0}, *result = NULL;
+        hints.ai_family = families[i];
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_flags = AI_NUMERICSERV;
+        if (getaddrinfo(address, port, &hints, &result) != 0) continue;
+        int fd = connect_addresses(result);
+        freeaddrinfo(result);
+        if (fd >= 0) return fd;
+    }
+    return -1;
 }
 
 static int64_t now_ms(void)
