@@ -31,6 +31,7 @@ int main(int argc, char **argv)
     bool wallet_entropy = strcmp(task, "wallet-entropy") == 0;
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
+    bool mempool = strcmp(task, "mempool-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
     bool serve = strcmp(task, "serve") == 0;
     bool node = strcmp(task, "node") == 0;
@@ -47,7 +48,7 @@ int main(int argc, char **argv)
     }
     const char *sqi_include = getenv("SQISIGN_INCLUDE_DIR");
     const char *sqi_library = getenv("SQISIGN_LIBRARY");
-    if ((signature || native_body || store) && (!sqi_include || !sqi_library)) {
+    if ((signature || native_body || mempool || store) && (!sqi_include || !sqi_library)) {
         nob_log(NOB_ERROR, "%s requires SQISIGN_INCLUDE_DIR and SQISIGN_LIBRARY", task);
         return 2;
     }
@@ -58,8 +59,8 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -199,15 +200,19 @@ int main(int argc, char **argv)
                        "-o", "build/scruple-c-serve");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
-    if (signature || native_body) {
+    if (signature || native_body || mempool) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall", "-Wextra",
                        "-Werror", "-O2", "-Isrc", "-I", sqi_include,
                        "-DSQISIGN_VARIANT=p324_3", "-DSQISIGN_BUILD_TYPE_REF");
         if (native_body) nob_cmd_append(&cmd, "-DXSL_USE_NATIVE_SQI");
-        nob_cmd_append(&cmd, "src/sqi_verify_ref.c",
-                       native_body ? "tests/devnet/body_probe.c" : "tests/parity/verify_ref_probe.c",
-                       "build/libscruple.a", sqi_library, "-o",
-                       native_body ? "build/body-native-probe" : "build/signature-probe");
+        const char *probe = mempool ? "tests/parity/mempool_probe.c" :
+                            native_body ? "tests/devnet/body_probe.c" :
+                            "tests/parity/verify_ref_probe.c";
+        const char *output = mempool ? "build/mempool-probe" :
+                             native_body ? "build/body-native-probe" :
+                             "build/signature-probe";
+        nob_cmd_append(&cmd, "src/sqi_verify_ref.c", probe,
+                       "build/libscruple.a", sqi_library, "-o", output);
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     if (proof || miner || headers || solo || store) {
