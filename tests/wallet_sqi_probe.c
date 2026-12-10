@@ -1,7 +1,9 @@
 #include "sqi_verify_ref.h"
 #include "wallet_sqi.h"
+#include "wallet_key.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static void print_hex(const uint8_t *bytes, size_t len)
 {
@@ -45,5 +47,22 @@ int main(void)
     print_hex(signature, sizeof signature); putchar(' ');
     print_hex(secret_key, sizeof secret_key); putchar('\n');
     xsl_sqi_secret_key_wipe(secret_key);
+
+    static const char mnemonic[] =
+        "abandon abandon abandon abandon abandon abandon abandon abandon "
+        "abandon abandon abandon abandon abandon abandon abandon abandon "
+        "abandon abandon abandon abandon abandon abandon abandon art";
+    uint8_t hd_public[XSL_SQISIGN_KEY_BYTES];
+    uint8_t hd_secret[XSL_SQISIGN_SECRET_KEY_BYTES];
+    uint8_t address_hash[32];
+    if (!xsl_wallet_keypair_from_mnemonic(mnemonic, "", 0, hd_public,
+                                          hd_secret, address_hash)) {
+        fputs("mnemonic wallet key derivation failed\n", stderr);
+        return 1;
+    }
+    print_hex(hd_public, sizeof hd_public); putchar(' ');
+    print_hex(address_hash, sizeof address_hash); putchar('\n');
+    xsl_sqi_secret_key_wipe(hd_secret);
+    memset(address_hash, 0, sizeof address_hash);
     return 0;
 }
