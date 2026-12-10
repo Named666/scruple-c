@@ -98,10 +98,17 @@ static int header_get(XslStore *s, const char *sql, const Bytes *args, int count
     return result;
 }
 
-int xsl_store_header(void *ctx, const XslHash id, XslIndexedHeader *out)
+static int header_by_id(XslStore *s, const XslHash id, XslIndexedHeader *out, int side)
 {
     const Bytes key = {id, 32};
-    return header_get(ctx, "SELECT h,id,header FROM active WHERE id=?1", &key, 1, out) == 1;
+    return header_get(s, side ? "SELECT h,id,header FROM side WHERE id=?1"
+                              : "SELECT h,id,header FROM active WHERE id=?1", &key, 1, out);
+}
+
+int xsl_store_header(void *ctx, const XslHash id, XslIndexedHeader *out)
+{
+    int found = header_by_id(ctx, id, out, 0);
+    return found == 1 || (found == 0 && header_by_id(ctx, id, out, 1) == 1);
 }
 
 int xsl_store_tip(XslStore *s, XslIndexedHeader *out)
@@ -134,7 +141,7 @@ int xsl_store_utxo(void *ctx, const XslOutPoint *op, XslUtxo *out)
     return result;
 }
 
-static int active_insert(XslStore *s, const XslIndexedHeader *h, const uint8_t *body, size_t n)
+static int block_insert(XslStore *s, const XslIndexedHeader *h, const uint8_t *body, size_t n, int side)
 {
     uint8_t height[HEIGHT], data[STORED_HEADER];
     encode_be(height, HEIGHT, h->height);
@@ -142,7 +149,8 @@ static int active_insert(XslStore *s, const XslIndexedHeader *h, const uint8_t *
     memcpy(data + XSL_HEADER_SIZE, h->chain_work, 32);
     const Bytes args[] = {{ height, HEIGHT }, { h->id, 32 },
                           { data, STORED_HEADER }, { body, (int)n }};
-    return insert(s, "INSERT INTO active VALUES(?1,?2,?3,?4)", args, 4);
+    return insert(s, side ? "INSERT INTO side VALUES(?1,?2,?3,?4)"
+                          : "INSERT INTO active VALUES(?1,?2,?3,?4)", args, 4);
 }
 
 static XslStoreStatus finish(XslStore *s, XslStoreStatus status)
@@ -189,9 +197,9 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
             "CREATE TABLE undo(h BLOB NOT NULL REFERENCES active(h) ON DELETE CASCADE,"
               "k BLOB NOT NULL CHECK(length(k)=16),v BLOB CHECK(v IS NULL OR length(v)=74),"
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
-            "PRAGMA user_version=1") || !active_insert(s, &gen, body, sizeof body))
+            "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1) {
+    } else if (version != 1 && version != 2) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -202,11 +210,17 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
     if (!found) { status = XSL_STORE_FORMAT; goto fail; }
     if (memcmp(id, gen.id, 32) != 0) { status = XSL_STORE_NETWORK; goto fail; }
     XslIndexedHeader loaded;
-    if (memcmp(stored, body, sizeof body) != 0 || !xsl_store_header(s, gen.id, &loaded) ||
+    if (memcmp(stored, body, sizeof body) != 0 || header_by_id(s, gen.id, &loaded, 0) != 1 ||
         loaded.height != 0 || memcmp(loaded.chain_work, gen.chain_work, 32) != 0) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
+    if (version <= 1 && !exec_sql(s,
+        "CREATE TABLE side(h BLOB NOT NULL CHECK(length(h)=8),"
+          "id BLOB PRIMARY KEY NOT NULL CHECK(length(id)=32),"
+          "header BLOB NOT NULL CHECK(length(header)=117),body BLOB NOT NULL) WITHOUT ROWID;"
+        "PRAGMA user_version=2"))
+        goto fail;
     status = finish(s, XSL_STORE_OK);
     if (status == XSL_STORE_OK) { *out = s; return status; }
 fail:
@@ -234,63 +248,189 @@ static int apply_coin(XslStore *s, const uint8_t height[HEIGHT], const XslUtxo *
            insert(s, "INSERT INTO utxo VALUES(?1,?2)", args + 1, 2);
 }
 
-XslStoreStatus xsl_store_connect(XslStore *s, const XslIndexedHeader *h,
+static XslStoreStatus stage_extend(XslStore *s, const XslIndexedHeader *h,
                                  const uint8_t *data, size_t len, XslVerifySignature verify,
                                  void *sig_ctx, XslBlockStatus *body_status)
 {
-    if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
     XslIndexedHeader tip;
-    if (!xsl_store_tip(s, &tip)) return finish(s, XSL_STORE_IO);
+    if (!xsl_store_tip(s, &tip)) return XSL_STORE_IO;
     if (tip.height == UINT64_MAX || h->height != tip.height + 1 ||
         memcmp(h->header.prev_hash, tip.id, 32) != 0)
-        return finish(s, XSL_STORE_STALE);
+        return XSL_STORE_STALE;
     XslHash id;
     xsl_header_id(&h->header, id);
-    if (memcmp(id, h->id, 32) != 0 || memcmp(h->chain_work, tip.chain_work, 32) <= 0)
-        return finish(s, XSL_STORE_FORMAT);
+    if (memcmp(id, h->id, 32) != 0 || memcmp(h->chain_work, tip.chain_work, 32) < 0)
+        return XSL_STORE_FORMAT;
 
     s->lookup_failed = 0;
     XslBlockDelta *delta = NULL;
     XslBlockStatus status = xsl_validate_block_body(s->network, data, len, h->id, h->height,
                                                     xsl_store_utxo, s, verify, sig_ctx, &delta);
     if (status != XSL_BLOCK_OK) {
-        if (s->lookup_failed) return finish(s, XSL_STORE_IO);
+        if (s->lookup_failed) return XSL_STORE_IO;
         if (body_status) *body_status = status;
-        return finish(s, XSL_STORE_BODY);
+        return XSL_STORE_BODY;
     }
     uint8_t height[HEIGHT];
     encode_be(height, HEIGHT, h->height);
     size_t spent_count, created_count;
     const XslUtxo *spent = xsl_block_spent(delta, &spent_count);
     const XslUtxo *created = xsl_block_created(delta, &created_count);
-    int ok = active_insert(s, h, data, len);
+    const Bytes id_arg = {h->id, 32};
+    int ok = block_insert(s, h, data, len, 0) &&
+             insert(s, "DELETE FROM side WHERE id=?1", &id_arg, 1);
     for (size_t i = 0; ok && i < spent_count; ++i) ok = apply_coin(s, height, spent + i, 1);
     for (size_t i = 0; ok && i < created_count; ++i) ok = apply_coin(s, height, created + i, 0);
     xsl_block_delta_free(delta);
-    return finish(s, ok ? XSL_STORE_OK : XSL_STORE_IO);
+    return ok ? XSL_STORE_OK : XSL_STORE_IO;
 }
 
-XslStoreStatus xsl_store_disconnect(XslStore *s, const XslHash expected)
+static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
 {
-    if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
     XslIndexedHeader tip, parent;
-    if (!xsl_store_tip(s, &tip)) return finish(s, XSL_STORE_IO);
+    if (!xsl_store_tip(s, &tip)) return XSL_STORE_IO;
     if (!tip.height || memcmp(tip.id, expected, 32) != 0)
-        return finish(s, XSL_STORE_STALE);
-    if (!xsl_store_header(s, tip.header.prev_hash, &parent) || parent.height != tip.height - 1)
-        return finish(s, XSL_STORE_FORMAT);
+        return XSL_STORE_STALE;
+    if (header_by_id(s, tip.header.prev_hash, &parent, 0) != 1 || parent.height != tip.height - 1)
+        return XSL_STORE_FORMAT;
     uint8_t h[HEIGHT];
     encode_be(h, HEIGHT, tip.height);
     const Bytes height = {h, HEIGHT};
     sqlite3_stmt *q = query(s, "SELECT count(*) FROM undo WHERE h=?1 AND v IS NULL", &height, 1);
     int n = q && sqlite3_step(q) == SQLITE_ROW ? sqlite3_column_int(q, 0) : -1;
     sqlite3_finalize(q);
-    if (n < 0) return finish(s, XSL_STORE_IO);
+    if (n < 0) return XSL_STORE_IO;
     /* A zero-output block is impossible, so no creation entries is corruption. */
-    if (n == 0) return finish(s, XSL_STORE_FORMAT);
-    int ok = insert(s, "DELETE FROM utxo WHERE k IN(SELECT k FROM undo WHERE h=?1 AND v IS NULL)",
+    if (n == 0) return XSL_STORE_FORMAT;
+    int ok = insert(s, "INSERT INTO side SELECT h,id,header,body FROM active WHERE h=?1", &height, 1) &&
+             sqlite3_changes(s->db) == 1 &&
+             insert(s, "DELETE FROM utxo WHERE k IN(SELECT k FROM undo WHERE h=?1 AND v IS NULL)",
                     &height, 1) && sqlite3_changes(s->db) == n &&
              insert(s, "INSERT INTO utxo SELECT k,v FROM undo WHERE h=?1 AND v IS NOT NULL", &height, 1) &&
              insert(s, "DELETE FROM active WHERE h=?1", &height, 1) && sqlite3_changes(s->db) == 1;
-    return finish(s, ok ? XSL_STORE_OK : XSL_STORE_IO);
+    return ok ? XSL_STORE_OK : XSL_STORE_IO;
+}
+
+XslStoreStatus xsl_store_connect(XslStore *s, const XslIndexedHeader *h,
+                                 const uint8_t *data, size_t len, XslVerifySignature verify,
+                                 void *ctx, XslBlockStatus *body_status)
+{
+    if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
+    XslIndexedHeader tip;
+    if (!xsl_store_tip(s, &tip)) return finish(s, XSL_STORE_IO);
+    if (memcmp(h->chain_work, tip.chain_work, 32) <= 0) return finish(s, XSL_STORE_STALE);
+    return finish(s, stage_extend(s, h, data, len, verify, ctx, body_status));
+}
+
+XslStoreStatus xsl_store_disconnect(XslStore *s, const XslHash expected)
+{
+    if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
+    return finish(s, stage_disconnect(s, expected));
+}
+
+/* A savepoint lets us use the same UTXO view and undo primitive to validate a
+ * losing branch without ever making it visible. Only side header ids are kept
+ * in memory; replay uses one fixed-size body buffer. */
+typedef struct {
+    XslHash *ids;
+    size_t len, cap;
+    uint64_t fork_height;
+} Branch;
+
+static XslStoreStatus branch_from(XslStore *s, const XslIndexedHeader *candidate, Branch *path)
+{
+    XslHash next;
+    memcpy(next, candidate->header.prev_hash, 32);
+    uint64_t height = candidate->height;
+    while (height) {
+        XslIndexedHeader h;
+        int found = header_by_id(s, next, &h, 0);
+        if (found < 0) return XSL_STORE_IO;
+        if (found) {
+            if (h.height != height - 1) return XSL_STORE_FORMAT;
+            path->fork_height = h.height;
+            return XSL_STORE_OK;
+        }
+        found = header_by_id(s, next, &h, 1);
+        if (found < 0) return XSL_STORE_IO;
+        if (!found) return XSL_STORE_STALE;
+        if (h.height != height - 1 || h.height == 0) return XSL_STORE_FORMAT;
+        if (path->len == path->cap) {
+            if (path->cap > SIZE_MAX / sizeof *path->ids / 2) return XSL_STORE_IO;
+            size_t cap = path->cap ? path->cap * 2 : 8;
+            void *new_ids = realloc(path->ids, cap * sizeof *path->ids);
+            if (!new_ids) return XSL_STORE_IO;
+            path->ids = new_ids;
+            path->cap = cap;
+        }
+        memcpy(path->ids[path->len++], h.id, 32);
+        memcpy(next, h.header.prev_hash, 32);
+        height = h.height;
+    }
+    return XSL_STORE_FORMAT;
+}
+
+static XslStoreStatus replay_side(XslStore *s, const XslHash id, uint8_t *data,
+                                  XslVerifySignature verify, void *ctx, XslBlockStatus *why)
+{
+    XslIndexedHeader h;
+    if (header_by_id(s, id, &h, 1) != 1) return XSL_STORE_FORMAT;
+    const Bytes arg = {id, 32};
+    sqlite3_stmt *q = query(s, "SELECT body FROM side WHERE id=?1", &arg, 1);
+    if (!q) return XSL_STORE_IO;
+    int present = sqlite3_step(q) == SQLITE_ROW;
+    int len = present ? sqlite3_column_bytes(q, 0) : 0;
+    int ok = len > 0 && len <= XSL_MAX_BLOCK_BYTES && blob(q, 0, data, len);
+    sqlite3_finalize(q);
+    if (!ok) return XSL_STORE_FORMAT;
+    return stage_extend(s, &h, data, (size_t)len, verify, ctx, why);
+}
+
+XslStoreStatus xsl_store_submit(XslStore *s, const XslIndexedHeader *h,
+                                const uint8_t *data, size_t len, XslVerifySignature verify,
+                                void *ctx, XslBlockStatus *body_status, int *became_tip)
+{
+    if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
+    XslIndexedHeader tip, known;
+    if (!xsl_store_tip(s, &tip)) return finish(s, XSL_STORE_IO);
+    int found = header_by_id(s, h->id, &known, 0);
+    if (found == 0) found = header_by_id(s, h->id, &known, 1);
+    if (found < 0) return finish(s, XSL_STORE_IO);
+    if (found > 0) return finish(s, XSL_STORE_DUPLICATE);
+    int wins = memcmp(h->chain_work, tip.chain_work, 32) > 0;
+    if (wins && memcmp(h->header.prev_hash, tip.id, 32) == 0) {
+        XslStoreStatus status = finish(s, stage_extend(s, h, data, len, verify, ctx, body_status));
+        if (status == XSL_STORE_OK && became_tip) *became_tip = 1;
+        return status;
+    }
+    Branch branch = {0};
+    XslStoreStatus status = branch_from(s, h, &branch);
+    if (status != XSL_STORE_OK) { free(branch.ids); return finish(s, status); }
+    uint8_t *buffer = branch.len ? malloc(XSL_MAX_BLOCK_BYTES) : NULL;
+    if ((branch.len && !buffer) || !exec_sql(s, "SAVEPOINT candidate")) {
+        status = XSL_STORE_IO;
+        goto done;
+    }
+    while (tip.height > branch.fork_height) {
+        status = stage_disconnect(s, tip.id);
+        if (status != XSL_STORE_OK) goto done;
+        if (!xsl_store_tip(s, &tip)) { status = XSL_STORE_IO; goto done; }
+    }
+    for (size_t i = branch.len; i > 0; --i) {
+        status = replay_side(s, branch.ids[i - 1], buffer, verify, ctx, body_status);
+        if (status != XSL_STORE_OK) goto done;
+    }
+    status = stage_extend(s, h, data, len, verify, ctx, body_status);
+    if (status == XSL_STORE_OK) {
+        if ((!wins && !exec_sql(s, "ROLLBACK TO candidate")) ||
+            !exec_sql(s, "RELEASE candidate") ||
+            (!wins && !block_insert(s, h, data, len, 1)))
+            status = XSL_STORE_IO;
+    }
+done:
+    free(buffer);
+    free(branch.ids);
+    status = finish(s, status);
+    if (status == XSL_STORE_OK && became_tip) *became_tip = wins;
+    return status;
 }

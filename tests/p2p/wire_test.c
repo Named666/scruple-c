@@ -35,7 +35,7 @@ static void vectors(void)
         hex(frame, written);
     }
 
-    const uint8_t addresses[][128] = { "", "127.0.0.1:18333", "[::1]:18333", "n\xc3\xb8" "de" };
+    const uint8_t addresses[][128] = { "", "127.0.0.1:18333", "[::1]:18333", "n\303\270de" };
     uint8_t payload[XSL_P2P_HELLO_FIXED_SIZE + XSL_P2P_MAX_ADVERTISED_ADDR];
     XslP2pHello greeting = { .height = UINT64_C(0x0102030405060708) };
     memcpy(greeting.tip, data, sizeof greeting.tip);

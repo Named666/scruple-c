@@ -20,7 +20,8 @@ int main(int argc, char **argv)
     XslIndexedHeader tip;
     int error = 1;
     if (!xsl_store_tip(s, &tip)) goto done;
-    if (!strcmp(argv[3], "connect") && argc == 5) {
+    int submit = !strcmp(argv[3], "submit");
+    if ((submit || !strcmp(argv[3], "connect")) && argc == 5) {
         static uint8_t data[XSL_MAX_BLOCK_BYTES + 1];
         FILE *f = fopen(argv[4], "rb");
         if (!f) goto done;
@@ -39,8 +40,10 @@ int main(int argc, char **argv)
         xsl_proof_destroy(proof);
         if (h != XSL_HEADER_OK) { fprintf(stderr, "header %d\n", (int)h); goto done; }
         XslBlockStatus body = XSL_BLOCK_OK;
-        status = xsl_store_connect(s, &accepted, data, len,
-                                   xsl_verify_signature_reference, NULL, &body);
+        status = submit ? xsl_store_submit(s, &accepted, data, len,
+                                           xsl_verify_signature_reference, NULL, &body, NULL)
+                        : xsl_store_connect(s, &accepted, data, len,
+                                            xsl_verify_signature_reference, NULL, &body);
         if (status != XSL_STORE_OK) {
             fprintf(stderr, "connect %d body %d\n", (int)status, (int)body);
             goto done;

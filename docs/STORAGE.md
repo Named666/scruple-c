@@ -14,8 +14,19 @@ An extension must have a contextually accepted header. The C store checks its
 parent again under the writer lock and stages block validation against that
 same UTXO snapshot. SQLite commits the active header/body, UTXO changes and undo
 records together with full synchronous durability. Disconnect checks the exact
-expected tip and atomically restores the parent state. Heights and amounts are
-encoded as blobs, not restricted to the SQLite signed integer range.
+expected tip and atomically restores the parent state.
+
+A body-validated side branch is retained by block ID. Like Rust's
+`ChainState::add_block`, the C store verifies even losing candidates against
+their own parent state. It reverses the active path to the fork point and
+replays the alternate path in one write transaction. If the candidate has
+strictly more work, that transaction installs the new tip and keeps the
+disconnected blocks; otherwise a savepoint restores the incumbent chain and
+only the validated side block is stored. Failed replay leaves tip, UTXOs and
+the side archive unchanged. Schema v2 adds the side index to an existing
+schema v1 active store without rewriting active history.
+
+Heights and amounts are encoded as blobs, not restricted to the SQLite signed integer range.
 
 ## Reproduce
 
@@ -32,10 +43,15 @@ Set `SQLITE_INCLUDE_DIR` to the directory containing `sqlite3.h` and
 The test compares a real signed spend and all UTXOs with Rust before the spend,
 after restart, after an injected SQLite error partway through a write, and
 after disconnecting and reconnecting the block. It also tests wrong-network
-reopen and rejection of a genesis disconnect. C verifies proof and signatures
-without a Rust runtime; Rust supplies the reference blocks and UTXO snapshots.
+reopen, schema upgrade, and rejection of a genesis disconnect. For competing
+branches, Rust and C both keep the incumbent at equal work and switch after an
+extra proof-bearing block. The test checks reinstatement of the coin spent on
+the displaced branch and exact UTXO parity after C restart, including rollback
+after a corrupt candidate and an injected error midway through a reorg.
+C verifies proof and signatures without a Rust runtime; Rust supplies the
+reference blocks and UTXO snapshots.
 
-Not implemented here: side-branch and best-header indexes, atomic multi-block
-fork switching, pruning, transaction and address indexes, seen-address wallet
-recovery, or the legacy Rust `blocks.dat` migration. This is a store and
+Not implemented here: header-only best-header tracking and its separate tie
+rule, invalid-header tracking, pruning, transaction and address indexes,
+seen-address wallet recovery, or the legacy Rust `blocks.dat` migration. This is a store and
 integration probe, not a standalone node daemon.

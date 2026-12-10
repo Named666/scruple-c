@@ -139,7 +139,7 @@ def disk_utxos(db):
              int.from_bytes(v[66:], "little"), v[32]) for k, v in rows}
 
 
-def durable_replay(probe, root, genesis_hash, blocks, before_spend, final):
+def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork, fork_utxos):
     db = root / "chain.sqlite3"
 
     def call(*args, network="devnet", error=None):
@@ -180,6 +180,50 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final):
     assert call("connect", root / "block-4.bin") == f"4 {blocks[3]['hash']}"
     assert disk_utxos(db) == final
     print("SQLite: process restart, exact Rust UTXOs, mid-write rollback, and disconnect/reconnect passed.")
+
+    def archived():
+        with sqlite3.connect(db) as con:
+            return {row[0].hex() for row in con.execute("SELECT id FROM side")}
+
+    # Re-create the v1 active-store schema and confirm it upgrades in place
+    # without changing the accumulated active chain or UTXOs.
+    assert not archived()
+    with sqlite3.connect(db) as con:
+        con.execute("DROP TABLE side")
+        con.execute("PRAGMA user_version=1")
+    assert call("tip") == f"4 {blocks[3]['hash']}" and disk_utxos(db) == final
+    assert not archived()
+
+    b4, b5 = fork
+    path4, path5 = root / "fork-4.bin", root / "fork-5.bin"
+    path4.write_bytes(bytes.fromhex(b4["raw_hex"]))
+    b5_bytes = bytes.fromhex(b5["raw_hex"])
+    path5.write_bytes(b5_bytes)
+    incumbent = f"4 {blocks[3]['hash']}"
+    assert call("submit", path4) == incumbent
+    assert archived() == {b4["hash"]} and disk_utxos(db) == final
+    call("submit", path4, error="connect 6")
+    # Keep the valid proof/header and damage only the advertised body.
+    path5.write_bytes(b5_bytes[:-1] + bytes([b5_bytes[-1] ^ 1]))
+    call("submit", path5, error="connect 5")
+    assert call("tip") == incumbent
+    assert archived() == {b4["hash"]} and disk_utxos(db) == final
+    path5.write_bytes(b5_bytes)
+    # Fail only after disconnecting A4 and replaying B4 on the new path.
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TRIGGER inject_fork_fault BEFORE INSERT ON utxo "
+                    "WHEN substr(NEW.k,1,8)=x'0000000000000005' "
+                    "BEGIN SELECT RAISE(ABORT, 'reorg test failure'); END")
+    call("submit", path5, error="connect 1")
+    assert call("tip") == incumbent
+    assert archived() == {b4["hash"]} and disk_utxos(db) == final
+    with sqlite3.connect(db) as con:
+        con.execute("DROP TRIGGER inject_fork_fault")
+    assert call("submit", path5) == f"5 {b5['hash']}"
+    assert call("tip") == f"5 {b5['hash']}"
+    assert archived() == {blocks[3]["hash"]}
+    assert disk_utxos(db) == fork_utxos
+    print("Fork parity: equal work kept the tip; higher work reorged atomically and matched Rust after restart.")
 
 
 def native_solo(binary, solo, data):
@@ -242,12 +286,29 @@ def main():
             if native_body:
                 assert c_replay(native_body, None, stored) == expected
                 print("Native C SQIsign verified the spend; no Rust signature oracle in that replay.")
-        if store_probe:
-            durable_replay(store_probe, root, genesis_hash, stored, before_spend, expected)
         with node(binary, data) as (port, cookie):
             state = rpc(port, cookie, "info")
             assert state["height"] == 4 and state["tip_hash"] == mined["hash"]
             assert rpc(port, cookie, "utxos", addr_hashes=[recipient.split(":")[1]]) == recipient_utxos
+            if store_probe:
+                other = root / "fork"
+                other.mkdir()
+                with node(binary, other) as (alt_port, alt_cookie):
+                    for b in prefix:
+                        assert rpc(alt_port, alt_cookie, "submit_block", block_hex=b["raw_hex"])["became_tip"]
+                    mine(alt_port, other, recipient, miner, 2)
+                    branch = [rpc(alt_port, alt_cookie, "get_block", height=i, verbose=True)
+                              for i in (4, 5)]
+                assert not rpc(port, cookie, "submit_block", block_hex=branch[0]["raw_hex"])["became_tip"]
+                assert rpc(port, cookie, "info")["tip_hash"] == mined["hash"]
+                assert rpc(port, cookie, "submit_block", block_hex=branch[1]["raw_hex"])["became_tip"]
+                state = rpc(port, cookie, "info")
+                assert state["tip_hash"] == branch[1]["hash"] and state["height"] == 5
+                changes = rust_utxo_set(port, cookie, stored + branch)
+                restored = [coin for coin in changes if coin[:3] == (1, 0, 0)]
+                assert len(restored) == 1 and restored[0] in before_spend
+                durable_replay(store_probe, root, genesis_hash, stored, before_spend, expected,
+                               branch, changes)
         print(f"Rust accepted C-mined blocks 1–4; C verified all four accepted headers; block 4 included the signed spend.")
         print(f"C UTXO replay and undo matched Rust; Rust tip and spend persisted: {mined['hash']}")
 
