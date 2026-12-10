@@ -2,6 +2,7 @@
 #include "wallet_file.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -24,14 +25,11 @@ int main(void)
     size_t n=fread(got,1,sizeof got,f);
     fclose(f);
     if (n!=sizeof second-1 || memcmp(got,second,n)!=0) return 7;
+    if (unlink(path)!=0) return 8;
     char dir[256];
-    (void)snprintf(dir,sizeof dir,"%s/a/b",root); rmdir(dir);
-    (void)snprintf(dir,sizeof dir,"%s/a",root); rmdir(dir);
-    unlink(path); /* path already removed by directory cleanup only if empty; remove first below */
-    (void)snprintf(dir,sizeof dir,"%s/a/b",root); rmdir(dir);
-    (void)snprintf(dir,sizeof dir,"%s/a",root); rmdir(dir);
-    unlink(path);
-    rmdir(root);
+    (void)snprintf(dir,sizeof dir,"%s/a/b",root); if (rmdir(dir)!=0) return 9;
+    (void)snprintf(dir,sizeof dir,"%s/a",root); if (rmdir(dir)!=0) return 10;
+    if (rmdir(root)!=0) return 11;
     puts("wallet file: atomic replacement, 0600 mode, and parent creation passed");
     return 0;
 }
