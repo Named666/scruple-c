@@ -40,7 +40,9 @@ XslBlockStatus xsl_validate_block_body(XslNetwork network, const uint8_t *data,
 
 /* Also reports a definitive, unambiguous consensus rejection. Malformed or
  * uncommitted bytes, ambiguous Merkle evidence and backend errors do not
- * prove a header invalid. The caller must supply its exact parent state. */
+ * prove a header invalid. The caller must supply its exact parent state. `out`
+ * is required and is cleared before validation, so failures never leave a stale
+ * delta in the caller's handle. */
 XslBlockStatus xsl_validate_block_body_checked(XslNetwork, const uint8_t *, size_t,
                                                const XslHash, uint64_t, XslUtxoLookup, void *,
                                                XslVerifySignature, void *, XslBlockDelta **,
