@@ -4,8 +4,9 @@
 
 #include <limits.h>
 #include <string.h>
-#include <openssl/crypto.h>
-#include <openssl/rand.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static int utf8_next(const unsigned char **cursor, uint32_t *cp)
 {
@@ -35,16 +36,13 @@ static int unicode_space(uint32_t c)
 
 static void wipe(void *p, size_t n)
 {
-    OPENSSL_cleanse(p, n);
+    volatile unsigned char *v = (volatile unsigned char *)p;\n    while (n--) *v++ = 0;
 }
 
 static XslWalletEntropyStatus mix_rng(blake3_hasher *h, int separator)
 {
     uint8_t random_bytes[32];
-    if (RAND_bytes(random_bytes, sizeof random_bytes) != 1) {
-        wipe(random_bytes, sizeof random_bytes);
-        return XSL_WALLET_ENTROPY_RANDOM_FAILURE;
-    }
+    int fd = open("/dev/urandom", O_RDONLY);\n    if (fd < 0) return XSL_WALLET_ENTROPY_RANDOM_FAILURE;\n    size_t got = 0;\n    while (got < sizeof random_bytes) {\n        ssize_t n = read(fd, random_bytes + got, sizeof random_bytes - got);\n        if (n < 0 && errno == EINTR) continue;\n        if (n <= 0) { close(fd); wipe(random_bytes, sizeof random_bytes); return XSL_WALLET_ENTROPY_RANDOM_FAILURE; }\n        got += (size_t)n;\n    }\n    close(fd);
     if (separator) {
         const uint8_t zero = 0;
         blake3_hasher_update(h, &zero, 1);
@@ -130,8 +128,7 @@ XslWalletEntropyStatus xsl_wallet_entropy_hex(const char *text, int mix, uint8_t
         blake3_hasher h; blake3_hasher_init(&h);
         blake3_hasher_update(&h,"scruple-byoe-hex-v1",19);
         blake3_hasher_update(&h,decoded,32);
-        uint8_t random_bytes[32];
-        if (RAND_bytes(random_bytes,sizeof random_bytes)!=1) { wipe(decoded,sizeof decoded); wipe(random_bytes,sizeof random_bytes); return XSL_WALLET_ENTROPY_RANDOM_FAILURE; }
+        uint8_t random_bytes[32];\n        int fd=open("/dev/urandom",O_RDONLY);\n        if(fd<0){wipe(decoded,sizeof decoded);return XSL_WALLET_ENTROPY_RANDOM_FAILURE;}\n        size_t got=0;\n        while(got<sizeof random_bytes){ssize_t nr=read(fd,random_bytes+got,sizeof random_bytes-got);if(nr<0&&errno==EINTR)continue;if(nr<=0){close(fd);wipe(decoded,sizeof decoded);wipe(random_bytes,sizeof random_bytes);return XSL_WALLET_ENTROPY_RANDOM_FAILURE;}got+=(size_t)nr;}\n        close(fd);
         blake3_hasher_update(&h,random_bytes,sizeof random_bytes);
         blake3_hasher_finalize(&h,out,32);
         wipe(random_bytes,sizeof random_bytes);
