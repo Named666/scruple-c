@@ -59,6 +59,8 @@ int main(void)
     assert(xsl_relay_claim(source, tip.id, 39, 54));
     xsl_relay_progress(xsl_relay_id(source), NULL);
     assert(awake(source) && awake(ahead) && !awake(not_ready));
+    /* Consume the earlier progress wake before asserting tx-origin exclusion. */
+    assert(xsl_relay_take(source, result, XSL_RELAY_QUEUE) == 0 && !awake(source));
     const uint8_t transaction[] = {0x01, 0x02, 0x03, 0x04};
     xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_FLUFF, transaction, sizeof transaction);
     assert(awake(ahead) && awake(behind) && !awake(source) && !awake(not_ready));
