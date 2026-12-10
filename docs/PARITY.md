@@ -41,8 +41,8 @@ the C node does not have to open a Rust redb file.
 
 | Upstream area | C99 status and release criteria |
 | --- | --- |
-| Consensus and chain | Wire, commitments, header validation, and reversible body deltas have targeted parity tests. Native SQIsign spend checks have targeted interop coverage. Persisted header/body indexes, side branches, fork choice, atomic reorgs, header-invalidity semantics, and restart parity are pending. |
-| Persistence | Pending: durable active chain/UTXO/undo transactions, pruning, txindex, wallet address discovery on pruned nodes, and recovery from interrupted writes. |
+| Consensus and chain | Wire, commitments, header validation, and reversible body deltas have targeted parity tests. Native SQIsign spend checks have targeted interop coverage. The SQLite active header/body index survives restart. Side branches, fork choice, atomic reorgs, header-invalidity semantics, and restart parity are pending. |
+| Persistence | [Durable active chain, UTXOs and single-block undo](STORAGE.md) match Rust devnet across reopen, injected write failure, and reconnect. Pending: power-loss testing, pruning, txindex, and wallet address discovery on pruned nodes. |
 | Networking | Frame and HELLO codecs match Rust; a C loopback peer completed HELLO and fetched a Rust block header. Pending: production session state, discovery/DNS seeds, IPv4/IPv6 and LAN behavior, headers-first sync, rate limits, scoring/bans, and transaction/block relay. |
 | Mempool | Pending: fees and dust policy, expiry, capacity and eviction, reorg re-admission, double-spend proofs, relay scheduling, and ownership-proven first-seen-safe replacement. |
 | RPC and CLI | Pending: the same authenticated request/response contracts and command groups (`node`, `genesis`, `info`, `mine`, `balance`, `send`, `bump-fee`, `wallet`, `multisig`). The existing mining bridge is not an implementation of the C node's RPC. |

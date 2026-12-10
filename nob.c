@@ -24,21 +24,28 @@ int main(int argc, char **argv)
     bool wallet = strcmp(task, "wallet-crypto") == 0;
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
+    bool store = strcmp(task, "store-probe") == 0;
+    const char *sqlite_include = getenv("SQLITE_INCLUDE_DIR");
+    const char *sqlite_library = getenv("SQLITE_LIBRARY");
+    if (store && (!sqlite_include || !sqlite_library)) {
+        nob_log(NOB_ERROR, "%s requires SQLITE_INCLUDE_DIR and SQLITE_LIBRARY", task);
+        return 2;
+    }
     const char *sqi_include = getenv("SQISIGN_INCLUDE_DIR");
     const char *sqi_library = getenv("SQISIGN_LIBRARY");
-    if ((signature || native_body) && (!sqi_include || !sqi_library)) {
+    if ((signature || native_body || store) && (!sqi_include || !sqi_library)) {
         nob_log(NOB_ERROR, "%s requires SQISIGN_INCLUDE_DIR and SQISIGN_LIBRARY", task);
         return 2;
     }
     const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
     const char *rx_library = getenv("RANDOMX_LIBRARY");
     const char *cxx = getenv("CXX");
-    if ((proof || miner || headers || solo) && (!rx_include || !rx_library)) {
+    if ((proof || miner || headers || solo || store) && (!rx_include || !rx_library)) {
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !signature && !native_body && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|solo-probe|wallet-crypto|signature-probe|body-native-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !signature && !native_body && !store && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|solo-probe|wallet-crypto|signature-probe|body-native-probe|store-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -90,11 +97,34 @@ int main(int argc, char **argv)
                        native_body ? "build/body-native-probe" : "build/signature-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
-    if (proof || miner || headers || solo) {
+    if (proof || miner || headers || solo || store) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I", rx_include,
                        "-c", "src/proof.c", "-o", "build/proof.o");
         if (!nob_cmd_run(&cmd)) return 1;
+        if (store) {
+            nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                           "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
+                           "-I", sqlite_include, "-c", "src/store.c", "-o", "build/store.o");
+            if (!nob_cmd_run(&cmd)) return 1;
+            nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                           "-Wextra", "-Werror", "-O2", "-Isrc", "-I", sqi_include,
+                           "-DSQISIGN_VARIANT=p324_3", "-DSQISIGN_BUILD_TYPE_REF",
+                           "-c", "src/sqi_verify_ref.c", "-o", "build/store-sqi.o");
+            if (!nob_cmd_run(&cmd)) return 1;
+            nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                           "-Wall", "-Wextra", "-Werror", "-Isrc", "-c",
+                           "tests/devnet/store_probe.c", "-o", "build/store-main.o");
+            if (!nob_cmd_run(&cmd)) return 1;
+            nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread",
+                           "build/store-main.o", "build/store.o", "build/store-sqi.o",
+                           "build/proof.o", "build/libscruple.a", rx_library, sqi_library,
+                           sqlite_library, "-lm", "-o", "build/store-probe");
+#if defined(__linux__)
+            nob_cmd_append(&cmd, "-ldl");
+#endif
+            return nob_cmd_run(&cmd) ? 0 : 1;
+        }
         if (miner || solo) {
             nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                            "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",

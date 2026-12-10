@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import signal
+import sqlite3
 import socket
 import subprocess
 import sys
@@ -128,6 +129,59 @@ def rust_utxo_set(port, cookie, blocks):
     return ans
 
 
+def disk_utxos(db):
+    # Read an independent snapshot after the C process exits. Use the exact
+    # unsigned encodings audited against Rust's storage.rs.
+    with sqlite3.connect(db) as con:
+        rows = con.execute("SELECT k,v FROM utxo").fetchall()
+    return {(int.from_bytes(k[:8], "big"), int.from_bytes(k[8:12], "big"),
+             int.from_bytes(k[12:], "big"), v[:32].hex(), v[33], v[34:66].hex(),
+             int.from_bytes(v[66:], "little"), v[32]) for k, v in rows}
+
+
+def durable_replay(probe, root, genesis_hash, blocks, before_spend, final):
+    db = root / "chain.sqlite3"
+
+    def call(*args, network="devnet", error=None):
+        child = subprocess.run([probe, str(db), network, *map(str, args)],
+                               text=True, capture_output=True, timeout=45)
+        if error:
+            assert child.returncode == 1 and error in child.stderr, child
+        else:
+            assert child.returncode == 0, child.stderr
+            return child.stdout.strip()
+
+    assert call("tip") == f"0 {genesis_hash}"
+    assert not disk_utxos(db)  # genesis burn must not enter the state
+    call("tip", network="testnet", error="open 3")
+    call("disconnect", error="disconnect 4")
+    for block in blocks:
+        height = block["height"]
+        path = root / f"block-{height}.bin"
+        path.write_bytes(bytes.fromhex(block["raw_hex"]))
+        if height == 4:
+            assert disk_utxos(db) == before_spend
+            with sqlite3.connect(db) as con:
+                # The first insert into UTXOs occurs after header and spend
+                # undo writes and after deleting the spent coin.
+                con.execute("CREATE TRIGGER inject_fault BEFORE INSERT ON utxo "
+                            "BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+            call("connect", path, error="connect 1")
+            assert call("tip") == f"3 {blocks[2]['hash']}"
+            assert disk_utxos(db) == before_spend
+            with sqlite3.connect(db) as con:
+                assert con.execute("SELECT count(*) FROM undo WHERE h=x'0000000000000004'").fetchone() == (0,)
+                con.execute("DROP TRIGGER inject_fault")
+        assert call("connect", path) == f"{height} {block['hash']}"
+    assert call("tip") == f"4 {blocks[3]['hash']}"
+    assert disk_utxos(db) == final
+    assert call("disconnect") == f"3 {blocks[2]['hash']}"
+    assert disk_utxos(db) == before_spend
+    assert call("connect", root / "block-4.bin") == f"4 {blocks[3]['hash']}"
+    assert disk_utxos(db) == final
+    print("SQLite: process restart, exact Rust UTXOs, mid-write rollback, and disconnect/reconnect passed.")
+
+
 def native_solo(binary, solo, data):
     # Build and mine from C genesis before any Rust node exists.
     out = subprocess.run([solo, str(int(time.time())), "3"], text=True,
@@ -149,6 +203,7 @@ def main():
     args = [str(Path(x).resolve()) for x in sys.argv[1:]]
     binary, miner, checker, body_probe, oracle, solo = args[:6]
     native_body = args[6] if len(args) > 6 else None
+    store_probe = args[7] if len(args) > 7 else None
     with tempfile.TemporaryDirectory(prefix="scruple-devnet-") as temp:
         root = Path(temp)
         native_solo(binary, solo, root / "native-solo-check")
@@ -157,8 +212,11 @@ def main():
         alice, bob = root / "alice.json", root / "bob.json"
         payout, recipient = wallet(binary, alice), wallet(binary, bob)
         with node(binary, data) as (port, cookie):
+            genesis_hash = rpc(port, cookie, "info")["tip_hash"]
             history = mine(port, data, payout, miner, 3)
             assert [b["height"] for b in history] == [1, 2, 3]
+            prefix = [rpc(port, cookie, "get_block", height=i, verbose=True) for i in range(1, 4)]
+            before_spend = rust_utxo_set(port, cookie, prefix)
             subprocess.run([binary, "send", "--network", "devnet", "--rpc", f"127.0.0.1:{port}",
                             "--data-dir", str(data), "--wallet", str(alice), "--to", recipient,
                             "--amount", "0.25", "--coin", "1:0:0"],
@@ -184,6 +242,8 @@ def main():
             if native_body:
                 assert c_replay(native_body, None, stored) == expected
                 print("Native C SQIsign verified the spend; no Rust signature oracle in that replay.")
+        if store_probe:
+            durable_replay(store_probe, root, genesis_hash, stored, before_spend, expected)
         with node(binary, data) as (port, cookie):
             state = rpc(port, cookie, "info")
             assert state["height"] == 4 and state["tip_hash"] == mined["hash"]

@@ -1,0 +1,41 @@
+# Active-chain storage
+
+The C store replaces only the first part of the behavior Scruple gets from
+`redb` 2.6.4. The reference is [the pinned Rust chain and its tests](https://github.com/scruple-money/scruple/blob/153f59f5d04aca57f52b8c549892c8d08be22210/src/chain.rs)
+and [storage implementation](https://github.com/scruple-money/scruple/blob/153f59f5d04aca57f52b8c549892c8d08be22210/src/storage.rs),
+in addition to the [consensus spec](https://scruple.money/spec/).
+[SQLite](https://sqlite.org/copyright.html) is public-domain C, already provides
+transactions and durable journal recovery, and avoids a new storage engine.
+This format does not open redb databases.
+
+The store installs and validates the exact genesis bytes and initial header,
+does not create a genesis UTXO, and rejects a mismatched network on reopen.
+An extension must have a contextually accepted header. The C store checks its
+parent again under the writer lock and stages block validation against that
+same UTXO snapshot. SQLite commits the active header/body, UTXO changes and undo
+records together with full synchronous durability. Disconnect checks the exact
+expected tip and atomically restores the parent state. Heights and amounts are
+encoded as blobs, not restricted to the SQLite signed integer range.
+
+## Reproduce
+
+For the local Linux devnet test, SQLite 3.53.2 was built from [the official
+amalgamation](https://sqlite.org/2026/sqlite-amalgamation-3530200.zip)
+(SHA-256 `8a310d0a16c7a90cacd4c884e70faa51c902afed2a89f63aaa0126ab83558a32`).
+The SQLite library is supplied at build time, not vendored. Use the RandomX and
+SQIsign settings in [MINING.md](MINING.md) and [CRYPTO.md](CRYPTO.md).
+Set `SQLITE_INCLUDE_DIR` to the directory containing `sqlite3.h` and
+`SQLITE_LIBRARY` to the compatible SQLite library file, then build
+`./nob store-probe`. Pass `build/store-probe` as the last argument to the
+[devnet roundtrip](MINING.md).
+
+The test compares a real signed spend and all UTXOs with Rust before the spend,
+after restart, after an injected SQLite error partway through a write, and
+after disconnecting and reconnecting the block. It also tests wrong-network
+reopen and rejection of a genesis disconnect. C verifies proof and signatures
+without a Rust runtime; Rust supplies the reference blocks and UTXO snapshots.
+
+Not implemented here: side-branch and best-header indexes, atomic multi-block
+fork switching, pruning, transaction and address indexes, seen-address wallet
+recovery, or the legacy Rust `blocks.dat` migration. This is a store and
+integration probe, not a standalone node daemon.

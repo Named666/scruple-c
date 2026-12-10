@@ -54,3 +54,6 @@ The low-level interface is `build/scruple-c-mine SEED_HEX MAX_NONCES`: stdin and
 stdout carry binary blocks; stderr carries the block ID or error. Exit code 3
 means the nonce budget was exhausted. The experimental worker is single-threaded,
 with no pool protocol, stale-template refresh, or mainnet support in the bridge.
+
+For the on-disk comparison, also build the [storage probe](STORAGE.md) and pass
+`build/store-probe` immediately after `build/body-native-probe`.
