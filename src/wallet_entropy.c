@@ -109,7 +109,7 @@ XslWalletEntropyStatus xsl_wallet_entropy_coins(const char *s, int mix, uint8_t 
 
 XslWalletEntropyStatus xsl_wallet_entropy_hex(const char *text, int mix, uint8_t out[static 32])
 {
-    if (!text || !out) return XSL_WALLET_ENTROPY_INVALID;
+    if (!text) return XSL_WALLET_ENTROPY_INVALID;
     const unsigned char *start = (const unsigned char *)text, *end = start + strlen(text);
     const unsigned char *p = start;
     while (p < end) { uint32_t cp; const unsigned char *next=p; if (utf8_next(&next,&cp)<0) return XSL_WALLET_ENTROPY_INVALID; if (!unicode_space(cp)) break; p=next; }
@@ -154,7 +154,7 @@ XslWalletEntropyStatus xsl_wallet_entropy_hex(const char *text, int mix, uint8_t
 
 XslWalletEntropyStatus xsl_wallet_entropy_text(const char *text, int mix, uint8_t out[static 32])
 {
-    if (!text || !*text || !out) return XSL_WALLET_ENTROPY_INVALID;
+    if (!text || !*text) return XSL_WALLET_ENTROPY_INVALID;
     size_t n=strlen(text);
     if (!mix && n<32) return XSL_WALLET_ENTROPY_TOO_SHORT;
     blake3_hasher h; blake3_hasher_init(&h);
