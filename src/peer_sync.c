@@ -26,7 +26,7 @@ int xsl_peer_connect(const char *address, const char *port)
     struct addrinfo hints = {0}, *result = NULL;
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    hints.ai_flags = AI_NUMERICSERV;
     if (getaddrinfo(address, port, &hints, &result) != 0) return -1;
     int fd = -1;
     for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
