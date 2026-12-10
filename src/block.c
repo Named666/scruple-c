@@ -244,24 +244,30 @@ static XslBlockStatus finish(Check *c, XslVerifySignature verify, void *sig_ctx)
     return XSL_BLOCK_OK;
 }
 
-XslBlockStatus xsl_validate_block_body(XslNetwork network, const uint8_t *data,
+XslBlockStatus xsl_validate_block_body_checked(XslNetwork network, const uint8_t *data,
                                       size_t len, const XslHash accepted_id, uint64_t height,
                                       XslUtxoLookup lookup, void *utxo_ctx,
                                       XslVerifySignature verify, void *sig_ctx,
-                                      XslBlockDelta **out)
+                                      XslBlockDelta **out, int *conclusive_failure)
 {
+    if (conclusive_failure) *conclusive_failure = 0;
     if (!height) return XSL_BLOCK_COINBASE;
     if (len > XSL_MAX_BLOCK_BYTES) return XSL_BLOCK_SIZE;
     const XslNetworkParams *params = xsl_network_params(network);
     if (!params) return XSL_BLOCK_BACKEND;
     XslHash root;
     XslBlockWire block;
-    if (xsl_block_summary(data, len, &block, root) != XSL_WIRE_OK) return XSL_BLOCK_WIRE;
+    int ambiguous;
+    if (xsl_block_summary_checked(data, len, &block, root, &ambiguous) != XSL_WIRE_OK)
+        return XSL_BLOCK_WIRE;
     XslHash seen_id;
     xsl_header_id(&block.header, seen_id);
     if (memcmp(seen_id, accepted_id, XSL_HASH_SIZE)) return XSL_BLOCK_HEADER;
     if (memcmp(root, block.header.merkle_root, XSL_HASH_SIZE)) return XSL_BLOCK_MERKLE;
-    if (!block.tx_count) return XSL_BLOCK_COINBASE;
+    if (!block.tx_count) {
+        if (conclusive_failure) *conclusive_failure = 1;
+        return XSL_BLOCK_COINBASE;
+    }
 
     Check *c = malloc(sizeof *c);
     if (!c) return XSL_BLOCK_BACKEND;
@@ -283,7 +289,20 @@ XslBlockStatus xsl_validate_block_body(XslNetwork network, const uint8_t *data,
     free(c->ids);
     free(c->jobs);
     free(c);
+    if (conclusive_failure && !ambiguous)
+        *conclusive_failure = status == XSL_BLOCK_COINBASE || status == XSL_BLOCK_TX_RULE ||
+            status == XSL_BLOCK_DUPLICATE_TX || status == XSL_BLOCK_SPENT || status == XSL_BLOCK_SIGNATURE;
     return status;
+}
+
+XslBlockStatus xsl_validate_block_body(XslNetwork network, const uint8_t *data,
+                                      size_t len, const XslHash id, uint64_t height,
+                                      XslUtxoLookup lookup, void *utxo_ctx,
+                                      XslVerifySignature verify, void *sig_ctx,
+                                      XslBlockDelta **out)
+{
+    return xsl_validate_block_body_checked(network, data, len, id, height, lookup, utxo_ctx,
+                                            verify, sig_ctx, out, NULL);
 }
 
 const XslUtxo *xsl_block_spent(const XslBlockDelta *d, size_t *count)

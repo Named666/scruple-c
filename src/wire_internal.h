@@ -23,6 +23,8 @@ typedef struct {
 } XslTxFields;
 
 XslWireStatus xsl_read_tx_fields(const uint8_t *, size_t, XslTxFields *, XslTxWire *);
+XslWireStatus xsl_block_summary_checked(const uint8_t *, size_t, XslBlockWire *, uint8_t root[32],
+                                        int *ambiguous);
 XslWireStatus xsl_block_summary(const uint8_t *, size_t, XslBlockWire *, uint8_t root[32]);
 void xsl_wire_spend_sighash(const uint8_t *, size_t body_len,
                             const XslSpentOutput *, size_t, XslHash out);

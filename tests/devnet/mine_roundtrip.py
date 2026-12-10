@@ -162,6 +162,11 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
         path.write_bytes(bytes.fromhex(block["raw_hex"]))
         if height == 4:
             assert disk_utxos(db) == before_spend
+            assert call("header", path) == f"4 {block['hash']}"
+            call("backend", path, error="connect 5 body 10")
+            assert call("best") == f"4 {block['hash']}"
+            with sqlite3.connect(db) as con:
+                assert con.execute("SELECT count(*) FROM invalid_header").fetchone() == (0,)
             with sqlite3.connect(db) as con:
                 # The first insert into UTXOs occurs after header and spend
                 # undo writes and after deleting the spent coin.
@@ -193,6 +198,7 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
         con.execute("DROP TABLE side")
         con.execute("DROP TABLE pending_header")
         con.execute("DROP TABLE best_height")
+        con.execute("DROP TABLE invalid_header")
         con.execute("PRAGMA user_version=1")
     assert call("tip") == f"4 {blocks[3]['hash']}" and disk_utxos(db) == final
     assert not archived()
@@ -379,6 +385,8 @@ def main():
                                branch, changes)
                 headers_replay(store_probe, oracle, root, genesis_hash, stored, branch)
         if store_probe:
+            subprocess.run([store_probe, str(root / "eligibility.sqlite3"), "devnet", "eligibility"],
+                           check=True, timeout=20)
             local_testnet(binary, solo, store_probe, root)
         print(f"Rust accepted C-mined blocks 1–4; C verified all four accepted headers; block 4 included the signed spend.")
         print(f"C UTXO replay and undo matched Rust; Rust tip and spend persisted: {mined['hash']}")

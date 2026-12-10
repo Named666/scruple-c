@@ -7,7 +7,7 @@
 typedef struct XslStore XslStore;
 typedef enum {
     XSL_STORE_OK, XSL_STORE_IO, XSL_STORE_FORMAT, XSL_STORE_NETWORK,
-    XSL_STORE_STALE, XSL_STORE_BODY, XSL_STORE_DUPLICATE
+    XSL_STORE_STALE, XSL_STORE_BODY, XSL_STORE_DUPLICATE, XSL_STORE_INVALID_HEADER
 } XslStoreStatus;
 
 /* One handle per thread. Different handles serialize writers. This is a C
@@ -15,6 +15,8 @@ typedef enum {
 XslStoreStatus xsl_store_open(const char *path, XslNetwork, XslStore **out);
 void xsl_store_close(XslStore *);
 int xsl_store_header(void *, const XslHash id, XslIndexedHeader *);
+/* Definitively invalid or a known descendant: 1 = yes, 0 = no, -1 = I/O. */
+int xsl_store_invalid_header(XslStore *, const XslHash id);
 int xsl_store_tip(XslStore *, XslIndexedHeader *);
 /* The best header path is independent of the active, body-validated tip.
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */

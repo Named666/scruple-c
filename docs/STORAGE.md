@@ -59,7 +59,23 @@ C verifies proof and signatures without a Rust runtime; Rust supplies the
 reference blocks and UTXO snapshots.
 
 The differential runner also compares both tips and the missing-body list
-after each staged header and body. Not implemented here: persisted invalid
-headers and ancestor filtering, pruning, transaction and address indexes,
-seen-address wallet recovery, or the legacy Rust `blocks.dat` migration. This is a store and
+after each staged header and body.
+
+## Persisted ineligibility
+
+Schema v4 records a header as ineligible only after an unambiguous body
+commitment and a definitive consensus failure against the exact parent state.
+Malformed frame/body syntax, commitment mismatches, ambiguous Merkle evidence,
+and unavailable verifier or storage do not invalidate a header. The store
+excludes already indexed descendants, rejects new headers with a known
+ineligible parent, and selects a new best eligible path if the old one was
+affected. It preserves the validated active tip and UTXOs. Fallback ordering
+follows the upstream work/body/active-tip/height/hash rule; ordinary tip
+selection keeps its separate tie rules.
+
+The unit fixture tests a committed invalid body and a healthy competing path
+through reopen. Devnet interop tests that a verifier outage leaves the signed
+block eligible for retry. This slice does not implement peer bans, pruning,
+transaction and address indexes, seen-address wallet recovery, or the legacy
+Rust `blocks.dat` migration. This is a store and
 integration probe, not a standalone node daemon.

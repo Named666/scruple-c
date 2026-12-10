@@ -88,6 +88,7 @@ typedef struct {
     /* A slot exists for each set bit in the leaf count, lowest height first.
      * 15 slots suffice for the maximum decoded count (10,000). */
     size_t count;
+    unsigned equal_levels;
     XslHash slot[15];
 } Merkle;
 
@@ -104,19 +105,23 @@ static void append(Merkle *tree, const XslHash id)
     XslHash leaf;
     size_t height = 0;
     hash("scruple-merkle-leaf", id, XSL_HASH_SIZE, leaf);
-    for (size_t n = tree->count++; (n & 1u) != 0; n >>= 1, ++height)
+    for (size_t n = tree->count++; (n & 1u) != 0; n >>= 1, ++height) {
+        if (memcmp(tree->slot[height], leaf, XSL_HASH_SIZE) == 0)
+            tree->equal_levels |= 1u << height;
         parent(tree->slot[height], leaf, leaf);
+    }
     memcpy(tree->slot[height], leaf, XSL_HASH_SIZE);
 }
 
-static void root(const Merkle *tree, XslHash out)
+static int root(const Merkle *tree, XslHash out)
 {
     size_t n = tree->count;
     size_t height = 0;
     if (!n) {
         memset(out, 0, XSL_HASH_SIZE);
-        return;
+        return 0;
     }
+    unsigned equal = tree->equal_levels;
     while ((n & 1u) == 0) {
         ++height;
         n >>= 1;
@@ -129,9 +134,15 @@ static void root(const Merkle *tree, XslHash out)
             parent(out, out, out);
             ++height;
         }
+        if (memcmp(tree->slot[left], out, XSL_HASH_SIZE) == 0) equal |= 1u << left;
         parent(tree->slot[left], out, out);
         ++height;
     }
+    /* Final root pairs and synthetic odd-leaf padding are not counted as a
+     * duplicate pair. Match the reference's row-length > 2 rule. */
+    for (unsigned level = 0; equal && tree->count > ((size_t)2 << level); ++level)
+        if ((equal >> level) & 1u) return 1;
+    return 0;
 }
 
 typedef struct { Merkle tx, witness; } BlockTrees;
@@ -145,17 +156,24 @@ static void visit_tx(void *context, const uint8_t *data, size_t body_len, size_t
     append(&trees->witness, digest.wtxid);
 }
 
-XslWireStatus xsl_block_summary(const uint8_t *data, size_t len, XslBlockWire *block, XslHash out)
+XslWireStatus xsl_block_summary_checked(const uint8_t *data, size_t len, XslBlockWire *block,
+                                        XslHash out, int *ambiguous)
 {
     BlockTrees trees = {0};
     XslWireStatus status = xsl_scan_block(data, len, block, visit_tx, &trees);
     if (status == XSL_WIRE_OK) {
         uint8_t roots[2 * XSL_HASH_SIZE];
-        root(&trees.tx, roots);
-        root(&trees.witness, roots + XSL_HASH_SIZE);
+        int tx_ambiguous = root(&trees.tx, roots);
+        int witness_ambiguous = root(&trees.witness, roots + XSL_HASH_SIZE);
+        if (ambiguous) *ambiguous = tx_ambiguous || witness_ambiguous;
         hash("scruple-block-root-v1", roots, sizeof roots, out);
     }
     return status;
+}
+
+XslWireStatus xsl_block_summary(const uint8_t *data, size_t len, XslBlockWire *block, XslHash out)
+{
+    return xsl_block_summary_checked(data, len, block, out, NULL);
 }
 
 XslWireStatus xsl_block_root(const uint8_t *data, size_t len, XslHash out)

@@ -38,6 +38,14 @@ XslBlockStatus xsl_validate_block_body(XslNetwork network, const uint8_t *data,
                                       XslVerifySignature verify, void *sig_ctx,
                                       XslBlockDelta **out);
 
+/* Also reports a definitive, unambiguous consensus rejection. Malformed or
+ * uncommitted bytes, ambiguous Merkle evidence and backend errors do not
+ * prove a header invalid. The caller must supply its exact parent state. */
+XslBlockStatus xsl_validate_block_body_checked(XslNetwork, const uint8_t *, size_t,
+                                               const XslHash, uint64_t, XslUtxoLookup, void *,
+                                               XslVerifySignature, void *, XslBlockDelta **,
+                                               int *conclusive_failure);
+
 const XslUtxo *xsl_block_spent(const XslBlockDelta *, size_t *count);
 const XslUtxo *xsl_block_created(const XslBlockDelta *, size_t *count);
 uint64_t xsl_block_fees(const XslBlockDelta *);

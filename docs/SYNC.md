@@ -28,7 +28,7 @@ The loopback integration test fetches five Rust blocks including a signed
 spend, exits and resumes from disk between batches, and compares the full
 UTXO set with Rust. The command does not listen, discover peers, serve blocks,
 relay transactions, manage persistent peer pools, or implement Rust
-invalid-header/ban policy. Public testnet sync and block relay are unverified.
+peer ban/scoring policy. Public testnet sync and block relay are unverified.
 
 ## Isolated mining and relay
 
