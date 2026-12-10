@@ -106,7 +106,7 @@ int main(int argc, char **argv)
         if (!nob_cmd_run(&cmd)) return 1;
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I",
-                       sqi_include, "-Ivendor/utf8proc", "-DSQISIGN_VARIANT=p324_3",
+                       sqi_include, "-Ivendor/utf8proc", "-Ivendor/blake3", "-DSQISIGN_VARIANT=p324_3",
                        "-DSQISIGN_BUILD_TYPE_REF", "-DENABLE_SIGN", "src/wallet_sqi.c",
                        "src/wallet_key.c", "src/bip39.c", "vendor/utf8proc/utf8proc.c",
                        "src/sqi_verify_ref.c", "tests/wallet_sqi_probe.c",
