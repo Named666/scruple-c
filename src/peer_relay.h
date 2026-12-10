@@ -37,7 +37,9 @@ enum { XSL_RELAY_INBOUND_MAX = 128, XSL_RELAY_QUEUE = 8, XSL_RELAY_TX_QUEUE = 8 
 typedef struct { uint8_t kind; uint8_t *bytes; size_t len; } XslRelayTx;
 size_t xsl_relay_take_txs(XslRelayPeer *, XslRelayTx *, size_t capacity);
 void xsl_relay_tx_free(XslRelayTx *);
-void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *, size_t);
+/* Forwarded stems use the Rust 0.85 continuation probability; locally originated
+ * stems always enter the stem phase when a peer is available. */
+void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *, size_t, int forwarded);
 /* Advance bounded Dandelion embargo and fluff timers from a session loop. */
 void xsl_relay_tick(void);
 
