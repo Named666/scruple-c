@@ -71,12 +71,30 @@ int main(void)
     assert(awake(ahead) && awake(behind) && !awake(source) && !awake(not_ready));
     XslRelayTx relayed[XSL_RELAY_TX_QUEUE];
     size_t relayed_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
-    assert(relayed_count == 1 && relayed[0].len == sizeof transaction);
+    assert(relayed_count == 1 && relayed[0].kind == XSL_P2P_MSG_TX_FLUFF &&
+           relayed[0].len == sizeof transaction);
     assert(memcmp(relayed[0].bytes, transaction, sizeof transaction) == 0);
     xsl_relay_tx_free(&relayed[0]);
     relayed_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
-    assert(relayed_count == 1 && memcmp(relayed[0].bytes, transaction, sizeof transaction) == 0);
+    assert(relayed_count == 1 && relayed[0].kind == XSL_P2P_MSG_TX_FLUFF &&
+           memcmp(relayed[0].bytes, transaction, sizeof transaction) == 0);
     xsl_relay_tx_free(&relayed[0]);
+    assert(!awake(ahead) && !awake(behind));
+
+    /* A stem hop reaches exactly one ready peer and retains TX_STEM framing. */
+    xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction, sizeof transaction);
+    size_t stem_count = 0;
+    stem_count += xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
+    if (stem_count) {
+        assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
+        xsl_relay_tx_free(&relayed[0]);
+    } else {
+        stem_count += xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
+        assert(stem_count == 1 && relayed[0].kind == XSL_P2P_MSG_TX_STEM);
+        xsl_relay_tx_free(&relayed[0]);
+    }
+    assert(xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE) == 0);
+    assert(xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE) == 0);
     assert(!awake(ahead) && !awake(behind));
     xsl_relay_close(source);
     xsl_relay_close(ahead);
