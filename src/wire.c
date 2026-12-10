@@ -222,6 +222,14 @@ XslWireStatus xsl_tx_inspect(const uint8_t *data, size_t len, XslTxWire *out)
     return xsl_read_tx_fields(data, len, NULL, out);
 }
 
+XslWireStatus xsl_block_count_prefix(const uint8_t *bytes, size_t len, size_t *count)
+{
+    Reader r = {bytes, len, 0, XSL_WIRE_OK};
+    uint64_t value = read_varint(&r, XSL_MAX_BLOCK_TX);
+    if (r.error == XSL_WIRE_OK) *count = (size_t)value;
+    return r.error;
+}
+
 XslWireStatus xsl_scan_block(const uint8_t *data, size_t len, XslBlockWire *out,
                              XslTxVisitor visit, void *context)
 {

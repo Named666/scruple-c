@@ -5,12 +5,14 @@
 #include <stdint.h>
 
 typedef enum { XSL_RPC_JSON_INVALID, XSL_RPC_JSON_PARAMS, XSL_RPC_JSON_INFO,
-               XSL_RPC_JSON_GET_BLOCK, XSL_RPC_JSON_GET_TX, XSL_RPC_JSON_SUBMIT_TX, XSL_RPC_JSON_UNKNOWN } XslRpcJson;
+               XSL_RPC_JSON_GET_BLOCK, XSL_RPC_JSON_GET_TX, XSL_RPC_JSON_SUBMIT_TX,
+               XSL_RPC_JSON_GET_HEADERS, XSL_RPC_JSON_UNKNOWN } XslRpcJson;
 typedef enum { XSL_RPC_ABSENT, XSL_RPC_VALID, XSL_RPC_WRONG_TYPE } XslRpcField;
 
 typedef struct {
     XslRpcField height_type, hash_type, verbose_type;
-    uint64_t height;
+    uint64_t height, from_height, count;
+    XslRpcField from_height_type, count_type;
     char hash[129];
     size_t hash_len;
     int verbose;

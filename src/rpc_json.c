@@ -163,6 +163,14 @@ static int uint64_value(const unsigned char *p, const unsigned char *end, uint64
     return 1;
 }
 
+static XslRpcField unsigned_field(enum Type type, const unsigned char *start,
+                                   const unsigned char *end, uint64_t *out)
+{
+    if (type == NULL_VALUE) return XSL_RPC_ABSENT;
+    return type == NUMBER && uint64_value(start, end, out) ?
+           XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+}
+
 /* Deserialize the option object once. Field types are checked by the selected
  * method, so info still accepts arbitrary object-valued params like Rust. */
 static int params_object(Json *j, XslRpcParams *params)
@@ -181,9 +189,11 @@ static int params_object(Json *j, XslRpcParams *params)
         enum Type type;
         if (!value(j, DEPTH_MAX - 2, &type)) return 0;
         if (!strcmp(key, "height")) {
-            params->height_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
-                type == NUMBER && uint64_value(start, j->p, &params->height) ?
-                XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            params->height_type = unsigned_field(type, start, j->p, &params->height);
+        } else if (!strcmp(key, "from_height")) {
+            params->from_height_type = unsigned_field(type, start, j->p, &params->from_height);
+        } else if (!strcmp(key, "count")) {
+            params->count_type = unsigned_field(type, start, j->p, &params->count);
         } else if (!strcmp(key, "hash")) {
             params->hash_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
                                 type == STRING ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
@@ -263,5 +273,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "get_block")) return XSL_RPC_JSON_GET_BLOCK;
     if (!strcmp(method, "get_tx")) return XSL_RPC_JSON_GET_TX;
     if (!strcmp(method, "submit_tx")) return XSL_RPC_JSON_SUBMIT_TX;
+    if (!strcmp(method, "get_headers")) return XSL_RPC_JSON_GET_HEADERS;
     return XSL_RPC_JSON_UNKNOWN;
 }

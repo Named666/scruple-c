@@ -887,6 +887,73 @@ done:
     if (failure) error_reply(x, "200 OK", "", failure);
 }
 
+static void header_result(Output *out, const XslActiveHeader *row, int comma)
+{
+    const XslIndexedHeader *h = &row->indexed;
+    char id[65], parent[65], merkle[65], work[65];
+    XslHash own_work = {[XSL_HASH_SIZE - 1] = 1};
+    (void)xsl_work_from_bits(h->header.target_bits, own_work);
+    hexstr(h->id, XSL_HASH_SIZE, id);
+    hexstr(h->header.prev_hash, XSL_HASH_SIZE, parent);
+    hexstr(h->header.merkle_root, XSL_HASH_SIZE, merkle);
+    hexstr(own_work, XSL_HASH_SIZE, work);
+    print(out, "%s{\"height\":%" PRIu64 ",\"hash\":\"%s\",\"prev_hash\":\"%s\",\"merkle_root\":\"%s\","
+               "\"timestamp\":%" PRIu64 ",\"target_bits\":\"0x%08" PRIx32 "\",\"nonce\":%" PRIu64
+               ",\"work\":\"%s\",\"tx_count\":", comma ? "," : "", h->height, id, parent, merkle,
+               h->header.timestamp, h->header.target_bits, h->header.nonce, work);
+    if (row->have_tx_count) print(out, "%zu", row->tx_count);
+    else print(out, "null");
+    if (row->block_bytes) print(out, ",\"bytes\":%" PRIu64 "}", row->block_bytes);
+    else print(out, ",\"bytes\":null}");
+}
+
+static void get_headers(Exchange *x, const XslRpcParams *params)
+{
+    enum { DEFAULT_COUNT = 100, MAX_COUNT = 2000, JSON_BYTES_PER_ROW = 512 };
+    const char *error = NULL;
+    size_t count = DEFAULT_COUNT;
+    if (params->from_height_type == XSL_RPC_WRONG_TYPE)
+        error = "'from_height' must be a non-negative integer";
+    else if (params->count_type == XSL_RPC_WRONG_TYPE) error = "'count' must be a positive integer";
+    else if (params->count_type == XSL_RPC_VALID) {
+        if (!params->count) error = "'count' must be at least 1";
+        else count = params->count > MAX_COUNT ? MAX_COUNT : (size_t)params->count;
+    }
+    if (error) { error_reply(x, "200 OK", "", error); return; }
+
+    XslStore *store = x->server->store;
+    XslIndexedHeader tip;
+    XslActiveHeader *rows = NULL;
+    size_t n = 0;
+    int ok = 0;
+    if (xsl_store_read_begin(store)) {
+        if (xsl_store_tip(store, &tip)) {
+            uint64_t first = params->from_height_type == XSL_RPC_VALID ? params->from_height :
+                             tip.height >= count - 1 ? tip.height - (count - 1) : 0;
+            if (first > tip.height) ok = 1;
+            else {
+                if (tip.height - first < count) count = (size_t)(tip.height - first) + 1;
+                rows = malloc(count * sizeof *rows);
+                if (rows) ok = xsl_store_active_headers(store, first, count, rows, &n);
+            }
+        }
+        if (!xsl_store_read_end(store)) ok = 0;
+    }
+    size_t cap = 128 + n * JSON_BYTES_PER_ROW;
+    char *result = ok ? malloc(cap) : NULL;
+    if (result) {
+        Output out = {.p = result, .left = cap, .ok = 1};
+        print(&out, "{\"ok\":true,\"result\":{\"tip_height\":%" PRIu64 ",\"headers\":[", tip.height);
+        for (size_t i = 0; i < n; ++i) header_result(&out, &rows[i], i != 0);
+        print(&out, "]}}");
+        ok = out.ok;
+    } else ok = 0;
+    free(rows);
+    if (ok) reply(x, "200 OK", "", result);
+    else error_reply(x, "200 OK", "", "Could not read active headers");
+    free(result);
+}
+
 static void handle(XslRpc *rpc, int fd)
 {
     int64_t now = millis();
@@ -913,6 +980,8 @@ static void handle(XslRpc *rpc, int fd)
         get_block(&x, &params);
     } else if (method == XSL_RPC_JSON_GET_TX) {
         get_tx(&x, &params);
+    } else if (method == XSL_RPC_JSON_GET_HEADERS) {
+        get_headers(&x, &params);
     } else if (method == XSL_RPC_JSON_INFO) {
         char *result = malloc(RESPONSE_MAX);
         if (result) {

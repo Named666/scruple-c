@@ -96,6 +96,26 @@ def main(rust, binary, sync):
                 mine(rport, rust_dir, alice, 1)
                 old = [rpc(rport, rtoken, "get_block", height=h) for h in range(5)]
                 pull()
+                def headers(**params):
+                    return compare("get_headers", **params)
+
+                listed = headers()["result"]
+                assert listed["tip_height"] == 4
+                assert [row["hash"] for row in listed["headers"]] == [b["hash"] for b in old]
+                for row, block in zip(listed["headers"], old):
+                    assert row["bytes"] == len(bytes.fromhex(block["raw_hex"]))
+                    assert row["tx_count"] == block["tx_count"] and len(row["work"]) == 64
+                assert headers(from_height=None, count=None)["result"] == listed
+                assert headers(from_height=0, count=1)["result"]["headers"] == listed["headers"][:1]
+                assert headers(count=2)["result"]["headers"] == listed["headers"][-2:]
+                assert headers(from_height=2, count=2)["result"]["headers"] == listed["headers"][2:4]
+                assert headers(count=2**64-1)["result"] == listed
+                assert headers(from_height=2**64-1)["result"]["headers"] == []
+                for args in ({"from_height": -1, "count": 0}, {"from_height": 1.0},
+                             {"from_height": 2**64}, {"from_height": "0"}, {"count": 0},
+                             {"count": -1}, {"count": False}, {"count": 1.0}, {"count": 2**64}):
+                    assert not headers(**args)["ok"]
+
                 confirmed = compare("get_tx", txid=txid)["result"]
                 assert confirmed["confirmations"] == 1 and confirmed["status"] == "confirmed"
                 for h, block in enumerate(old):
@@ -140,12 +160,17 @@ def main(rust, binary, sync):
                 # Bob's coin, even though its OutPoint indices are the same.
                 past = matches(hash=old[4]["hash"], verbose=True)["result"]["txs"][1]
                 assert past == spent and past["inputs"][0]["address"] != bob
+                active_before_pending = headers()["result"]
+                assert [row["hash"] for row in active_before_pending["headers"][2:]] == [
+                    block["hash"] for block in fork
+                ]
                 # A best-header chain can be ahead of the body-validated
                 # active chain; neither selector serves header-only entries.
                 mine(rport, rust_dir, bob, 1)
                 pending = rpc(rport, rtoken, "get_block", height=6)
                 pull(0)
                 assert request("127.0.0.1", cport, token=ctoken)[1]["result"]["header_height"] == 6
+                assert query(cport, ctoken, "get_headers")[1]["result"] == active_before_pending
                 for opts, msg in (({"height": 6}, "block not found at height 6"),
                                   ({"hash": pending["hash"]}, "block not found for hash " + pending["hash"])):
                     raw = json.dumps({"method": "get_block", "params": opts}).encode()
@@ -153,7 +178,8 @@ def main(rust, binary, sync):
                         "ok": False, "error": msg}
                 pull()
                 assert matches(height=6)["result"] == pending
-    print("Native block RPC matched Rust for genesis, active and side blocks, selector errors and signed-spend prevouts/fees. Transaction RPC matched pending (with and without an index), confirmed and reorg lookups.")
+                assert headers(count=1)["result"]["headers"][0]["hash"] == pending["hash"]
+    print("Native block RPC matched Rust for genesis, active and side blocks, selector errors and signed-spend prevouts/fees. Transaction RPC matched pending (with and without an index), confirmed and reorg lookups. Header listings matched Rust and excluded pending and detached headers.")
 
 
 if __name__ == "__main__":
