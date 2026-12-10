@@ -17,7 +17,7 @@ from devnet_mine import rpc  # noqa: E402
 
 
 @contextmanager
-def node(binary, data, network="devnet", p2p=False, peer=None, p2p_port=0):
+def node(binary, data, network="devnet", p2p=False, peer=None, p2p_port=0, seeds=()):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -26,6 +26,8 @@ def node(binary, data, network="devnet", p2p=False, peer=None, p2p_port=0):
     listen = ["--p2p", f"127.0.0.1:{p2p_port}"] if p2p else ["--no-listen"]
     if peer:
         listen += ["--peer", peer]
+    for seed in seeds:
+        listen += ["--seed", seed]
     with log.open("w+") as stream:
         p = subprocess.Popen([binary, "node", "--network", network,
                               "--data-dir", str(data), "--rpc", f"127.0.0.1:{port}",

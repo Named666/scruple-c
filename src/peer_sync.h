@@ -29,8 +29,8 @@ int xsl_peer_header_reply(const uint8_t *, size_t, const uint8_t *locator, size_
 XslSyncStatus xsl_peer_accept_headers(XslNetwork, XslStore *, XslProof *,
                                     const uint8_t *, size_t, unsigned *accepted);
 
-/* Dial a numeric address with a bounded timeout. Returns an owned
- * nonblocking TCP descriptor, or -1. Does not resolve hostnames. */
+/* Resolve a hostname or use a numeric address, then dial with a per-address
+ * timeout. Returns an owned nonblocking TCP descriptor or -1. */
 int xsl_peer_connect(const char *address, const char *port);
 
 /* One outbound transport round on a connected nonblocking TCP stream. The

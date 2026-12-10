@@ -129,15 +129,19 @@ committed chain:
 ```sh
 ./nob node
 build/scruple-c-node testnet chain.sqlite3 0.0.0.0 28333 \
-  --external-addr 198.51.100.20:28333 \
-  --sync-peer seed1.testnet.scruple.money:28333
+  --external-addr 198.51.100.20:28333
 ```
 
 Bind to a local or public IPv4/IPv6 interface. Configure up to eight explicit
 `--sync-peer HOST:PORT` endpoints (bracket IPv6 literals); hostnames resolve
-through the system resolver. On testnet, the three Rust v0.0.6 DNS seeds are
-added after configured peers until the eight-peer limit is reached. Devnet has
-no automatic seeds. An explicit `--external-addr IP:PORT` is included in
+through the system resolver. Explicit peers reserve slots first. Testnet
+uses the three Rust v0.0.6 seed names on TCP 28333. An asynchronous resolver
+expands their usable IPv4 and IPv6 records into deduplicated numeric endpoints
+up to the eight-slot outbound cap; unresolved seeds are checked every 30
+seconds while slots remain. Devnet has no automatic seeds. `--no-dns-seeds`
+disables the built-ins, and repeatable `--seed HOST:PORT` supplies explicit
+bootstrap names or IPs even when built-ins are disabled. Seed slots are not
+rotated or reclaimed yet. An explicit `--external-addr IP:PORT` is included in
 outbound and inbound HELLO messages; it must be a numeric address, with
 brackets around IPv6. The node does not yet dial addresses received in peer
 gossip. Use listener port `0` to pick a free one and read the actual port from

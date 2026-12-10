@@ -4,9 +4,12 @@
 
 #include "peer_follow.h"
 
+#include <arpa/inet.h>
+#include <netdb.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -20,13 +23,64 @@ typedef struct {
 
 struct XslFollow {
     Connection peers[XSL_FOLLOW_MAX];
-    size_t started;
+    size_t started, seed_count;
+    XslFollowPeer seeds[XSL_FOLLOW_SEEDS_MAX];
+    pthread_t resolver;
+    int resolver_started;
     XslFollowSession session;
     void *context;
     pthread_mutex_t lock;
     pthread_cond_t changed;
     int stop;
 };
+
+static int numeric_endpoint(const struct sockaddr *addr, XslFollowPeer *out)
+{
+    int family = addr->sa_family;
+    const void *bytes;
+    unsigned port;
+    if (family == AF_INET) {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)addr;
+        uint32_t bits = ntohl(a->sin_addr.s_addr);
+        if (!bits || bits == UINT32_MAX || IN_MULTICAST(bits)) return 0;
+        bytes = &a->sin_addr;
+        port = ntohs(a->sin_port);
+    } else if (family == AF_INET6) {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)addr;
+        if (IN6_IS_ADDR_UNSPECIFIED(&a->sin6_addr) || IN6_IS_ADDR_MULTICAST(&a->sin6_addr) ||
+            a->sin6_scope_id) return 0;
+        bytes = &a->sin6_addr;
+        port = ntohs(a->sin6_port);
+    } else return 0;
+    return port && inet_ntop(family, bytes, out->host, sizeof out->host) &&
+           snprintf(out->port, sizeof out->port, "%u", port) > 0;
+}
+
+static int same_peer(const XslFollowPeer *a, const XslFollowPeer *b)
+{
+    return !strcmp(a->host, b->host) && strtoul(a->port, NULL, 10) == strtoul(b->port, NULL, 10);
+}
+
+static int remote_endpoint(int fd, XslFollowPeer *out)
+{
+    struct sockaddr_storage addr;
+    socklen_t len = sizeof addr;
+    return getpeername(fd, (struct sockaddr *)&addr, &len) == 0 &&
+           numeric_endpoint((struct sockaddr *)&addr, out);
+}
+
+/* Among hostname aliases, only one negotiated session may own an endpoint. */
+static int duplicate_socket(const XslFollow *m, int fd)
+{
+    XslFollowPeer remote;
+    if (!remote_endpoint(fd, &remote)) return 0;
+    for (size_t i = 0; i < m->started; ++i) {
+        XslFollowPeer other;
+        if (m->peers[i].socket >= 0 && remote_endpoint(m->peers[i].socket, &other) &&
+            same_peer(&remote, &other)) return 1;
+    }
+    return 0;
+}
 
 /* Only the connection thread closes its socket. Shutdown interrupts I/O
  * without racing a later dial that could reuse the descriptor. */
@@ -44,6 +98,10 @@ static void *follow(void *arg)
         if (m->stop) {
             if (fd >= 0) close(fd);
             break;
+        }
+        if (fd >= 0 && duplicate_socket(m, fd)) {
+            close(fd);
+            fd = -1;
         }
         p->socket = fd;
         pthread_mutex_unlock(&m->lock);
@@ -68,14 +126,88 @@ static void *follow(void *arg)
     return NULL;
 }
 
+/* Caller holds the lock. Published slots are immutable until shutdown. */
+static int spawn_peer(XslFollow *m, const XslFollowPeer *address)
+{
+    Connection *p = &m->peers[m->started];
+    p->manager = m;
+    p->address = *address;
+    p->socket = -1;
+    if (pthread_create(&p->worker, NULL, follow, p) != 0) return 0;
+    ++m->started;
+    return 1;
+}
+
+typedef struct {
+    XslFollowPeer addresses[XSL_FOLLOW_MAX];
+    size_t count;
+} SeedAnswers;
+
+static SeedAnswers resolve_seed(const XslFollowPeer *seed)
+{
+    SeedAnswers answers = {0};
+    struct addrinfo hints = {0}, *list = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICSERV;
+    if (getaddrinfo(seed->host, seed->port, &hints, &list) != 0) return answers;
+    for (const struct addrinfo *a = list; a && answers.count < XSL_FOLLOW_MAX; a = a->ai_next) {
+        XslFollowPeer peer;
+        if (!numeric_endpoint(a->ai_addr, &peer)) continue;
+        size_t i = 0;
+        while (i < answers.count && !same_peer(&peer, &answers.addresses[i])) ++i;
+        if (i == answers.count) answers.addresses[answers.count++] = peer;
+    }
+    freeaddrinfo(list);
+    return answers;
+}
+
+/* Expand usable A/AAAA records into numeric candidates. Interleave seed
+ * lists so one large answer cannot consume every available slot. */
+static void *bootstrap(void *opaque)
+{
+    XslFollow *m = opaque;
+    pthread_mutex_lock(&m->lock);
+    while (!m->stop && m->started < XSL_FOLLOW_MAX) {
+        SeedAnswers answers[XSL_FOLLOW_SEEDS_MAX];
+        for (size_t i = 0; i < m->seed_count && !m->stop; ++i) {
+            pthread_mutex_unlock(&m->lock);
+            answers[i] = resolve_seed(&m->seeds[i]);
+            pthread_mutex_lock(&m->lock);
+        }
+        if (m->stop) break;
+        for (size_t row = 0; row < XSL_FOLLOW_MAX && m->started < XSL_FOLLOW_MAX; ++row) {
+            for (size_t i = 0; i < m->seed_count && m->started < XSL_FOLLOW_MAX; ++i) {
+                if (row >= answers[i].count) continue;
+                const XslFollowPeer *peer = &answers[i].addresses[row];
+                size_t j = 0;
+                while (j < m->started && !same_peer(&m->peers[j].address, peer)) ++j;
+                if (j != m->started || !spawn_peer(m, peer)) continue;
+                fprintf(stderr, "Bootstrap endpoint %s port %s.\n", peer->host, peer->port);
+            }
+        }
+        if (m->started == XSL_FOLLOW_MAX) break;
+        struct timespec retry;
+        if (clock_gettime(CLOCK_MONOTONIC, &retry) != 0) break;
+        retry.tv_sec += 30;
+        while (!m->stop && pthread_cond_timedwait(&m->changed, &m->lock, &retry) == 0) {}
+    }
+    pthread_mutex_unlock(&m->lock);
+    return NULL;
+}
+
 XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
+                           const XslFollowPeer *seeds, size_t seed_count,
                            XslFollowSession session, void *context)
 {
-    if (!session || count > XSL_FOLLOW_MAX || (count && !peers)) return NULL;
+    if (!session || count > XSL_FOLLOW_MAX ||
+        seed_count > XSL_FOLLOW_SEEDS_MAX) return NULL;
     XslFollow *m = calloc(1, sizeof *m);
     if (!m) return NULL;
     m->session = session;
     m->context = context;
+    m->seed_count = seed_count;
+    if (seed_count) memcpy(m->seeds, seeds, seed_count * sizeof *seeds);
     if (pthread_mutex_init(&m->lock, NULL) != 0) goto fail;
     pthread_condattr_t attr;
     if (pthread_condattr_init(&attr) != 0) goto mutex;
@@ -83,16 +215,17 @@ XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
                      pthread_cond_init(&m->changed, &attr) == 0;
     pthread_condattr_destroy(&attr);
     if (!cond_ready) goto mutex;
-    for (size_t i = 0; i < count; ++i) {
-        Connection *p = &m->peers[i];
-        p->manager = m;
-        p->address = peers[i];
-        p->socket = -1;
-        if (pthread_create(&p->worker, NULL, follow, p) != 0) {
-            xsl_follow_stop(m);
-            return NULL;
-        }
-        ++m->started;
+    pthread_mutex_lock(&m->lock);
+    int ready = 1;
+    for (size_t i = 0; i < count && ready; ++i) ready = spawn_peer(m, &peers[i]);
+    if (ready && seed_count && count < XSL_FOLLOW_MAX) {
+        m->resolver_started = pthread_create(&m->resolver, NULL, bootstrap, m) == 0;
+        ready = m->resolver_started;
+    }
+    pthread_mutex_unlock(&m->lock);
+    if (!ready) {
+        xsl_follow_stop(m);
+        return NULL;
     }
     return m;
 mutex:
@@ -106,32 +239,14 @@ int xsl_follow_add(XslFollow *m, const XslFollowPeer *address)
 {
     if (!m || !address || !address->host[0] || !address->port[0]) return 0;
     pthread_mutex_lock(&m->lock);
-    if (m->stop) {
-        pthread_mutex_unlock(&m->lock);
-        return 0;
+    int added = 0;
+    if (!m->stop) {
+        size_t i = 0;
+        while (i < m->started && !same_peer(&m->peers[i].address, address)) ++i;
+        added = i < m->started || (m->started < XSL_FOLLOW_MAX && spawn_peer(m, address));
     }
-    for (size_t i = 0; i < m->started; ++i) {
-        if (!strcmp(m->peers[i].address.host, address->host) &&
-            !strcmp(m->peers[i].address.port, address->port)) {
-            pthread_mutex_unlock(&m->lock);
-            return 1;
-        }
-    }
-    if (m->started >= XSL_FOLLOW_MAX) {
-        pthread_mutex_unlock(&m->lock);
-        return 0;
-    }
-    Connection *p = &m->peers[m->started];
-    p->manager = m;
-    p->address = *address;
-    p->socket = -1;
-    if (pthread_create(&p->worker, NULL, follow, p) != 0) {
-        pthread_mutex_unlock(&m->lock);
-        return 0;
-    }
-    ++m->started;
     pthread_mutex_unlock(&m->lock);
-    return 1;
+    return added;
 }
 
 void xsl_follow_stop(XslFollow *m)
@@ -142,6 +257,7 @@ void xsl_follow_stop(XslFollow *m)
         if (m->peers[i].socket >= 0) (void)shutdown(m->peers[i].socket, SHUT_RDWR);
     pthread_cond_broadcast(&m->changed);
     pthread_mutex_unlock(&m->lock);
+    if (m->resolver_started) pthread_join(m->resolver, NULL);
     for (size_t i = 0; i < m->started; ++i) pthread_join(m->peers[i].worker, NULL);
     pthread_cond_destroy(&m->changed);
     pthread_mutex_destroy(&m->lock);

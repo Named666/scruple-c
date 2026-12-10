@@ -24,9 +24,9 @@ def wait_until(value, timeout=45):
 
 
 @contextmanager
-def following(binary, db, ports, log, extra=()):
+def following(binary, db, ports, log, extra=(), network="devnet"):
     with log.open("w") as stream:
-        args = [binary, "devnet", str(db), "127.0.0.1", "0"]
+        args = [binary, network, str(db), "127.0.0.1", "0"]
         for port in ports:
             args += ["--sync-peer", f"localhost:{port}"]
         proc = subprocess.Popen([*args, *extra], stdout=stream, stderr=subprocess.STDOUT)

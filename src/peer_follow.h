@@ -4,14 +4,16 @@
 #include "peer_sync.h"
 #include <netinet/in.h>
 
-enum { XSL_FOLLOW_MAX = 8 };
-typedef struct { char host[INET6_ADDRSTRLEN]; char port[6]; } XslFollowPeer;
+enum { XSL_FOLLOW_MAX = 8, XSL_FOLLOW_SEEDS_MAX = 11, XSL_FOLLOW_HOST_MAX = 254 };
+typedef struct { char host[XSL_FOLLOW_HOST_MAX]; char port[6]; } XslFollowPeer;
 typedef struct XslFollow XslFollow;
 
 /* The manager owns each socket. A session callback returns nonzero if
  * HELLO completed, and must not close the socket. Context lives until stop. */
 typedef int (*XslFollowSession)(int fd, const char *host, const char *port, void *context);
-XslFollow *xsl_follow_start(const XslFollowPeer *, size_t, XslFollowSession, void *context);
+XslFollow *xsl_follow_start(const XslFollowPeer *explicit_peers, size_t explicit_count,
+                           const XslFollowPeer *seeds, size_t seed_count,
+                           XslFollowSession, void *context);
 /* Add a discovered endpoint if it is not already managed and an outbound
  * slot remains. Returns nonzero for an existing or newly scheduled endpoint. */
 int xsl_follow_add(XslFollow *, const XslFollowPeer *);

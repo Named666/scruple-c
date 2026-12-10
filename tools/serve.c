@@ -141,7 +141,7 @@ static int send_peers(int fd, XslNetwork net, const char *const *peers, size_t c
     return send_frame(fd, net, XSL_P2P_MSG_PEERS, payload, length);
 }
 
-static int split_address(const char *address, char host[INET6_ADDRSTRLEN], char service[6])
+static int split_address(const char *address, char *host, size_t capacity, char service[6])
 {
     const char *port;
     size_t host_len;
@@ -150,14 +150,14 @@ static int split_address(const char *address, char host[INET6_ADDRSTRLEN], char 
         const char *end = strchr(address, ']');
         if (!end || end[1] != ':' || !end[2]) return 0;
         host_len = (size_t)(end - address - 1);
-        if (host_len >= INET6_ADDRSTRLEN) return 0;
+        if (!host_len || host_len >= capacity) return 0;
         memcpy(host, address + 1, host_len);
         port = end + 2;
     } else {
         const char *colon = strrchr(address, ':');
         if (!colon || colon == address || !colon[1]) return 0;
         host_len = (size_t)(colon - address);
-        if (host_len >= INET6_ADDRSTRLEN || memchr(address, ':', host_len)) return 0;
+        if (host_len >= capacity || memchr(address, ':', host_len)) return 0;
         memcpy(host, address, host_len);
         port = colon + 1;
     }
@@ -171,7 +171,7 @@ static int split_address(const char *address, char host[INET6_ADDRSTRLEN], char 
 static int numeric_peer_address(const char *address)
 {
     char host[INET6_ADDRSTRLEN], service[6];
-    if (!split_address(address, host, service)) return 0;
+    if (!split_address(address, host, sizeof host, service)) return 0;
     struct addrinfo hints = {0}, *result = NULL;
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -718,12 +718,33 @@ done:
 #ifdef XSL_FOLLOW_ENABLED
 typedef struct {
     XslNetwork network;
-    const char *database, *external_addr;
+    const char *database, *external_addr, *listen_port;
 } OutboundContext;
+
+static int self_connection(int fd, const OutboundContext *ctx)
+{
+    struct sockaddr_storage remote, local;
+    socklen_t rlen = sizeof remote, llen = sizeof local;
+    char addr[NI_MAXHOST], local_addr[NI_MAXHOST], port[6];
+    if (getpeername(fd, (struct sockaddr *)&remote, &rlen) != 0 ||
+        getnameinfo((struct sockaddr *)&remote, rlen, addr, sizeof addr, port, sizeof port,
+                    NI_NUMERICHOST | NI_NUMERICSERV) != 0) return 0;
+    if (ctx->external_addr) {
+        char advertised[NI_MAXHOST], service[6];
+        if (split_address(ctx->external_addr, advertised, sizeof advertised, service) &&
+            !strcmp(addr, advertised) && strtoul(port, NULL, 10) == strtoul(service, NULL, 10))
+            return 1;
+    }
+    return !strcmp(port, ctx->listen_port) &&
+           getsockname(fd, (struct sockaddr *)&local, &llen) == 0 &&
+           getnameinfo((struct sockaddr *)&local, llen, local_addr, sizeof local_addr, NULL, 0,
+                       NI_NUMERICHOST) == 0 && !strcmp(addr, local_addr);
+}
 
 static int outbound_session(int fd, const char *host, const char *port, void *opaque)
 {
     const OutboundContext *ctx = opaque;
+    if (self_connection(fd, ctx)) return 0;
     XslStore *store = NULL;
     if (xsl_store_open(ctx->database, ctx->network, &store) != XSL_STORE_OK) return 0;
     int negotiated = run_session(fd, ctx->network, store, ctx->external_addr, host, port);
@@ -758,11 +779,13 @@ int main(int argc, char **argv)
 #ifdef XSL_FOLLOW_ENABLED
     if (argc < 5 || !strcmp(argv[1], "mainnet")) {
         fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
-                        " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...] [--txindex]\n", argv[0]);
+                        " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
+                        " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]\n", argv[0]);
         return 2;
     }
-    XslFollowPeer upstream[XSL_FOLLOW_MAX];
-    size_t upstream_count = 0;
+    XslFollowPeer upstream[XSL_FOLLOW_MAX], seeds[XSL_FOLLOW_SEEDS_MAX];
+    size_t upstream_count = 0, seed_count = 0;
+    int no_dns_seeds = 0;
 #else
     if (argc < 5) {
         fprintf(stderr, "Usage: %s mainnet|testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
@@ -787,9 +810,22 @@ int main(int argc, char **argv)
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
+        if (!strcmp(argv[i], "--no-dns-seeds")) {
+            no_dns_seeds = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--seed") && i + 1 < argc && seed_count < XSL_FOLLOW_MAX) {
+            XslFollowPeer seed;
+            if (!split_address(argv[++i], seed.host, sizeof seed.host, seed.port)) {
+                fputs("Seeds must use HOST:PORT or [IPv6]:PORT with a nonzero port.\n", stderr);
+                return 2;
+            }
+            seeds[seed_count++] = seed;
+            continue;
+        }
         if (!strcmp(argv[i], "--sync-peer") && i + 1 < argc && upstream_count < XSL_FOLLOW_MAX) {
             XslFollowPeer peer;
-            if (!split_address(argv[++i], peer.host, peer.port)) {
+            if (!split_address(argv[++i], peer.host, sizeof peer.host, peer.port)) {
                 fputs("Sync peers must use HOST:PORT or [IPv6]:PORT with a nonzero port.\n", stderr);
                 return 2;
             }
@@ -838,20 +874,14 @@ int main(int argc, char **argv)
     }
 
 #ifdef XSL_FOLLOW_ENABLED
-    if (net == XSL_TESTNET) {
+    if (net == XSL_TESTNET && !no_dns_seeds) {
         static const XslFollowPeer testnet_seeds[] = {
             {"seed1.testnet.scruple.money", "28333"},
             {"seed2.testnet.scruple.money", "28333"},
             {"seed3.testnet.scruple.money", "28333"}
         };
-        for (size_t i = 0; i < sizeof testnet_seeds / sizeof testnet_seeds[0] &&
-                             upstream_count < XSL_FOLLOW_MAX; ++i) {
-            int duplicate = 0;
-            for (size_t j = 0; j < upstream_count; ++j)
-                if (!strcmp(upstream[j].host, testnet_seeds[i].host) &&
-                    !strcmp(upstream[j].port, testnet_seeds[i].port)) duplicate = 1;
-            if (!duplicate) upstream[upstream_count++] = testnet_seeds[i];
-        }
+        for (size_t i = 0; i < sizeof testnet_seeds / sizeof testnet_seeds[0]; ++i)
+            seeds[seed_count++] = testnet_seeds[i];
     }
 #endif
     signal(SIGPIPE, SIG_IGN);
@@ -908,10 +938,10 @@ int main(int argc, char **argv)
         mempool = NULL;
         return 1;
     }
-    OutboundContext outbound = {net, argv[2], external_addr};
-    XslFollow *manager = upstream_count ?
-        xsl_follow_start(upstream, upstream_count, outbound_session, &outbound) : NULL;
-    if (upstream_count && !manager) {
+    OutboundContext outbound = {net, argv[2], external_addr, service};
+    XslFollow *manager = upstream_count || seed_count ?
+        xsl_follow_start(upstream, upstream_count, seeds, seed_count, outbound_session, &outbound) : NULL;
+    if ((upstream_count || seed_count) && !manager) {
         xsl_peer_inbox_stop(inbox);
         fputs("Could not start outbound sync.\n", stderr);
         close(listener);
@@ -919,8 +949,9 @@ int main(int argc, char **argv)
     }
 #endif
 #ifdef XSL_FOLLOW_ENABLED
-    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu outbound endpoints.\n",
-            argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, upstream_count);
+    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP);"
+                    " %zu explicit outbound endpoints, %zu seed names.\n",
+            argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, upstream_count, seed_count);
 #else
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu peer hints.\n",
             argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, peer_count);
