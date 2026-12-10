@@ -41,7 +41,7 @@ the C node does not have to open a Rust redb file.
 
 | Upstream area | C99 status and release criteria |
 | --- | --- |
-| Consensus and chain | Wire, commitments, header validation, and reversible body deltas have targeted parity tests. Native SQIsign spend checks have targeted interop coverage. SQLite retains competing validated bodies, keeps equal-work incumbent tips, and switches higher-work forks atomically. Local Rust/C reorg and restart parity are tested. Header-only best-chain tracking and header-invalidity semantics are pending. |
+| Consensus and chain | Wire, commitments, header validation, and reversible body deltas have targeted parity tests. Native SQIsign spend checks have targeted interop coverage. SQLite retains competing validated bodies, keeps equal-work incumbent tips, and switches higher-work forks atomically. Local Rust/C reorg and restart parity are tested. Best-header selection and the missing-body list match Rust in the staged headers-first test. Header-invalidity semantics are pending. |
 | Persistence | [Durable active chain, UTXOs and single-block undo](STORAGE.md) match Rust devnet across reopen, injected write failure, and reconnect. Pending: power-loss testing, pruning, txindex, and wallet address discovery on pruned nodes. |
 | Networking | Frame and HELLO codecs match Rust; a C loopback peer completed HELLO and fetched a Rust block header. Pending: production session state, discovery/DNS seeds, IPv4/IPv6 and LAN behavior, headers-first sync, rate limits, scoring/bans, and transaction/block relay. |
 | Mempool | Pending: fees and dust policy, expiry, capacity and eviction, reorg re-admission, double-spend proofs, relay scheduling, and ownership-proven first-seen-safe replacement. |

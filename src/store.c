@@ -7,6 +7,7 @@
 struct XslStore { sqlite3 *db; XslNetwork network; int lookup_failed; };
 
 enum { HEIGHT = 8, KEY = 16, VALUE = 74, STORED_HEADER = 117 };
+enum { ACTIVE_HEADERS, SIDE_HEADERS, PENDING_HEADERS };
 
 static void encode_be(uint8_t *p, size_t n, uint64_t v)
 {
@@ -74,7 +75,7 @@ static int insert(XslStore *s, const char *sql, const Bytes *args, int n)
 }
 
 static int header_get(XslStore *s, const char *sql, const Bytes *args, int count,
-                      XslIndexedHeader *out)
+                      XslIndexedHeader *out, int *body)
 {
     sqlite3_stmt *q = query(s, sql, args, count);
     if (!q) return -1;
@@ -91,6 +92,7 @@ static int header_get(XslStore *s, const char *sql, const Bytes *args, int count
             h.height = decode_be(height, HEIGHT);
             memcpy(h.chain_work, data + XSL_HEADER_SIZE, 32);
             *out = h;
+            if (body) *body = sqlite3_column_int(q, 3);
             result = 1;
         }
     }
@@ -98,22 +100,105 @@ static int header_get(XslStore *s, const char *sql, const Bytes *args, int count
     return result;
 }
 
-static int header_by_id(XslStore *s, const XslHash id, XslIndexedHeader *out, int side)
+static int header_by_id(XslStore *s, const XslHash id, XslIndexedHeader *out, int table)
 {
     const Bytes key = {id, 32};
-    return header_get(s, side ? "SELECT h,id,header FROM side WHERE id=?1"
-                              : "SELECT h,id,header FROM active WHERE id=?1", &key, 1, out);
+    const char *sql[] = {"SELECT h,id,header FROM active WHERE id=?1",
+                         "SELECT h,id,header FROM side WHERE id=?1",
+                         "SELECT h,id,header FROM pending_header WHERE id=?1"};
+    return header_get(s, sql[table], &key, 1, out, NULL);
+}
+
+static int any_header(XslStore *s, const XslHash id, XslIndexedHeader *out)
+{
+    int found = header_by_id(s, id, out, ACTIVE_HEADERS);
+    if (found == 0) found = header_by_id(s, id, out, SIDE_HEADERS);
+    if (found == 0) found = header_by_id(s, id, out, PENDING_HEADERS);
+    return found;
 }
 
 int xsl_store_header(void *ctx, const XslHash id, XslIndexedHeader *out)
 {
-    int found = header_by_id(ctx, id, out, 0);
-    return found == 1 || (found == 0 && header_by_id(ctx, id, out, 1) == 1);
+    return any_header(ctx, id, out) == 1;
 }
 
 int xsl_store_tip(XslStore *s, XslIndexedHeader *out)
 {
-    return header_get(s, "SELECT h,id,header FROM active ORDER BY h DESC LIMIT 1", NULL, 0, out) == 1;
+    return header_get(s, "SELECT h,id,header FROM active ORDER BY h DESC LIMIT 1",
+                      NULL, 0, out, NULL) == 1;
+}
+
+int xsl_store_best_header(XslStore *s, XslIndexedHeader *out, int *has_body)
+{
+    return header_get(s,
+        "WITH top(id) AS (SELECT id FROM best_height ORDER BY h DESC LIMIT 1)"
+        " SELECT h,id,header,1 FROM active WHERE id=(SELECT id FROM top)"
+        " UNION ALL SELECT h,id,header,1 FROM side WHERE id=(SELECT id FROM top)"
+        " UNION ALL SELECT h,id,header,0 FROM pending_header WHERE id=(SELECT id FROM top)",
+        NULL, 0, out, has_body) == 1;
+}
+
+int xsl_store_best_hash_at(XslStore *s, uint64_t height, XslHash out)
+{
+    uint8_t key[HEIGHT], value[32];
+    encode_be(key, HEIGHT, height);
+    const Bytes arg = {key, HEIGHT};
+    sqlite3_stmt *q = query(s, "SELECT id FROM best_height WHERE h=?1", &arg, 1);
+    if (!q) return -1;
+    int step = sqlite3_step(q), result = -1;
+    if (step == SQLITE_DONE) result = 0;
+    if (step == SQLITE_ROW && blob(q, 0, value, 32)) {
+        memcpy(out, value, 32);
+        result = 1;
+    }
+    sqlite3_finalize(q);
+    return result;
+}
+
+int xsl_store_missing_bodies(XslStore *s, XslHash *ids, size_t capacity, size_t *count)
+{
+    *count = 0;
+    if (!capacity) return 1;
+    sqlite3_stmt *q = query(s, "SELECT p.id FROM pending_header p"
+                               " JOIN best_height b ON b.h=p.h AND b.id=p.id ORDER BY p.h",
+                            NULL, 0);
+    if (!q) return 0;
+    int step = SQLITE_DONE;
+    size_t n = 0;
+    while (n < capacity && (step = sqlite3_step(q)) == SQLITE_ROW) {
+        if (!blob(q, 0, ids[n], 32)) { sqlite3_finalize(q); return 0; }
+        n++;
+    }
+    sqlite3_finalize(q);
+    if (n < capacity && step != SQLITE_DONE) return 0;
+    *count = n;
+    return 1;
+}
+
+/* Replace just the best path suffix. Header arrival and block promotion call
+ * this under the same outer transaction as their index changes. */
+static int set_best(XslStore *s, const XslIndexedHeader *head)
+{
+    XslIndexedHeader at = *head;
+    uint8_t key[HEIGHT];
+    for (;;) {
+        XslHash previous;
+        int found = xsl_store_best_hash_at(s, at.height, previous);
+        if (found < 0) return 0;
+        if (found && memcmp(previous, at.id, 32) == 0) break;
+        encode_be(key, HEIGHT, at.height);
+        const Bytes row[] = {{key, HEIGHT}, {at.id, 32}};
+        if (!insert(s, "INSERT INTO best_height VALUES(?1,?2)"
+                       " ON CONFLICT(h) DO UPDATE SET id=excluded.id", row, 2)) return 0;
+        if (at.height == 0) break;
+        XslIndexedHeader parent;
+        if (any_header(s, at.header.prev_hash, &parent) != 1 || parent.height != at.height - 1)
+            return 0;
+        at = parent;
+    }
+    encode_be(key, HEIGHT, head->height);
+    const Bytes arg = {key, HEIGHT};
+    return insert(s, "DELETE FROM best_height WHERE h>?1", &arg, 1);
 }
 
 int xsl_store_utxo(void *ctx, const XslOutPoint *op, XslUtxo *out)
@@ -199,7 +284,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
             "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1 && version != 2) {
+    } else if (version != 1 && version != 2 && version != 3) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -210,7 +295,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
     if (!found) { status = XSL_STORE_FORMAT; goto fail; }
     if (memcmp(id, gen.id, 32) != 0) { status = XSL_STORE_NETWORK; goto fail; }
     XslIndexedHeader loaded;
-    if (memcmp(stored, body, sizeof body) != 0 || header_by_id(s, gen.id, &loaded, 0) != 1 ||
+    if (memcmp(stored, body, sizeof body) != 0 || header_by_id(s, gen.id, &loaded, ACTIVE_HEADERS) != 1 ||
         loaded.height != 0 || memcmp(loaded.chain_work, gen.chain_work, 32) != 0) {
         status = XSL_STORE_FORMAT;
         goto fail;
@@ -221,6 +306,26 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
           "header BLOB NOT NULL CHECK(length(header)=117),body BLOB NOT NULL) WITHOUT ROWID;"
         "PRAGMA user_version=2"))
         goto fail;
+    if (version <= 2) {
+        XslIndexedHeader best;
+        if (!exec_sql(s,
+            "CREATE TABLE pending_header(h BLOB NOT NULL CHECK(length(h)=8),"
+              "id BLOB PRIMARY KEY NOT NULL CHECK(length(id)=32),"
+              "header BLOB NOT NULL CHECK(length(header)=117)) WITHOUT ROWID;"
+            "CREATE INDEX pending_by_height ON pending_header(h);"
+            "CREATE TABLE best_height(h BLOB PRIMARY KEY NOT NULL CHECK(length(h)=8),"
+              "id BLOB NOT NULL CHECK(length(id)=32)) WITHOUT ROWID;"
+            "INSERT INTO best_height SELECT h,id FROM active; PRAGMA user_version=3") ||
+            !xsl_store_tip(s, &best))
+            goto fail;
+        XslIndexedHeader side;
+        int side_found = header_get(s, "SELECT h,id,header FROM side"
+            " ORDER BY substr(header,86,32) DESC,id LIMIT 1", NULL, 0, &side, NULL);
+        if (side_found < 0 || (side_found && memcmp(side.chain_work, best.chain_work, 32) > 0 &&
+                               !set_best(s, &side))) goto fail;
+    }
+    XslIndexedHeader best;
+    if (!xsl_store_best_header(s, &best, NULL)) { status = XSL_STORE_FORMAT; goto fail; }
     status = finish(s, XSL_STORE_OK);
     if (status == XSL_STORE_OK) { *out = s; return status; }
 fail:
@@ -291,7 +396,7 @@ static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
     if (!xsl_store_tip(s, &tip)) return XSL_STORE_IO;
     if (!tip.height || memcmp(tip.id, expected, 32) != 0)
         return XSL_STORE_STALE;
-    if (header_by_id(s, tip.header.prev_hash, &parent, 0) != 1 || parent.height != tip.height - 1)
+    if (header_by_id(s, tip.header.prev_hash, &parent, ACTIVE_HEADERS) != 1 || parent.height != tip.height - 1)
         return XSL_STORE_FORMAT;
     uint8_t h[HEIGHT];
     encode_be(h, HEIGHT, tip.height);
@@ -311,6 +416,49 @@ static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
     return ok ? XSL_STORE_OK : XSL_STORE_IO;
 }
 
+XslStoreStatus xsl_store_add_header(XslStore *s, const XslIndexedHeader *h, int *became_best)
+{
+    if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
+    XslIndexedHeader parent, best;
+    int existing = any_header(s, h->id, &parent);
+    if (existing < 0) return finish(s, XSL_STORE_IO);
+    if (existing > 0) return finish(s, XSL_STORE_DUPLICATE);
+    int found = any_header(s, h->header.prev_hash, &parent);
+    if (found < 0) return finish(s, XSL_STORE_IO);
+    if (!found) return finish(s, XSL_STORE_STALE);
+    XslHash id;
+    xsl_header_id(&h->header, id);
+    if (memcmp(id, h->id, 32) || parent.height == UINT64_MAX || h->height != parent.height + 1 ||
+        memcmp(h->chain_work, parent.chain_work, 32) < 0)
+        return finish(s, XSL_STORE_FORMAT);
+    if (!xsl_store_best_header(s, &best, NULL)) return finish(s, XSL_STORE_IO);
+    uint8_t key[HEIGHT], data[STORED_HEADER];
+    encode_be(key, HEIGHT, h->height);
+    xsl_header_encode(&h->header, data);
+    memcpy(data + XSL_HEADER_SIZE, h->chain_work, 32);
+    const Bytes args[] = {{key, HEIGHT}, {h->id, 32}, {data, STORED_HEADER}};
+    int wins = memcmp(h->chain_work, best.chain_work, 32) > 0;
+    int ok = insert(s, "INSERT INTO pending_header VALUES(?1,?2,?3)", args, 3) &&
+             (!wins || set_best(s, h));
+    XslStoreStatus result = finish(s, ok ? XSL_STORE_OK : XSL_STORE_IO);
+    if (result == XSL_STORE_OK && became_best) *became_best = wins;
+    return result;
+}
+
+static XslStoreStatus promote_body(XslStore *s, const XslIndexedHeader *h, XslStoreStatus status)
+{
+    if (status != XSL_STORE_OK) return status;
+    XslIndexedHeader best;
+    int body;
+    if (!xsl_store_best_header(s, &best, &body)) return XSL_STORE_IO;
+    int cmp = memcmp(h->chain_work, best.chain_work, 32);
+    const Bytes arg = {h->id, 32};
+    if (!insert(s, "DELETE FROM pending_header WHERE id=?1", &arg, 1) ||
+        ((cmp > 0 || (cmp == 0 && !body)) && !set_best(s, h)))
+        return XSL_STORE_IO;
+    return XSL_STORE_OK;
+}
+
 XslStoreStatus xsl_store_connect(XslStore *s, const XslIndexedHeader *h,
                                  const uint8_t *data, size_t len, XslVerifySignature verify,
                                  void *ctx, XslBlockStatus *body_status)
@@ -319,7 +467,7 @@ XslStoreStatus xsl_store_connect(XslStore *s, const XslIndexedHeader *h,
     XslIndexedHeader tip;
     if (!xsl_store_tip(s, &tip)) return finish(s, XSL_STORE_IO);
     if (memcmp(h->chain_work, tip.chain_work, 32) <= 0) return finish(s, XSL_STORE_STALE);
-    return finish(s, stage_extend(s, h, data, len, verify, ctx, body_status));
+    return finish(s, promote_body(s, h, stage_extend(s, h, data, len, verify, ctx, body_status)));
 }
 
 XslStoreStatus xsl_store_disconnect(XslStore *s, const XslHash expected)
@@ -344,14 +492,14 @@ static XslStoreStatus branch_from(XslStore *s, const XslIndexedHeader *candidate
     uint64_t height = candidate->height;
     while (height) {
         XslIndexedHeader h;
-        int found = header_by_id(s, next, &h, 0);
+        int found = header_by_id(s, next, &h, ACTIVE_HEADERS);
         if (found < 0) return XSL_STORE_IO;
         if (found) {
             if (h.height != height - 1) return XSL_STORE_FORMAT;
             path->fork_height = h.height;
             return XSL_STORE_OK;
         }
-        found = header_by_id(s, next, &h, 1);
+        found = header_by_id(s, next, &h, SIDE_HEADERS);
         if (found < 0) return XSL_STORE_IO;
         if (!found) return XSL_STORE_STALE;
         if (h.height != height - 1 || h.height == 0) return XSL_STORE_FORMAT;
@@ -374,7 +522,7 @@ static XslStoreStatus replay_side(XslStore *s, const XslHash id, uint8_t *data,
                                   XslVerifySignature verify, void *ctx, XslBlockStatus *why)
 {
     XslIndexedHeader h;
-    if (header_by_id(s, id, &h, 1) != 1) return XSL_STORE_FORMAT;
+    if (header_by_id(s, id, &h, SIDE_HEADERS) != 1) return XSL_STORE_FORMAT;
     const Bytes arg = {id, 32};
     sqlite3_stmt *q = query(s, "SELECT body FROM side WHERE id=?1", &arg, 1);
     if (!q) return XSL_STORE_IO;
@@ -393,13 +541,14 @@ XslStoreStatus xsl_store_submit(XslStore *s, const XslIndexedHeader *h,
     if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
     XslIndexedHeader tip, known;
     if (!xsl_store_tip(s, &tip)) return finish(s, XSL_STORE_IO);
-    int found = header_by_id(s, h->id, &known, 0);
-    if (found == 0) found = header_by_id(s, h->id, &known, 1);
+    int found = header_by_id(s, h->id, &known, ACTIVE_HEADERS);
+    if (found == 0) found = header_by_id(s, h->id, &known, SIDE_HEADERS);
     if (found < 0) return finish(s, XSL_STORE_IO);
     if (found > 0) return finish(s, XSL_STORE_DUPLICATE);
     int wins = memcmp(h->chain_work, tip.chain_work, 32) > 0;
     if (wins && memcmp(h->header.prev_hash, tip.id, 32) == 0) {
-        XslStoreStatus status = finish(s, stage_extend(s, h, data, len, verify, ctx, body_status));
+        XslStoreStatus status = stage_extend(s, h, data, len, verify, ctx, body_status);
+        status = finish(s, promote_body(s, h, status));
         if (status == XSL_STORE_OK && became_tip) *became_tip = 1;
         return status;
     }
@@ -430,7 +579,7 @@ XslStoreStatus xsl_store_submit(XslStore *s, const XslIndexedHeader *h,
 done:
     free(buffer);
     free(branch.ids);
-    status = finish(s, status);
+    status = finish(s, promote_body(s, h, status));
     if (status == XSL_STORE_OK && became_tip) *became_tip = wins;
     return status;
 }

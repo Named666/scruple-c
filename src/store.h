@@ -16,6 +16,16 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork, XslStore **out);
 void xsl_store_close(XslStore *);
 int xsl_store_header(void *, const XslHash id, XslIndexedHeader *);
 int xsl_store_tip(XslStore *, XslIndexedHeader *);
+/* The best header path is independent of the active, body-validated tip.
+ * For lookup by height, 1 = found, 0 = absent, -1 = error. */
+int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);
+int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
+/* Missing bodies along the best header path, earliest first. Writes at most
+ * capacity IDs, with count zero if the query fails. */
+int xsl_store_missing_bodies(XslStore *, XslHash *ids, size_t capacity, size_t *count);
+/* Persist a contextually verified header without a body. Equal work retains
+ * the incumbent; the full-block path handles promotion after validation. */
+XslStoreStatus xsl_store_add_header(XslStore *, const XslIndexedHeader *, int *became_best);
 int xsl_store_utxo(void *, const XslOutPoint *, XslUtxo *);
 
 /* Proof/ancestry must have already been verified by the header layer.

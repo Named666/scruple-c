@@ -26,6 +26,13 @@ only the validated side block is stored. Failed replay leaves tip, UTXOs and
 the side archive unchanged. Schema v2 adds the side index to an existing
 schema v1 active store without rewriting active history.
 
+Headers-first intake keeps proof-validated headers and the best-header height
+index separately from the body-validated active tip. Headers alone never
+change the UTXOs. Equal-work headers retain the incumbent; a body-validated
+block displaces an equal-work header-only candidate, matching Rust's distinct
+rules for the two tips. Schema v3 adds these indexes. Readers can request the
+missing body IDs on the selected header path in height order.
+
 Heights and amounts are encoded as blobs, not restricted to the SQLite signed integer range.
 
 ## Reproduce
@@ -51,7 +58,8 @@ after a corrupt candidate and an injected error midway through a reorg.
 C verifies proof and signatures without a Rust runtime; Rust supplies the
 reference blocks and UTXO snapshots.
 
-Not implemented here: header-only best-header tracking and its separate tie
-rule, invalid-header tracking, pruning, transaction and address indexes,
+The differential runner also compares both tips and the missing-body list
+after each staged header and body. Not implemented here: persisted invalid
+headers and ancestor filtering, pruning, transaction and address indexes,
 seen-address wallet recovery, or the legacy Rust `blocks.dat` migration. This is a store and
 integration probe, not a standalone node daemon.

@@ -1,5 +1,5 @@
 use scruple::{
-    chain::genesis_block,
+    chain::{genesis_block, ChainState},
     codec::{CodecError, Decoder},
     params::{Network, NetworkParams},
     pow::{bits_to_target, genesis_randomx_seed, next_target_bits, randomx_seed_height, target_to_bits, work_from_bits, RandomXEngine, U256},
@@ -19,6 +19,28 @@ fn describe(error: CodecError) -> String {
 }
 
 fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecError> {
+    if mode == "headers_devnet" {
+        let mut chain = ChainState::new_in_memory(NetworkParams::for_network(Network::Devnet));
+        let mut snapshots = Vec::new();
+        for action in input.split(';') {
+            let (kind, raw) = action.split_once(':').unwrap();
+            let bytes = hex::decode(raw).unwrap();
+            if kind == "header" {
+                let mut decoder = Decoder::new(&bytes);
+                let header = BlockHeader::decode(&mut decoder)?;
+                decoder.ensure_eof()?;
+                chain.add_header(header, rx).unwrap();
+            } else {
+                assert_eq!(kind, "submit");
+                chain.add_block(Block::from_bytes(&bytes)?, rx).unwrap();
+            }
+            let missing = chain.missing_blocks_on_best_header_chain(64).iter()
+                .map(hex::encode).collect::<Vec<_>>().join(",");
+            snapshots.push(format!("{},{}:{},{}:{}", chain.header_height(),
+                hex::encode(chain.best_header_hash()), chain.height(), hex::encode(chain.tip_hash()), missing));
+        }
+        return Ok(snapshots.join(";"));
+    }
     if mode == "sqi_key_fixture" {
         let n = input.parse::<u8>().unwrap();
         let (pk, _) = scruple::crypto::generate_keypair_from_seed([n; 32]);

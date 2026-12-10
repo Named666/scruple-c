@@ -17,14 +17,14 @@ from devnet_mine import rpc  # noqa: E402
 
 
 @contextmanager
-def node(binary, data):
+def node(binary, data, network="devnet"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     log = data / "node.log"
     # No public P2P listener, peers, or DNS discovery.
     with log.open("w+") as stream:
-        p = subprocess.Popen([binary, "node", "--network", "devnet",
+        p = subprocess.Popen([binary, "node", "--network", network,
                               "--data-dir", str(data), "--rpc", f"127.0.0.1:{port}",
                               "--no-listen", "--no-dns-seeds"],
                              stdout=stream, stderr=subprocess.STDOUT)
@@ -35,7 +35,7 @@ def node(binary, data):
                     raise RuntimeError("Rust devnet daemon exited")
                 try:
                     token = (data / ".cookie").read_text().strip()
-                    if rpc(port, token, "info").get("network") == "devnet":
+                    if rpc(port, token, "info").get("network") == network:
                         break
                 except (OSError, RuntimeError):
                     time.sleep(0.05)
@@ -190,6 +190,8 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
     assert not archived()
     with sqlite3.connect(db) as con:
         con.execute("DROP TABLE side")
+        con.execute("DROP TABLE pending_header")
+        con.execute("DROP TABLE best_height")
         con.execute("PRAGMA user_version=1")
     assert call("tip") == f"4 {blocks[3]['hash']}" and disk_utxos(db) == final
     assert not archived()
@@ -226,6 +228,51 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
     print("Fork parity: equal work kept the tip; higher work reorged atomically and matched Rust after restart.")
 
 
+def headers_replay(probe, oracle, root, genesis, blocks, fork):
+    a1, a2, a3, a4 = blocks
+    b4, b5 = fork
+    actions = [("header", a1), ("header", a2), ("header", a3),
+               ("submit", a1), ("submit", a2), ("submit", a3),
+               ("header", b4), ("header", a4), ("submit", a4),
+               ("header", b5), ("submit", b4), ("submit", b5)]
+    raws = [(kind, b["raw_hex"][:170] if kind == "header" else b["raw_hex"])
+            for kind, b in actions]
+    wire = ";".join(f"{kind}:{raw}" for kind, raw in raws)
+    ref = subprocess.run([oracle], input=f"headers_devnet {wire}\n",
+                         text=True, capture_output=True, check=True, timeout=60)
+    db = root / "headers.sqlite3"
+
+    def call(*args):
+        out = subprocess.run([probe, str(db), "devnet", *map(str, args)], text=True,
+                             check=True, capture_output=True, timeout=45)
+        if args == ("missing",):
+            return out.stdout.strip()
+        height, block_id = out.stdout.split()
+        return f"{height},{block_id}"
+
+    assert call("best") == call("tip") == f"0,{genesis}"
+    snapshots = []
+    path = root / "headers-wire.bin"
+    for kind, raw in raws:
+        path.write_bytes(bytes.fromhex(raw))
+        call(kind, path)
+        snapshots.append(f"{call('best')}:{call('tip')}:{call('missing')}")
+        if kind == "header":
+            # A proof-bearing header never changes the active UTXO view.
+            with sqlite3.connect(db) as con:
+                assert con.execute("SELECT count(*) FROM pending_header").fetchone()[0] > 0
+    assert ";".join(snapshots) == ref.stdout.strip(), (snapshots, ref.stdout)
+    assert snapshots[2] == f"3,{a3['hash']}:0,{genesis}:{a1['hash']},{a2['hash']},{a3['hash']}"
+    assert snapshots[7] == f"4,{b4['hash']}:3,{a3['hash']}:{b4['hash']}"
+    assert snapshots[8] == f"4,{a4['hash']}:4,{a4['hash']}:"
+    assert snapshots[9] == f"5,{b5['hash']}:4,{a4['hash']}:{b4['hash']},{b5['hash']}"
+    assert call("best-at", 4) == f"4,{b4['hash']}"
+    assert call("best-at", 5) == f"5,{b5['hash']}"
+    with sqlite3.connect(db) as con:
+        assert con.execute("SELECT count(*) FROM pending_header").fetchone() == (0,)
+    print("Headers-first: C matched Rust at each staged header and body, including both equal-work rules.")
+
+
 def native_solo(binary, solo, data):
     # Build and mine from C genesis before any Rust node exists.
     out = subprocess.run([solo, str(int(time.time())), "3"], text=True,
@@ -241,6 +288,26 @@ def native_solo(binary, solo, data):
             assert last["height"] == height and last["became_tip"]
         assert rpc(port, cookie, "info")["tip_hash"] == last["hash"]
     print("Fully C-built coinbase templates and C-mined blocks 1–3 accepted by fresh Rust devnet.")
+
+
+def local_testnet(binary, solo, store, root):
+    data = root / "isolated-testnet"
+    data.mkdir()
+    # Testnet genesis + one target interval. Stable timestamp means the
+    # nonce search is reproducible and does not touch the public chain.
+    frame = subprocess.run([solo, "1796256300", "1", "testnet"], text=True,
+                           capture_output=True, check=True, timeout=300).stdout.strip()
+    path = root / "testnet-1.bin"
+    path.write_bytes(bytes.fromhex(frame))
+    db = root / "testnet.sqlite3"
+    native = subprocess.run([store, str(db), "testnet", "submit", str(path)],
+                            text=True, capture_output=True, check=True, timeout=30)
+    with node(binary, data, "testnet") as (port, cookie):
+        assert rpc(port, cookie, "info")["height"] == 0
+        block = rpc(port, cookie, "submit_block", block_hex=frame)
+        assert block["height"] == 1 and block["became_tip"]
+        assert native.stdout.strip() == f"1 {block['hash']}"
+    print("C mined and persisted an exact-testnet block offline; an isolated Rust testnet node accepted it.")
 
 
 def main():
@@ -309,6 +376,9 @@ def main():
                 assert len(restored) == 1 and restored[0] in before_spend
                 durable_replay(store_probe, root, genesis_hash, stored, before_spend, expected,
                                branch, changes)
+                headers_replay(store_probe, oracle, root, genesis_hash, stored, branch)
+        if store_probe:
+            local_testnet(binary, solo, store_probe, root)
         print(f"Rust accepted C-mined blocks 1–4; C verified all four accepted headers; block 4 included the signed spend.")
         print(f"C UTXO replay and undo matched Rust; Rust tip and spend persisted: {mined['hash']}")
 

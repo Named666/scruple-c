@@ -19,9 +19,22 @@ int main(int argc, char **argv)
     if (status != XSL_STORE_OK) { fprintf(stderr, "open %d\n", (int)status); return 1; }
     XslIndexedHeader tip;
     int error = 1;
+    if (argc == 4 && !strcmp(argv[3], "missing")) {
+        XslHash ids[64];
+        size_t n = 0;
+        if (!xsl_store_missing_bodies(s, ids, 64, &n)) goto done;
+        for (size_t i = 0; i < n; ++i) {
+            if (i) putchar(',');
+            for (size_t j = 0; j < sizeof ids[i]; ++j) printf("%02x", (unsigned)ids[i][j]);
+        }
+        putchar('\n');
+        error = 0;
+        goto done;
+    }
     if (!xsl_store_tip(s, &tip)) goto done;
     int submit = !strcmp(argv[3], "submit");
-    if ((submit || !strcmp(argv[3], "connect")) && argc == 5) {
+    int header_only = !strcmp(argv[3], "header");
+    if ((submit || header_only || !strcmp(argv[3], "connect")) && argc == 5) {
         static uint8_t data[XSL_MAX_BLOCK_BYTES + 1];
         FILE *f = fopen(argv[4], "rb");
         if (!f) goto done;
@@ -40,7 +53,8 @@ int main(int argc, char **argv)
         xsl_proof_destroy(proof);
         if (h != XSL_HEADER_OK) { fprintf(stderr, "header %d\n", (int)h); goto done; }
         XslBlockStatus body = XSL_BLOCK_OK;
-        status = submit ? xsl_store_submit(s, &accepted, data, len,
+        status = header_only ? xsl_store_add_header(s, &accepted, NULL)
+               : submit ? xsl_store_submit(s, &accepted, data, len,
                                            xsl_verify_signature_reference, NULL, &body, NULL)
                         : xsl_store_connect(s, &accepted, data, len,
                                             xsl_verify_signature_reference, NULL, &body);
@@ -51,8 +65,14 @@ int main(int argc, char **argv)
     } else if (!strcmp(argv[3], "disconnect") && argc == 4) {
         status = xsl_store_disconnect(s, tip.id);
         if (status != XSL_STORE_OK) { fprintf(stderr, "disconnect %d\n", (int)status); goto done; }
-    } else if (strcmp(argv[3], "tip") || argc != 4) goto done;
-    if (!xsl_store_tip(s, &tip)) goto done;
+    } else if (!strcmp(argv[3], "best-at") && argc == 5) {
+        if (sscanf(argv[4], "%" SCNu64, &tip.height) != 1 ||
+            xsl_store_best_hash_at(s, tip.height, tip.id) != 1) goto done;
+    } else if ((strcmp(argv[3], "tip") && strcmp(argv[3], "best")) || argc != 4) goto done;
+
+    if (!strcmp(argv[3], "best") || header_only) {
+        if (!xsl_store_best_header(s, &tip, NULL)) goto done;
+    } else if (strcmp(argv[3], "best-at") && !xsl_store_tip(s, &tip)) goto done;
     printf("%" PRIu64 " ", tip.height);
     for (size_t i = 0; i < sizeof tip.id; ++i) printf("%02x", (unsigned)tip.id[i]);
     putchar('\n');

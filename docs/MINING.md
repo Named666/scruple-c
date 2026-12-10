@@ -57,3 +57,9 @@ with no pool protocol, stale-template refresh, or mainnet support in the bridge.
 
 For the on-disk comparison, also build the [storage probe](STORAGE.md) and pass
 `build/store-probe` immediately after `build/body-native-probe`.
+
+The devnet integration runner also exercises a fresh **isolated testnet**
+when given the storage probe. C constructs and mines block 1 using testnet
+genesis and testnet RandomX difficulty, then persists it before Rust starts.
+An isolated Rust node with networking disabled accepts the exact block. This
+does not sync a public peer or mine on the public testnet chain.
