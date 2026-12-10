@@ -4,9 +4,6 @@
 
 #include "store.h"
 #include "p2p_wire.h"
-#ifdef XSL_FOLLOW_ENABLED
-#include "peer_follow.h"
-#endif
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -115,8 +112,9 @@ static int send_peers(int fd, XslNetwork net, const char *const *peers, size_t c
     return send_frame(fd, net, XSL_P2P_MSG_PEERS, payload, length);
 }
 
-static int split_address(const char *address, char host[INET6_ADDRSTRLEN], char service[6])
+static int numeric_peer_address(const char *address)
 {
+    char host[INET6_ADDRSTRLEN + 2], service[6];
     const char *port;
     size_t host_len;
     if (!address || !*address) return 0;
@@ -124,28 +122,20 @@ static int split_address(const char *address, char host[INET6_ADDRSTRLEN], char 
         const char *end = strchr(address, ']');
         if (!end || end[1] != ':' || !end[2]) return 0;
         host_len = (size_t)(end - address - 1);
-        if (host_len >= INET6_ADDRSTRLEN) return 0;
+        if (host_len >= sizeof host) return 0;
         memcpy(host, address + 1, host_len);
         port = end + 2;
     } else {
         const char *colon = strrchr(address, ':');
         if (!colon || colon == address || !colon[1]) return 0;
         host_len = (size_t)(colon - address);
-        if (host_len >= INET6_ADDRSTRLEN || memchr(address, ':', host_len)) return 0;
+        if (host_len >= sizeof host || memchr(address, ':', host_len)) return 0;
         memcpy(host, address, host_len);
         port = colon + 1;
     }
     if (strlen(port) > 5 || strspn(port, "0123456789") != strlen(port)) return 0;
     strcpy(service, port);
     host[host_len] = '\0';
-    unsigned long n = strtoul(service, NULL, 10);
-    return n > 0 && n <= 65535;
-}
-
-static int numeric_peer_address(const char *address)
-{
-    char host[INET6_ADDRSTRLEN], service[6];
-    if (!split_address(address, host, service)) return 0;
     struct addrinfo hints = {0}, *result = NULL;
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -164,7 +154,10 @@ static int numeric_peer_address(const char *address)
         }
     }
     freeaddrinfo(result);
-    return valid;
+    if (!valid) return 0;
+    char *end = NULL;
+    unsigned long p = strtoul(service, &end, 10);
+    return end && *end == '\0' && p > 0 && p <= 65535;
 }
 
 static int send_stored_peers(int fd, XslNetwork net, XslStore *store, const char *external_addr)
@@ -187,13 +180,39 @@ static int send_headers(int fd, XslNetwork net, XslStore *store,
     if (length < 2) return 0;
     size_t count = (size_t)payload[0] | ((size_t)payload[1] << 8);
     if (count > LOCATOR_MAX || length != 2 + count * XSL_HASH_SIZE) return 0;
+    uint64_t start = 1;
+    for (size_t i = 0; i < count; ++i) {
+        XslIndexedHeader entry;
+        const uint8_t *hash = payload + 2 + i * XSL_HASH_SIZE;
+        if (xsl_store_header(store, hash, &entry)) {
+            XslHash canonical;
+            int found = xsl_store_best_hash_at(store, entry.height, canonical);
+            if (found < 0) return 0;
+            if (found == 1 && !memcmp(canonical, hash, XSL_HASH_SIZE)) {
+                start = entry.height == UINT64_MAX ? UINT64_MAX : entry.height + 1;
+                break;
+            }
+        }
+    }
+    XslIndexedHeader best;
+    if (!xsl_store_best_header(store, &best, NULL)) return 0;
     uint8_t answer[2 + HEADER_BATCH * XSL_HEADER_SIZE];
-    size_t n;
-    if (!xsl_store_headers_after(store, payload + 2, count, answer + 2, HEADER_BATCH, &n))
-        return 0;
+    size_t written = 2;
+    size_t n = 0;
+    while (start <= best.height && n < HEADER_BATCH) {
+        XslHash id;
+        XslIndexedHeader entry;
+        int found = xsl_store_best_hash_at(store, start, id);
+        if (found < 0 || (found == 1 && !xsl_store_header(store, id, &entry))) return 0;
+        if (!found) break;
+        xsl_header_encode(&entry.header, answer + written);
+        written += XSL_HEADER_SIZE;
+        ++n;
+        ++start;
+    }
     answer[0] = (uint8_t)n;
     answer[1] = (uint8_t)(n >> 8);
-    return send_frame(fd, net, XSL_P2P_MSG_HEADERS, answer, 2 + n * XSL_HEADER_SIZE);
+    return send_frame(fd, net, XSL_P2P_MSG_HEADERS, answer, written);
 }
 
 static int take_request(RequestWindow *window, uint8_t kind)
@@ -370,61 +389,22 @@ static int listen_on(const char *host, const char *service)
     return fd;
 }
 
-#ifdef XSL_FOLLOW_ENABLED
-static int loopback(const char *ip)
-{
-    return !strcmp(ip, "127.0.0.1") || !strcmp(ip, "::1");
-}
-#endif
-
 int main(int argc, char **argv)
 {
-#ifdef XSL_FOLLOW_ENABLED
-    if (argc < 7 || !loopback(argv[3]) || !strcmp(argv[1], "mainnet")) {
-        fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB LOOPBACK PORT"
-                        " --sync-peer IP:PORT [--sync-peer IP:PORT ...]\n", argv[0]);
-        return 2;
-    }
-    XslFollowPeer upstream[XSL_FOLLOW_MAX];
-    size_t upstream_count = 0;
-#else
     if (argc < 5) {
         fprintf(stderr, "Usage: %s mainnet|testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
                         " [--external-addr IP:PORT] [--peer IP:PORT ...]\n", argv[0]);
         return 2;
     }
-#endif
     XslNetwork net;
     if (!strcmp(argv[1], "mainnet")) net = XSL_MAINNET;
     else if (!strcmp(argv[1], "testnet")) net = XSL_TESTNET;
     else if (!strcmp(argv[1], "devnet")) net = XSL_DEVNET;
     else return 2;
     const char *external_addr = NULL;
-    size_t peer_count = 0;
-#ifndef XSL_FOLLOW_ENABLED
     const char *peers[PEERS_MAX];
-#endif
+    size_t peer_count = 0;
     for (int i = 5; i < argc; ++i) {
-#ifdef XSL_FOLLOW_ENABLED
-        if (!strcmp(argv[i], "--sync-peer") && i + 1 < argc && upstream_count < XSL_FOLLOW_MAX) {
-            XslFollowPeer peer;
-            if (!split_address(argv[++i], peer.host, peer.port) || !loopback(peer.host)) {
-                fputs("Sync peers must be numeric loopback addresses with a nonzero port.\n", stderr);
-                return 2;
-            }
-            for (size_t j = 0; j < upstream_count; ++j) {
-                if (!strcmp(peer.host, upstream[j].host) &&
-                    strtoul(peer.port, NULL, 10) == strtoul(upstream[j].port, NULL, 10)) {
-                    fputs("Duplicate sync peer.\n", stderr);
-                    return 2;
-                }
-            }
-            upstream[upstream_count++] = peer;
-            continue;
-        }
-        fputs("Invalid or excessive sync-peer option.\n", stderr);
-        return 2;
-#else
         if (!strcmp(argv[i], "--external-addr") && i + 1 < argc && !external_addr) {
             external_addr = argv[++i];
             if (strlen(external_addr) > PEER_ADDRESS_MAX || !numeric_peer_address(external_addr)) {
@@ -445,7 +425,6 @@ int main(int argc, char **argv)
             fputs("Invalid or excessive peer option.\n", stderr);
             return 2;
         }
-#endif
     }
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, stop_server);
@@ -455,7 +434,6 @@ int main(int argc, char **argv)
         fputs("Could not open chain store.\n", stderr);
         return 1;
     }
-#ifndef XSL_FOLLOW_ENABLED
     for (size_t i = 0; i < peer_count; ++i) {
         if (xsl_store_peer_remember(setup_store, peers[i]) < 0) {
             fputs("Could not persist configured peer.\n", stderr);
@@ -463,32 +441,14 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-#endif
     xsl_store_close(setup_store);
     int listener = listen_on(argv[3], argv[4]);
     if (listener < 0) {
         fputs("Could not bind P2P listener.\n", stderr);
         return 1;
     }
-    struct sockaddr_storage local;
-    socklen_t local_len = sizeof local;
-    char service[6];
-    if (getsockname(listener, (struct sockaddr *)&local, &local_len) != 0 ||
-        getnameinfo((struct sockaddr *)&local, local_len, NULL, 0,
-                    service, sizeof service, NI_NUMERICSERV) != 0) {
-        close(listener);
-        return 1;
-    }
-#ifdef XSL_FOLLOW_ENABLED
-    XslFollow *manager = xsl_follow_start(net, argv[2], upstream, upstream_count);
-    if (!manager) {
-        fputs("Could not start outbound sync.\n", stderr);
-        close(listener);
-        return 1;
-    }
-#endif
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu peer hints.\n",
-            argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, peer_count);
+            argv[3], argv[4], INBOUND_MAX, INBOUND_PER_IP_MAX, peer_count);
     while (!stopping) {
         struct pollfd p = {listener, POLLIN, 0};
         int ready = poll(&p, 1, 500);
@@ -536,9 +496,6 @@ int main(int argc, char **argv)
         }
     }
     close(listener);
-#ifdef XSL_FOLLOW_ENABLED
-    xsl_follow_stop(manager);
-#endif
     return 0;
 }
 
