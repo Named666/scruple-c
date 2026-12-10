@@ -37,6 +37,7 @@ int xsl_bip39_entropy_to_mnemonic(const uint8_t *entropy, char *phrase, size_t c
     bits[32] = digest[0];
     memset(digest, 0, sizeof digest);
     size_t used = 0;
+    int ok = 0;
     for (unsigned word = 0; word < 24; ++word) {
         unsigned index = 0;
         for (unsigned j = 0; j < 11; ++j)
@@ -44,14 +45,17 @@ int xsl_bip39_entropy_to_mnemonic(const uint8_t *entropy, char *phrase, size_t c
         const char *text = xsl_bip39_english[index];
         const size_t len = strlen(text);
         const size_t need = len + (word != 0);
-        if (need > capacity - used - 1) return 0;
+        if (used >= capacity || need > capacity - used - 1) goto cleanup;
         if (word != 0) phrase[used++] = ' ';
         memcpy(phrase + used, text, len);
         used += len;
     }
     phrase[used] = '\0';
+    ok = 1;
+cleanup:
     memset(bits, 0, sizeof bits);
-    return 1;
+    if (!ok) phrase[0] = '\0';
+    return ok;
 }
 
 int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy)
