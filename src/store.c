@@ -648,6 +648,20 @@ static XslStoreStatus finish(XslStore *s, XslStoreStatus status)
     return status;
 }
 
+int xsl_store_utxo_count(XslStore *s, uint64_t *out)
+{
+    sqlite3_stmt *q = query(s, "SELECT count(*) FROM utxo", NULL, 0);
+    int ok = q && sqlite3_step(q) == SQLITE_ROW;
+    if (ok) *out = (uint64_t)sqlite3_column_int64(q, 0);
+    sqlite3_finalize(q);
+    return ok;
+}
+
+int xsl_store_has_txindex(const XslStore *s)
+{
+    return s->txindex_enabled;
+}
+
 int xsl_store_read_begin(XslStore *s)
 {
     return exec_sql(s, "BEGIN");

@@ -22,6 +22,8 @@ int xsl_store_header(void *, const XslHash id, XslIndexedHeader *);
 /* Definitively invalid or a known descendant: 1 = yes, 0 = no, -1 = I/O. */
 int xsl_store_invalid_header(XslStore *, const XslHash id);
 int xsl_store_tip(XslStore *, XslIndexedHeader *);
+int xsl_store_utxo_count(XslStore *, uint64_t *);
+int xsl_store_has_txindex(const XslStore *);
 /* The best header path is independent of the active, body-validated tip.
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);

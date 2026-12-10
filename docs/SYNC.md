@@ -196,7 +196,7 @@ loopback fixture, including learning a second peer and restoring the saved
 peer book after C restarts. Rust-equivalent seed-slot rotation, peer scoring,
 bans and public-network policy remain unimplemented.
 The node still serves its last validated tip when all peers are offline.
-Authenticated RPC remains unimplemented. Mainnet daemon mode remains disabled pending the public-testnet acceptance gate.
+Optional loopback-only access to node status is documented in [Local node RPC](RPC.md). Mainnet daemon mode remains disabled pending the public-testnet acceptance gate.
 
 ### Bounded devnet daemon mining
 

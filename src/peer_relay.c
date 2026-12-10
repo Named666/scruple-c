@@ -535,6 +535,16 @@ int xsl_relay_has_hello(void)
     return ready;
 }
 
+size_t xsl_relay_connected(void)
+{
+    size_t count = 0;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < SESSION_MAX; ++i)
+        if (peers[i] && peers[i]->hello) ++count;
+    pthread_mutex_unlock(&lock);
+    return count;
+}
+
 void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *tip)
 {
     pthread_mutex_lock(&lock);
