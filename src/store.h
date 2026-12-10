@@ -22,10 +22,6 @@ int xsl_store_tip(XslStore *, XslIndexedHeader *);
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);
 int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
-/* Encode up to capacity headers after the first best-path locator (or after
- * genesis), using one read snapshot. Count and capacity are entries. */
-int xsl_store_headers_after(XslStore *, const uint8_t *, size_t count,
-                            uint8_t *, size_t capacity, size_t *written);
 /* Copy a retained full block by ID. Returns 1 found, 0 absent, -1 database
  * failure, and -2 if the caller's buffer is too small. */
 int xsl_store_block(XslStore *, const XslHash id, uint8_t *out, size_t capacity,
@@ -35,6 +31,9 @@ int xsl_store_block(XslStore *, const XslHash id, uint8_t *out, size_t capacity,
 int xsl_store_peer_remember(XslStore *, const char *address);
 /* Copy remembered peers, newest first. `out` has `capacity` rows of 129 bytes. */
 int xsl_store_peers(XslStore *, char (*out)[129], size_t capacity, size_t *count);
+/* Returns 1 if this address hash has appeared in an active-chain output, 0 if
+ * unseen, and -1 on storage or decode failure. */
+int xsl_store_seen_address(XslStore *, const XslHash address_hash);
 /* Missing bodies along the best header path, earliest first. Writes at most
  * capacity IDs, with count zero if the query fails. */
 int xsl_store_missing_bodies(XslStore *, XslHash *ids, size_t capacity, size_t *count);
