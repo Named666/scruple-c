@@ -61,6 +61,11 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(hex::encode(out));
     }
+    if mode == "sqi_key_seed" {
+        let seed: [u8; 32] = hex::decode(input).unwrap().try_into().unwrap();
+        let (pk, _) = scruple::crypto::generate_keypair_from_seed(seed);
+        return Ok(hex::encode(pk));
+    }
     if mode == "sqi_sign" {
         let (sk_hex, message_hex) = input.split_once(':').expect("secret:message hex");
         let sk = hex::decode(sk_hex).unwrap();
