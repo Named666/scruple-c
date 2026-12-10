@@ -88,6 +88,13 @@ int main(int argc, char **argv)
                        "src/sqi_verify_ref.c", "tests/wallet_sqi_probe.c",
                        "build/libscruple.a", sqi_library, "-o", "build/wallet-sqi-probe");
         if (!nob_cmd_run(&cmd)) return 1;
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I",
+                       sqi_include, "-DSQISIGN_VARIANT=p324_3",
+                       "-DSQISIGN_BUILD_TYPE_REF", "src/sqi_verify_ref.c",
+                       "tests/parity/verify_ref_probe.c", "build/libscruple.a",
+                       sqi_library, "-o", "build/wallet-sqi-verify");
+        if (!nob_cmd_run(&cmd)) return 1;
         nob_cmd_append(&cmd, "build/wallet-sqi-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
