@@ -1,4 +1,5 @@
 #include "peer_relay.h"
+#include "p2p_wire.h"
 
 #include <assert.h>
 #include <poll.h>
@@ -58,6 +59,18 @@ int main(void)
     assert(xsl_relay_claim(source, tip.id, 39, 54));
     xsl_relay_progress(xsl_relay_id(source), NULL);
     assert(awake(source) && awake(ahead) && !awake(not_ready));
+    const uint8_t transaction[] = {0x01, 0x02, 0x03, 0x04};
+    xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_FLUFF, transaction, sizeof transaction);
+    assert(awake(ahead) && awake(behind) && !awake(source) && !awake(not_ready));
+    XslRelayTx relayed[XSL_RELAY_TX_QUEUE];
+    size_t relayed_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
+    assert(relayed_count == 1 && relayed[0].len == sizeof transaction);
+    assert(memcmp(relayed[0].bytes, transaction, sizeof transaction) == 0);
+    xsl_relay_tx_free(&relayed[0]);
+    relayed_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
+    assert(relayed_count == 1 && memcmp(relayed[0].bytes, transaction, sizeof transaction) == 0);
+    xsl_relay_tx_free(&relayed[0]);
+    assert(!awake(ahead) && !awake(behind));
     xsl_relay_close(source);
     xsl_relay_close(ahead);
     xsl_relay_close(behind);
