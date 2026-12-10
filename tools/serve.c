@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -606,6 +607,9 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay = xsl_relay_open();
     if (!relay) return 0;
+    XslNumericPeer endpoint;
+    if (outbound_host && xsl_peer_remote(fd, &endpoint))
+        xsl_relay_set_endpoint(relay, &endpoint);
     HeaderRequest ancestry = {.outbound = outbound_host != NULL};
     BodyRequest download = {0};
     Heartbeat heartbeat = {0};
@@ -761,6 +765,7 @@ done:
 typedef struct {
     XslNetwork network;
     const char *database, *external_addr, *listen_port;
+    const XslNumericPeer *mining_observer;
 } OutboundContext;
 
 static int read_mining_hash(const char *text, XslHash out)
@@ -776,7 +781,7 @@ static int read_mining_hash(const char *text, XslHash out)
     return 1;
 }
 
-static size_t prepare_mining_template(XslStore *store, const XslIndexedHeader *parent,
+static size_t prepare_mining_template(XslNetwork net, XslStore *store, const XslIndexedHeader *parent,
                                       uint64_t now, const XslHash payout, uint8_t *bytes,
                                       XslHeaderContext *context)
 {
@@ -784,11 +789,47 @@ static size_t prepare_mining_template(XslStore *store, const XslIndexedHeader *p
     if (mono < 0) return 0;
     pthread_mutex_lock(&mempool_mutex);
     (void)xsl_mempool_prune_expired(mempool, (uint64_t)(mono / 1000));
-    size_t length = xsl_prepare_mempool_template(XSL_DEVNET, parent, xsl_store_header,
+    size_t length = xsl_prepare_mempool_template(net, parent, xsl_store_header,
                                                 xsl_store_utxo, store, now, 1, payout,
                                                 mempool, bytes, context);
     pthread_mutex_unlock(&mempool_mutex);
     return length;
+}
+
+static int parse_miner_peer(const char *text, XslNumericPeer *out)
+{
+    char host[64], port[6];
+    return split_address(text, host, sizeof host, port) && xsl_peer_numeric(host, port, out);
+}
+
+/* No peer authentication exists in HELLO. At minimum reject our own
+ * listener and our externally advertised identity as relay/observer. */
+static int mining_endpoint_is_self(const XslNumericPeer *peer, const struct sockaddr *addr,
+                                   socklen_t length, const char *service, const char *external)
+{
+    XslNumericPeer own;
+    if (external && parse_miner_peer(external, &own) && xsl_peer_same(peer, &own)) return 1;
+    if (strcmp(peer->port, service)) return 0;
+    char local[64];
+    if (getnameinfo(addr, length, local, sizeof local, NULL, 0, NI_NUMERICHOST) != 0)
+        return 1;
+    if (xsl_peer_numeric(local, service, &own)) return xsl_peer_same(peer, &own);
+    /* A wildcard listener covers local addresses, including loopback aliases
+     * not enumerated by getifaddrs. Avoid false acceptance on a lookup error. */
+    if (!strncmp(peer->host, "127.", 4) || !strcmp(peer->host, "::1")) return 1;
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0) return 1;
+    int self = 0;
+    for (struct ifaddrs *i = interfaces; i && !self; i = i->ifa_next) {
+        if (!i->ifa_addr) continue;
+        int family = i->ifa_addr->sa_family;
+        socklen_t n = family == AF_INET ? sizeof(struct sockaddr_in) :
+                      family == AF_INET6 ? sizeof(struct sockaddr_in6) : 0;
+        if (n && getnameinfo(i->ifa_addr, n, local, sizeof local, NULL, 0, NI_NUMERICHOST) == 0 &&
+            xsl_peer_numeric(local, service, &own) && xsl_peer_same(peer, &own)) self = 1;
+    }
+    freeifaddrs(interfaces);
+    return self;
 }
 
 static void relay_mined(const XslIndexedHeader *block)
@@ -825,6 +866,9 @@ static int outbound_session(int fd, const char *host, const char *port, void *op
 {
     const OutboundContext *ctx = opaque;
     if (self_connection(fd, ctx)) return 0;
+    XslNumericPeer remote;
+    if (ctx->mining_observer && xsl_peer_remote(fd, &remote) &&
+        xsl_peer_same(&remote, ctx->mining_observer)) return 0;
     XslStore *store = NULL;
     if (xsl_store_open(ctx->database, ctx->network, &store) != XSL_STORE_OK) return 0;
     int negotiated = run_session(fd, ctx->network, store, ctx->external_addr, host, port);
@@ -861,7 +905,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
                         " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
                         " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
-                        " [--mine-devnet PAYOUT_HASH BLOCKS]\n", argv[0]);
+                        " [--mine-devnet PAYOUT_HASH BLOCKS]"
+                        " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]\n", argv[0]);
         return 2;
     }
     XslFollowPeer upstream[XSL_FOLLOW_MAX], seeds[XSL_FOLLOW_SEEDS_MAX];
@@ -869,6 +914,8 @@ int main(int argc, char **argv)
     int no_dns_seeds = 0;
     XslHash mining_payout;
     unsigned mining_blocks = 0;
+    XslTestnetMiningPeers mining_peers;
+    int testnet_mining = 0;
 #else
     if (argc < 5) {
         fprintf(stderr, "Usage: %s mainnet|testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
@@ -893,19 +940,34 @@ int main(int argc, char **argv)
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
-        if (!strcmp(argv[i], "--mine-devnet") && !mining_blocks && i + 2 < argc) {
-            const char *count = argv[i + 2];
-            errno = 0;
-            unsigned long n = strtoul(count, NULL, 10);
-            if (net != XSL_DEVNET || !read_mining_hash(argv[i + 1], mining_payout) ||
-                !*count || strspn(count, "0123456789") != strlen(count) ||
-                errno || n == 0 || n > 100) {
-                fputs("--mine-devnet requires devnet, a 64-digit payout hash and 1 to 100 blocks.\n",
+        int devnet_flag = !strcmp(argv[i], "--mine-devnet");
+        int testnet_flag = !strcmp(argv[i], "--mine-testnet");
+        if (devnet_flag || testnet_flag) {
+            int args = testnet_flag ? 4 : 2;
+            if (mining_blocks || i + args >= argc ||
+                net != (testnet_flag ? XSL_TESTNET : XSL_DEVNET)) {
+                fputs("Use one mining mode on its matching network, with all required arguments.\n",
                       stderr);
                 return 2;
             }
+            const char *count = argv[i + 2];
+            errno = 0;
+            unsigned long n = strtoul(count, NULL, 10);
+            if (!read_mining_hash(argv[i + 1], mining_payout) || !*count ||
+                strspn(count, "0123456789") != strlen(count) || errno || n == 0 || n > 100) {
+                fputs("Mining requires a 64-digit payout hash and 1 to 100 blocks.\n", stderr);
+                return 2;
+            }
+            if (testnet_flag &&
+                (!parse_miner_peer(argv[i + 3], &mining_peers.relay) ||
+                 !parse_miner_peer(argv[i + 4], &mining_peers.observer) ||
+                 xsl_peer_same(&mining_peers.relay, &mining_peers.observer))) {
+                fputs("Testnet mining needs two distinct numeric relay and observer endpoints.\n", stderr);
+                return 2;
+            }
+            testnet_mining = testnet_flag;
             mining_blocks = (unsigned)n;
-            i += 2;
+            i += args;
             continue;
         }
         if (!strcmp(argv[i], "--no-dns-seeds")) {
@@ -972,6 +1034,29 @@ int main(int argc, char **argv)
     }
 
 #ifdef XSL_FOLLOW_ENABLED
+    if (testnet_mining) {
+        size_t place = upstream_count;
+        for (size_t i = 0; i < upstream_count; ++i) {
+            XslNumericPeer candidate;
+            if (!xsl_peer_numeric(upstream[i].host, upstream[i].port, &candidate)) continue;
+            if (xsl_peer_same(&candidate, &mining_peers.observer)) {
+                fputs("The testnet observer is not an outbound sync peer.\n", stderr);
+                return 2;
+            }
+            if (xsl_peer_same(&candidate, &mining_peers.relay) && place == upstream_count)
+                place = i;
+        }
+        if (place == upstream_count) {
+            if (upstream_count == XSL_FOLLOW_MAX) {
+                fputs("No outbound slot remains for the configured testnet mining relay.\n", stderr);
+                return 2;
+            }
+            ++upstream_count;
+        }
+        memmove(upstream + 1, upstream, place * sizeof *upstream);
+        memcpy(upstream[0].host, mining_peers.relay.host, sizeof mining_peers.relay.host);
+        memcpy(upstream[0].port, mining_peers.relay.port, sizeof mining_peers.relay.port);
+    }
     if (net == XSL_TESTNET && !no_dns_seeds) {
         static const XslFollowPeer testnet_seeds[] = {
             {"seed1.testnet.scruple.money", "28333"},
@@ -1068,6 +1153,16 @@ int main(int argc, char **argv)
         return 1;
     }
 #ifdef XSL_FOLLOW_ENABLED
+    if (testnet_mining &&
+        (mining_endpoint_is_self(&mining_peers.relay, (struct sockaddr *)&local, local_len,
+                                 service, external_addr) ||
+         mining_endpoint_is_self(&mining_peers.observer, (struct sockaddr *)&local, local_len,
+                                 service, external_addr))) {
+        fputs("Testnet mining cannot use this node as its own relay or observer.\n", stderr);
+        close(listener);
+        xsl_mempool_free(mempool);
+        return 2;
+    }
     inbox = xsl_peer_inbox_start(net, argv[2], xsl_relay_tip, xsl_relay_progress);
     if (!inbox) {
         fputs("Could not start inbound block validation.\n", stderr);
@@ -1076,7 +1171,8 @@ int main(int argc, char **argv)
         mempool = NULL;
         return 1;
     }
-    OutboundContext outbound = {net, argv[2], external_addr, service};
+    OutboundContext outbound = {net, argv[2], external_addr, service,
+                                testnet_mining ? &mining_peers.observer : NULL};
     XslFollow *manager = xsl_follow_start(upstream, upstream_count, seeds, seed_count,
                                            outbound_session, &outbound);
     if (!manager) {
@@ -1089,12 +1185,13 @@ int main(int argc, char **argv)
     follow_manager = manager;
     pthread_mutex_unlock(&follow_manager_mutex);
     XslNodeMiner *miner = mining_blocks ?
-        xsl_node_miner_start(argv[2], mining_payout, mining_blocks, xsl_relay_has_hello,
+        xsl_node_miner_start(net, argv[2], mining_payout, mining_blocks,
+                             testnet_mining ? &mining_peers : NULL, xsl_relay_has_hello,
                              prepare_mining_template, relay_mined) :
         NULL;
     int mining_failed = mining_blocks && !miner;
     if (mining_failed) {
-        fputs("Could not start the devnet mining worker.\n", stderr);
+        fputs("Could not start the mining worker.\n", stderr);
         stopping = 1;
     }
 #endif

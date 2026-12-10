@@ -17,6 +17,9 @@ typedef enum {
 XslMineStatus xsl_mine_block(XslProof *, const XslHash seed, uint8_t *block,
                             size_t len, uint64_t attempts, XslHash id);
 
+/* OS entropy for a fresh nonce, independent of block or network data. */
+int xsl_mining_random_nonce(uint64_t *);
+
 typedef int (*XslMiningCancel)(void *context);
 
 /* Poll before each hash and again before publishing a winning nonce. The

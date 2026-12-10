@@ -3,8 +3,20 @@
 #include "wire_internal.h"
 #include "network_internal.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+int xsl_mining_random_nonce(uint64_t *out)
+{
+    FILE *entropy = fopen("/dev/urandom", "rb");
+    if (!entropy) return 0;
+    uint64_t nonce;
+    int read = fread(&nonce, 1, sizeof nonce, entropy) == sizeof nonce;
+    fclose(entropy);
+    if (read) *out = nonce;
+    return read;
+}
 
 XslMineStatus xsl_mine_block_cancellable(XslProof *proof, const XslHash seed, uint8_t *block,
                                         size_t len, uint64_t attempts, XslHash id,

@@ -221,9 +221,36 @@ The differential test compares two live C announcements with the exact
 blocks and unspent outputs on a separate official Rust node's active chain.
 Rust also confirms a signed P2P spend mined by the worker. A fixed-time
 comparison checks exact two-spend template bytes (excluding the starting
-nonce), stale-input exclusion, reward, and UTXOs. This devnet worker does not
-implement testnet daemon mining, parallel or full-memory mining, or pool support. Use
-`--mine-testnet-once` for the separately gated testnet command.
+nonce), stale-input exclusion, reward, and UTXOs. The devnet worker does not implement parallel or full-memory mining or pool support.
+
+### Guarded testnet daemon mining
+
+```sh
+build/scruple-c-node testnet chain.sqlite3 127.0.0.1 28333 \
+  --mine-testnet "$PAYOUT_HASH" 2 "$RELAY_ENDPOINT" "$OBSERVER_ENDPOINT"
+```
+
+Use the testnet network, a v1 payout hash, a limit of 1–100 committed blocks,
+and two separate numeric `IP:PORT` endpoints (bracket IPv6). Choose independently
+operated, fully synced testnet peers; separate socket addresses alone do not
+prove independence. The daemon rejects its own listener or advertised
+address as either endpoint. The relay reserves one outbound slot. The observer is
+probed over a distinct connection, excluded from outbound sync, and never
+receives the worker’s direct block announcement. The worker requires both fresh HELLO tips to match C's locally
+validated active and best-header tip before starting and after solving each
+batch. Templates use wall time and OS-random starting nonces, with no fixture
+overrides. The SQLite commit checks the current parent again.
+
+After storing a block, C queues it on the configured relay's existing socket.
+It continues mining only when a fresh observer HELLO reports that exact
+block as the active tip. If relay queuing fails, the observer is unavailable,
+or it reports a different tip, the worker stops; the node stays up and a
+locally committed block is not rolled back. An observer already ahead also
+stops the worker conservatively. HELLO is a peer claim; for public acceptance
+verify the exact active-chain block by height on an independent node.
+
+The local differential test compares exact adoption and UTXOs via RPC on two
+isolated official Rust testnet nodes. Public testnet acceptance is not verified.
 
 ### Live block intake and relay
 
