@@ -5,6 +5,9 @@
 #include "header_index.h"
 
 typedef struct XslStore XslStore;
+/* Notification after a durable active-tip change, with the calling thread's
+ * store handle and no SQLite transaction held. */
+typedef void (*XslActiveChanged)(XslStore *);
 typedef enum {
     XSL_STORE_OK, XSL_STORE_IO, XSL_STORE_FORMAT, XSL_STORE_NETWORK,
     XSL_STORE_STALE, XSL_STORE_BODY, XSL_STORE_DUPLICATE, XSL_STORE_INVALID_HEADER

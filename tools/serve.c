@@ -68,6 +68,10 @@ static XslMempool *mempool;
 static XslFollow *follow_manager;
 static pthread_mutex_t follow_manager_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t mempool_mutex = PTHREAD_MUTEX_INITIALIZER;
+/* Protected by mempool_mutex. A newly admitted entry already matches the
+ * tip at which it was verified, so a same-tip refresh needs only expiry. */
+static XslHash pool_tip;
+static int pool_tip_known;
 #endif
 
 typedef struct {
@@ -534,6 +538,39 @@ static int is_requested(const BodyRequest *pending, const uint8_t *payload, size
     return !memcmp(id, pending->requested, XSL_HASH_SIZE);
 }
 
+/* Caller has pinned the latest active tip and holds the pool mutex. */
+static int prune_pool_locked(XslStore *store, const XslIndexedHeader *tip, uint64_t now)
+{
+    if (pool_tip_known && !memcmp(pool_tip, tip->id, XSL_HASH_SIZE)) {
+        (void)xsl_mempool_prune_expired(mempool, now);
+        return 1;
+    }
+    size_t removed;
+    uint64_t height = tip->height == UINT64_MAX ? UINT64_MAX : tip->height + 1;
+    if (!xsl_mempool_prune(mempool, now, height, xsl_store_utxo, store, &removed)) return 0;
+    if (removed) fprintf(stderr, "Removed %zu stale or expired mempool entries.\n", removed);
+    memcpy(pool_tip, tip->id, XSL_HASH_SIZE);
+    pool_tip_known = 1;
+    return 1;
+}
+
+static void prune_after_tip(XslStore *store)
+{
+    int64_t now = clock_ms();
+    if (now < 0) return;
+    pthread_mutex_lock(&mempool_mutex);
+    int occupied = xsl_mempool_count(mempool) != 0;
+    pthread_mutex_unlock(&mempool_mutex);
+    if (!occupied || !xsl_store_tip_guard_begin(store)) return;
+    XslIndexedHeader current;
+    if (xsl_store_tip(store, &current)) {
+        pthread_mutex_lock(&mempool_mutex);
+        (void)prune_pool_locked(store, &current, (uint64_t)(now / 1000));
+        pthread_mutex_unlock(&mempool_mutex);
+    }
+    (void)xsl_store_read_end(store);
+}
+
 static XslMempoolStatus admit_current_tx(XslNetwork net, XslStore *store,
                                             const uint8_t *bytes, size_t size,
                                             XslHash id, uint64_t *fee,
@@ -563,9 +600,10 @@ static XslMempoolStatus admit_current_tx(XslNetwork net, XslStore *store,
                 status = XSL_MEMPOOL_BACKEND;
             } else {
                 pthread_mutex_lock(&mempool_mutex);
-                (void)xsl_mempool_prune_expired(mempool, (uint64_t)(now / 1000));
-                status = xsl_mempool_commit(mempool, candidate, (uint64_t)(now / 1000),
-                                             validation, id, fee);
+                if (prune_pool_locked(store, &current, (uint64_t)(now / 1000)))
+                    status = xsl_mempool_commit(mempool, candidate, (uint64_t)(now / 1000),
+                                                validation, id, fee);
+                else status = XSL_MEMPOOL_BACKEND;
                 pthread_mutex_unlock(&mempool_mutex);
             }
             if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
@@ -1266,7 +1304,7 @@ int main(int argc, char **argv)
         xsl_mempool_free(mempool);
         return 2;
     }
-    inbox = xsl_peer_inbox_start(net, argv[2], xsl_relay_tip, xsl_relay_progress);
+    inbox = xsl_peer_inbox_start(net, argv[2], xsl_relay_tip, xsl_relay_progress, prune_after_tip);
     if (!inbox) {
         fputs("Could not start inbound block validation.\n", stderr);
         close(listener);
@@ -1290,7 +1328,7 @@ int main(int argc, char **argv)
     XslNodeMiner *miner = mining_blocks ?
         xsl_node_miner_start(net, argv[2], mining_payout, mining_blocks,
                              testnet_mining ? &mining_peers : NULL, xsl_relay_has_hello,
-                             prepare_mining_template, relay_mined) :
+                             prepare_mining_template, relay_mined, prune_after_tip) :
         NULL;
     int mining_failed = mining_blocks && !miner;
     if (mining_failed) {

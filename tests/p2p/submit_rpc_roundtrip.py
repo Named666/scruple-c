@@ -133,6 +133,7 @@ def main(rust, binary, sync):
                     mined = rpc(rport, rauth, "get_block", height=4)
                     assert set(mined["txids"][1:]) == {fast["txid"], stem["txid"]}
                     wait_tip(db, mined)
+                    wait_until(lambda: "Removed 2 stale or expired mempool entries." in log.read_text())
                     compare_pool((), rport, rauth)
                     for tx in (fast, stem):
                         confirmed = lookup(tx["txid"])

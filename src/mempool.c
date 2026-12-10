@@ -444,17 +444,59 @@ static int expired(const XslMempool *pool, const Entry *entry, uint64_t now)
     return now >= entry->received_at && now - entry->received_at >= pool->ttl;
 }
 
+int xsl_mempool_prune(XslMempool *pool, uint64_t now, uint64_t next_height,
+                      XslUtxoLookup lookup, void *view, size_t *removed)
+{
+    *removed = 0;
+    if (!pool || !pool->len) return 1;
+
+    unsigned char *invalid = NULL;
+    if (lookup) {
+        const XslNetworkParams *params = xsl_network_params(pool->network);
+        if (!params) return 0;
+        invalid = calloc(pool->len, 1);
+        if (!invalid) return 0;
+        /* Validate the entire plan before altering indexes. A storage error
+         * means we don't know whether the prior contents are still valid. */
+        for (size_t i = 0; i < pool->len; ++i) {
+            const Entry *e = &pool->entries[i];
+            if (expired(pool, e, now)) { invalid[i] = 1; continue; }
+            size_t count;
+            const XslUtxo *spent = xsl_block_spent(e->delta, &count);
+            int valid = xsl_spent_inputs_current(spent, count, next_height,
+                                                 params->coinbase_maturity, lookup, view);
+            if (valid < 0) { free(invalid); return 0; }
+            invalid[i] = !valid;
+        }
+    }
+
+    size_t kept = 0;
+    for (size_t i = 0; i < pool->len; ++i) {
+        Entry *e = &pool->entries[i];
+        if (invalid ? invalid[i] : expired(pool, e, now)) {
+            pool->bytes -= e->size;
+            entry_clear(e);
+        } else {
+            if (kept != i) {
+                pool->entries[kept] = *e;
+                memset(e, 0, sizeof *e);
+            }
+            ++kept;
+        }
+    }
+    free(invalid);
+    *removed = pool->len - kept;
+    if (*removed) {
+        pool->len = kept;
+        rebuild_indexes(pool);
+    }
+    return 1;
+}
+
 size_t xsl_mempool_prune_expired(XslMempool *pool, uint64_t now)
 {
-    if (!pool) return 0;
-    size_t removed = 0;
-    for (size_t i = 0; i < pool->len;) {
-        Entry *e = &pool->entries[i];
-        if (expired(pool, e, now)) {
-            remove_index(pool, i);
-            ++removed;
-        } else ++i;
-    }
+    size_t removed;
+    (void)xsl_mempool_prune(pool, now, 0, NULL, NULL, &removed);
     return removed;
 }
 

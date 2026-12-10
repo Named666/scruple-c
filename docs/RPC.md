@@ -77,8 +77,7 @@ confirmation count. Detached blocks remain readable via `get_block`;
 The RPC copies just the matching pending entry under the pool lock and
 checks its recorded inputs against the active chain before returning it.
 This keeps a mined or invalidated spend from incorrectly appearing pending
-after a chain change. It does not yet implement pool readmission on reorg,
-bulk eviction or double-spend proofs; `double_spend_detected` is false.
+after a chain change. It does not yet implement pool readmission on reorg or double-spend proofs; `double_spend_detected` is false.
 
 ### List the mempool
 
@@ -87,9 +86,13 @@ including the count, total bytes, and each transaction's ID, fee, byte
 length, fee rate, and input/output counts. Treat the list as unordered.
 Like `get_tx` and native block templates, the view excludes inputs that are
 spent, replaced, or immature against the active chain; expired entries are
-also excluded. `info` uses the same totals. This is a read-time check, not
-full eviction or reorg readmission. Stale entries may still occupy admission
-slots until pruned.
+also excluded. `info` uses the same totals.
+
+On native peer or miner tip changes, the daemon evicts expired or invalidated
+entries in one pass. Admission also rechecks after the active tip changes
+through another process, so a stale entry cannot keep a replaced outpoint
+reserved. The daemon does not yet readmit still-valid spends from disconnected
+blocks.
 
 ### Submit a signed transaction
 

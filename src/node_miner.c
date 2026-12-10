@@ -25,6 +25,7 @@ struct XslNodeMiner {
     XslMinerReady ready;
     XslMinerTemplate prepare;
     XslMinerCommitted committed;
+    XslActiveChanged active_changed;
     pthread_mutex_t lock;
     pthread_t thread;
     int stopping;
@@ -180,6 +181,7 @@ static void *mine(void *opaque)
                     xsl_store_connect_mined(miner->store, &found, bytes, length,
                                              xsl_verify_signature_reference, NULL, NULL) == XSL_STORE_OK) {
                     --miner->remaining;
+                    if (miner->active_changed) miner->active_changed(miner->store);
                     if (!publish(miner, &found)) break;
                 }
             } else if (outcome != XSL_MINE_CANCELLED && outcome != XSL_MINE_EXHAUSTED) {
@@ -196,7 +198,7 @@ static void *mine(void *opaque)
 XslNodeMiner *xsl_node_miner_start(XslNetwork net, const char *database, const XslHash payout,
                                    unsigned blocks, const XslTestnetMiningPeers *testnet,
                                    XslMinerReady ready, XslMinerTemplate prepare,
-                                   XslMinerCommitted committed)
+                                   XslMinerCommitted committed, XslActiveChanged active_changed)
 {
     if (!blocks || !ready || !prepare || !committed ||
         ((net == XSL_TESTNET) != (testnet != NULL)) ||
@@ -213,6 +215,7 @@ XslNodeMiner *xsl_node_miner_start(XslNetwork net, const char *database, const X
     miner->ready = ready;
     miner->prepare = prepare;
     miner->committed = committed;
+    miner->active_changed = active_changed;
     miner->proof = xsl_proof_create();
     if (miner->proof && xsl_store_open(database, net, &miner->store) == XSL_STORE_OK &&
         pthread_create(&miner->thread, NULL, mine, miner) == 0)

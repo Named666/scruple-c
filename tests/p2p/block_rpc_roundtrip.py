@@ -139,6 +139,23 @@ def main(rust, binary, sync):
                              {"height": 0, "hash": 12}, {"height": 0, "verbose": "false"}):
                     assert matches(**args)["ok"] is False
 
+                # Keep a second, unmined Alice spend at a coordinate that
+                # the upcoming fork will reuse for a different owner's coin.
+                def sign(path, recipient, point, amount):
+                    subprocess.run([rust, "send", "--network", "devnet", "--rpc", f"127.0.0.1:{rport}",
+                                    "--data-dir", str(rust_dir), "--wallet", str(path),
+                                    "--to", recipient, "--amount", amount, "--coin", point],
+                                   check=True, capture_output=True, timeout=45)
+                    ids = rpc(rport, rtoken, "mempool")["txs"]
+                    assert len(ids) == 1
+                    return rpc(rport, rtoken, "get_tx", txid=ids[0]["txid"])
+
+                old_pending = sign(root / "alice.json", bob, "3:0:0", "0.30")
+                with peer_session(port, old[4]["hash"], height=4) as (publisher, stream):
+                    publisher.sendall(frame(7, bytes.fromhex(old_pending["raw_hex"])))
+                    ping_pong(publisher, stream)
+                assert compare("get_tx", txid=old_pending["txid"])["result"] == old_pending
+
                 with node(rust, fork_dir) as (aport, atoken):
                     assert rpc(aport, atoken, "submit_block", block_hex=old[1]["raw_hex"])["became_tip"]
                     mine(aport, fork_dir, bob, 4)
@@ -154,7 +171,7 @@ def main(rust, binary, sync):
                     assert matches(hash=side["hash"])["result"] == side
                     assert matches(height=side["height"])["result"]["hash"] != side["hash"]
                 assert compare("mempool")["result"] == {"count": 0, "bytes": 0, "txs": []}
-                for stale in (txid, old[4]["txids"][0]):
+                for stale in (txid, old_pending["txid"], old[4]["txids"][0]):
                     assert compare("get_tx", txid=stale)["ok"] is False
                 assert compare("get_tx", txid=fork[-1]["txids"][0])["result"]["confirmations"] == 1
                 # The spend's coin came from old block 2; that block is now
@@ -162,6 +179,15 @@ def main(rust, binary, sync):
                 # Bob's coin, even though its OutPoint indices are the same.
                 past = matches(hash=old[4]["hash"], verbose=True)["result"]["txs"][1]
                 assert past == spent and past["inputs"][0]["address"] != bob
+                replacement = sign(root / "bob.json", alice, "3:0:0", "0.40")
+                assert replacement["txid"] != old_pending["txid"]
+                assert replacement["inputs"][0]["address"] == bob
+                assert query(cport, ctoken, "submit_tx", tx_hex=replacement["raw_hex"])[1] == {
+                    "ok": True, "result": {"txid": replacement["txid"], "fee": replacement["fee"],
+                                           "bytes": replacement["bytes"], "fast_fluff": False}}
+                assert compare("get_tx", txid=replacement["txid"])["result"] == replacement
+                assert compare("mempool")["result"]["bytes"] == replacement["bytes"]
+
                 active_before_pending = headers()["result"]
                 assert [row["hash"] for row in active_before_pending["headers"][2:]] == [
                     block["hash"] for block in fork
@@ -181,7 +207,7 @@ def main(rust, binary, sync):
                 pull()
                 assert matches(height=6)["result"] == pending
                 assert headers(count=1)["result"]["headers"][0]["hash"] == pending["hash"]
-    print("Native block RPC matched Rust for genesis, active and side blocks, selector errors and signed-spend prevouts/fees. Transaction RPC matched pending (with and without an index), confirmed and reorg lookups. Header listings matched Rust and excluded pending and detached headers.")
+    print("Native block RPC matched Rust for genesis, active and side blocks, selector errors and signed-spend prevouts/fees. Transaction RPC matched pending (with and without an index), confirmed and reorg lookups. Header listings matched Rust and excluded pending and detached headers. A new owner spent the same outpoint after the reorg.")
 
 
 if __name__ == "__main__":

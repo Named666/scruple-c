@@ -42,6 +42,7 @@ struct XslPeerInbox {
     XslProof *proof;
     XslCommittedTip on_tip;
     XslInboxProgress on_progress;
+    XslActiveChanged active_changed;
 };
 
 static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHeader *checked)
@@ -53,6 +54,7 @@ static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHea
     if (status == XSL_STORE_OK && inbox->on_progress)
         inbox->on_progress(candidate.origin, NULL, 0, 0);
     if (status == XSL_STORE_OK && became_tip) {
+        if (inbox->active_changed) inbox->active_changed(inbox->store);
         fprintf(stderr, "Accepted announced block at height %" PRIu64 ".\n", checked->height);
         XslIndexedHeader head;
         /* Match Rust: don't push historical sync blocks ahead of best headers. */
@@ -198,13 +200,14 @@ static void *consume(void *opaque)
 }
 
 XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslCommittedTip on_tip,
-                                   XslInboxProgress on_progress)
+                                   XslInboxProgress on_progress, XslActiveChanged active_changed)
 {
     XslPeerInbox *inbox = calloc(1, sizeof *inbox);
     if (!inbox) return NULL;
     inbox->network = net;
     inbox->on_tip = on_tip;
     inbox->on_progress = on_progress;
+    inbox->active_changed = active_changed;
     if (xsl_store_open(database, net, &inbox->store) != XSL_STORE_OK) goto fail;
     inbox->proof = xsl_proof_create();
     if (!inbox->proof || pthread_mutex_init(&inbox->lock, NULL) != 0) goto fail;
