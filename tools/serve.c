@@ -662,7 +662,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                 (accepted == XSL_MEMPOOL_ALREADY_KNOWN &&
                  frame.kind == XSL_P2P_MSG_TX_FLUFF))
                 xsl_relay_tx(xsl_relay_id(relay), frame.kind,
-                             payload, frame.payload_len);
+                             payload, frame.payload_len, 1);
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
             if (frame.payload_len) break;
