@@ -1,6 +1,6 @@
 # Official Scruple GUI parity
 
-Reference: [Scruple Rust GUI at 153f59f](https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210/gui/src). This is feature accounting, not a claim that the web port has complete parity.
+Release target: [Scruple Rust v0.0.6 GUI at 153f59f](https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210/gui/src). Current Rust `master` (`7129a64`) is reviewed separately for forward-porting. This is feature accounting, not a claim that the web port has complete parity.
 
 | Official area | Source | Web status and gate |
 | --- | --- | --- |
