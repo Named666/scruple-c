@@ -214,7 +214,9 @@ signed single- and multisig authorization and negative cases. The pinned
 Rust implementation matches exact amounts in the output multiset (not
 simply a greater amount as the spec prose suggests).
 
-The standalone daemon does not route these replacements yet. RPC
-`bump_tx`, P2P relay, supersession tracking and DSProof generation are open.
-The current fixture does not establish parity for every SQIsign hint or
-non-signing cosigner curve policy.
+The node exposes `bump_tx` and relays canonical `MSG_TX_BUMP` in both
+directions. The pinned Rust wallet creates bumps accepted by C and Rust,
+and C accepts the Rust-mined block containing both replacements. The node checks the Rust
+non-consensus SQIsign hint and unused cosigner policy on this path only;
+it does not apply these checks to block consensus. Supersession tracking,
+DSProof generation/handling, and some rejection diagnostics remain open.

@@ -10,6 +10,7 @@
 #include "peer_relay.h"
 #include "mempool.h"
 #include "sqi_verify_ref.h"
+#include "sqisign.h"
 #include "peer_sync.h"
 #include "node_miner.h"
 #include "node_rpc.h"
@@ -255,7 +256,8 @@ static int take_request(RequestWindow *window, uint8_t kind)
     } else if (kind == XSL_P2P_MSG_BLOCK) {
         count = &window->announcements;
         limit = 16; /* Local intake budget; not a port of Rust scoring. */
-    } else if (kind == XSL_P2P_MSG_TX_STEM || kind == XSL_P2P_MSG_TX_FLUFF) {
+    } else if (kind == XSL_P2P_MSG_TX_STEM || kind == XSL_P2P_MSG_TX_FLUFF ||
+               kind == XSL_P2P_MSG_TX_BUMP) {
         count = &window->transactions;
         limit = 256;
     } else {
@@ -614,6 +616,79 @@ static XslMempoolStatus admit_current_tx(XslNetwork net, XslStore *store,
     return status;
 }
 
+static int verify_bump_signature(void *ctx, const uint8_t key[XSL_SQISIGN_KEY_BYTES],
+                                 const XslHash digest, const uint8_t sig[XSL_SQISIGN_SIG_BYTES])
+{
+    return xsl_sqi_mempool_hints(key, sig) &&
+           xsl_verify_signature_reference(ctx, key, digest, sig) == 1;
+}
+
+/* Match Rust's relay-only public-key checks for unused cosigners. This is
+ * not a consensus rule: blocks still use the unmodified verifier. */
+static int bump_cosigners(const uint8_t *bundle, size_t len)
+{
+    XslTxBumpWire bump;
+    XslTxWire tx;
+    XslWireAuth authors[XSL_MAX_TX_IO];
+    XslTxFields fields = {.authors = authors};
+    if (xsl_tx_bump_inspect(bundle, len, &bump) != XSL_WIRE_OK ||
+        xsl_read_tx_fields(bundle, bump.tx_len, &fields, &tx) != XSL_WIRE_OK) return 0;
+    for (size_t i = 0; i < tx.auth_count; ++i) {
+        const XslWireAuth *auth = &authors[i];
+        if (auth->version != 2) continue;
+        size_t next = 0;
+        for (size_t j = 0; j < auth->key_count; ++j) {
+            if (next < auth->threshold && auth->signatures[next * (1 + XSL_SQISIGN_SIG_BYTES)] == j)
+                ++next;
+            else if (!xsl_sqi_validate_public_curve(auth->keys + j * XSL_SQISIGN_KEY_BYTES))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static XslMempoolStatus admit_current_bump(XslNetwork net, XslStore *store,
+                                           const uint8_t *raw, size_t len,
+                                           XslRbfOutcome *out, int *stale)
+{
+    XslIndexedHeader tip, current;
+    XslMempoolBump *candidate = NULL;
+    *out = (XslRbfOutcome){.validation = XSL_BLOCK_BACKEND};
+    *stale = 0;
+    XslMempoolStatus status = XSL_MEMPOOL_BACKEND;
+    if (!xsl_store_read_begin(store)) return status;
+    if (xsl_store_tip(store, &tip) && tip.height < UINT64_MAX)
+        status = xsl_mempool_bump_prepare(net, raw, len, tip.height + 1, xsl_store_utxo, store,
+                                          &out->validation, &candidate);
+    if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
+    if (status == XSL_MEMPOOL_ACCEPTED)
+        status = xsl_mempool_bump_verify(candidate, verify_bump_signature, NULL, &out->validation);
+    if (status == XSL_MEMPOOL_ACCEPTED && !bump_cosigners(raw, len)) {
+        out->validation = XSL_BLOCK_POLICY;
+        status = XSL_MEMPOOL_INVALID;
+    }
+    if (status == XSL_MEMPOOL_ACCEPTED) {
+        int64_t now = clock_ms();
+        if (now < 0 || !xsl_store_tip_guard_begin(store)) status = XSL_MEMPOOL_BACKEND;
+        else {
+            if (!xsl_store_tip(store, &current)) status = XSL_MEMPOOL_BACKEND;
+            else if (memcmp(current.id, tip.id, XSL_HASH_SIZE)) {
+                *stale = 1;
+                status = XSL_MEMPOOL_BACKEND;
+            } else {
+                pthread_mutex_lock(&mempool_mutex);
+                if (prune_pool_locked(store, &current, (uint64_t)(now / 1000)))
+                    status = xsl_mempool_bump_commit(mempool, candidate, (uint64_t)(now / 1000), out);
+                else status = XSL_MEMPOOL_BACKEND;
+                pthread_mutex_unlock(&mempool_mutex);
+            }
+            if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
+        }
+    }
+    xsl_mempool_bump_free(candidate);
+    return status;
+}
+
 enum { REORG_BODY_BUDGET = 4096, REORG_TX_BUDGET = 4096 };
 
 typedef struct {
@@ -860,6 +935,15 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                                                                     payload, frame.payload_len);
             pthread_mutex_unlock(&sessions_mutex);
         } else if (handshaken &&
+                   frame.kind == XSL_P2P_MSG_TX_BUMP) {
+            if (frame.payload_len > XSL_MAX_TX_BUMP_BYTES || !take_request(&window, frame.kind)) continue;
+            XslRbfOutcome accepted;
+            int stale;
+            if (admit_current_bump(net, store, payload, frame.payload_len, &accepted, &stale) ==
+                XSL_MEMPOOL_ACCEPTED)
+                xsl_relay_bump(xsl_relay_id(relay), accepted.txid, accepted.replaced,
+                               accepted.replaced_count, payload, frame.payload_len);
+        } else if (handshaken &&
                    (frame.kind == XSL_P2P_MSG_TX_STEM || frame.kind == XSL_P2P_MSG_TX_FLUFF)) {
             if (frame.payload_len > XSL_MAX_TRANSACTION_BYTES) break;
             if (!take_request(&window, frame.kind)) continue;
@@ -982,6 +1066,37 @@ static const char *rpc_submit_tx(XslNetwork net, XslStore *store, const uint8_t 
     case XSL_BLOCK_FEE: return "invalid transaction: transaction fee too low";
     default: return "invalid transaction: failed transaction validation";
     }
+}
+
+static const char *rpc_submit_bump(XslNetwork net, XslStore *store, const uint8_t *raw, size_t len,
+                                   XslRbfOutcome *out, char error[192])
+{
+    int stale;
+    XslMempoolStatus status = admit_current_bump(net, store, raw, len, out, &stale);
+    if (stale) return "active chain changed during transaction verification; retry";
+    if (status == XSL_MEMPOOL_ACCEPTED || status == XSL_MEMPOOL_ALREADY_KNOWN) {
+        xsl_relay_bump(0, out->txid, out->replaced, out->replaced_count, raw, len);
+        return NULL;
+    }
+    if (status == XSL_MEMPOOL_FULL)
+        return "mempool full: transaction fee rate too low to displace existing entries";
+    if (status != XSL_MEMPOOL_INVALID) return "Could not validate fee bump against active chain";
+    switch (out->rejection) {
+    case XSL_RBF_RATE: return "invalid transaction: RBF bump fee rate too low: must exceed replaced tx by at least 1 grain/B";
+    case XSL_RBF_ABSOLUTE:
+        (void)snprintf(error, 192,
+                       "transaction fee too low: %" PRIu64 " grains < minimum %" PRIu64
+                       " grains for %zu B (1 grain/B)", out->fee, out->minimum_fee, out->bytes);
+        return error;
+    case XSL_RBF_OWNER: return "invalid transaction: RBF bump modifies or removes a payment output without valid owner shrink proof";
+    case XSL_RBF_PROOF_SIGNATURE: return "invalid transaction: SQIsign verification failed for owner shrink proof";
+    case XSL_RBF_NONE: break;
+    }
+    if (out->validation == XSL_BLOCK_SIGNATURE) return "invalid transaction: SQIsign verification failed";
+    if (out->validation == XSL_BLOCK_SPENT) return "invalid transaction: missing or immature input";
+    if (out->validation == XSL_BLOCK_POLICY) return "invalid transaction: non-standard transaction";
+    if (out->validation == XSL_BLOCK_FEE) return "invalid transaction: transaction fee too low";
+    return "invalid transaction: fee bump validation failed";
 }
 
 static const XslBlockEvents block_events = {
@@ -1540,7 +1655,7 @@ int main(int argc, char **argv)
     if (rpc_host && !stopping) {
         char bound[6];
         rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx,
-                            rpc_submit_block, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history, bound);
+                            rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;

@@ -48,6 +48,7 @@ struct XslRpc {
     XslRpcReadPool read_pool;
     XslRpcReadTx read_tx;
     XslRpcSubmitTx submit_tx;
+    XslRpcSubmitBump submit_bump;
     XslRpcSubmitBlock submit_block;
     XslRpcTemplate prepare_template;
     XslRpcSeenPool seen_pool;
@@ -837,21 +838,28 @@ static const char *wire_error(XslWireStatus status)
     return "unknown wire error";
 }
 
-static const char *decode_submission(const XslRpcText *text, int is_block,
+typedef enum { SUBMISSION_TX, SUBMISSION_BLOCK, SUBMISSION_BUMP } SubmissionKind;
+
+static const char *decode_submission(const XslRpcText *text, SubmissionKind kind,
                                       uint8_t **data, size_t *size, char error[192])
 {
-    if (!text->start) return is_block ? "missing block_hex" : "missing tx_hex";
-    size_t len;
-    if (!xsl_rpc_json_text(text, NULL, 0, &len)) return "RPC resource unavailable";
-    if (len > 2U * (is_block ? XSL_MAX_BLOCK_BYTES : XSL_MAX_TRANSACTION_BYTES)) {
-        if (is_block)
-            (void)snprintf(error, 192, "block_hex exceeds 1 MB hard limit (%zu > %u)",
-                           len, 2U * XSL_MAX_BLOCK_BYTES);
-        else (void)snprintf(error, 192, "tx_hex exceeds MAX_TX_SIZE (%u bytes)",
-                            (unsigned)XSL_MAX_TRANSACTION_BYTES);
+    const char *label = kind == SUBMISSION_BLOCK ? "block" : kind == SUBMISSION_BUMP ? "bump" : "tx";
+    if (!text->start) {
+        (void)snprintf(error, 192, "missing %s_hex", label);
         return error;
     }
-    const char *label = is_block ? "block" : "tx";
+    size_t len;
+    if (!xsl_rpc_json_text(text, NULL, 0, &len)) return "RPC resource unavailable";
+    unsigned limit = kind == SUBMISSION_BLOCK ? XSL_MAX_BLOCK_BYTES :
+                     kind == SUBMISSION_BUMP ? XSL_MAX_TX_BUMP_BYTES : XSL_MAX_TRANSACTION_BYTES;
+    if (len > 2U * limit) {
+        if (kind == SUBMISSION_BLOCK)
+            (void)snprintf(error, 192, "block_hex exceeds 1 MB hard limit (%zu > %u)",
+                           len, 2U * XSL_MAX_BLOCK_BYTES);
+        else (void)snprintf(error, 192, "%s_hex exceeds %s (%u bytes)", label,
+                            kind == SUBMISSION_BUMP ? "MAX_TX_BUMP_LEN" : "MAX_TX_SIZE", limit);
+        return error;
+    }
     if (len % 2) {
         (void)snprintf(error, 192, "bad %s hex: Odd number of digits", label);
         return error;
@@ -885,7 +893,7 @@ static void submit_tx(Exchange *x, const XslRpcParams *params)
     const char *failure;
     if (!params->tx_hex.start) failure = "missing tx_hex";
     else if (params->fast_fluff_type == XSL_RPC_WRONG_TYPE) failure = "'fast_fluff' must be a boolean";
-    else failure = decode_submission(&params->tx_hex, 0, &raw, &size, error);
+    else failure = decode_submission(&params->tx_hex, SUBMISSION_TX, &raw, &size, error);
     if (!failure) {
         XslTxWire tx;
         const char *wire = wire_error(xsl_tx_inspect(raw, size, &tx));
@@ -919,7 +927,7 @@ static void submit_block(Exchange *x, const XslRpcParams *params)
     uint8_t *raw = NULL;
     size_t size;
     char error[192];
-    const char *failure = decode_submission(&params->block_hex, 1, &raw, &size, error);
+    const char *failure = decode_submission(&params->block_hex, SUBMISSION_BLOCK, &raw, &size, error);
     if (!failure) {
         XslBlockWire block;
         const char *wire = wire_error(xsl_block_inspect(raw, size, &block));
@@ -941,6 +949,50 @@ static void submit_block(Exchange *x, const XslRpcParams *params)
                                ",\"hash\":\"%s\",\"became_tip\":%s}}",
                                accepted.height, hash, became_tip ? "true" : "false");
                 reply(x, "200 OK", "", result);
+            }
+        }
+    }
+    free(raw);
+    if (failure) error_reply(x, "200 OK", "", failure);
+}
+
+static void bump_tx(Exchange *x, const XslRpcParams *params)
+{
+    uint8_t *raw = NULL;
+    size_t len;
+    char error[192];
+    const char *failure = decode_submission(&params->bump_hex, SUBMISSION_BUMP, &raw, &len, error);
+    XslRpc *rpc = x->server;
+    if (!failure) {
+        XslTxBumpWire wire;
+        XslWireStatus status = xsl_tx_bump_inspect(raw, len, &wire);
+        if (status != XSL_WIRE_OK) {
+            (void)snprintf(error, sizeof error, "decode TxBump failed: %s", wire_error(status));
+            failure = error;
+        }
+    }
+    if (!failure) {
+        XslRbfOutcome result;
+        failure = rpc->submit_bump ? rpc->submit_bump(rpc->net, rpc->store, raw, len, &result, error)
+                                   : "fee bump unavailable";
+        if (!failure) {
+            size_t cap = 256 + 67 * result.replaced_count;
+            char *buffer = malloc(cap);
+            if (!buffer) failure = "RPC resource unavailable";
+            else {
+                char hash[65];
+                hexstr(result.txid, XSL_HASH_SIZE, hash);
+                Output out = {.p = buffer, .left = cap, .ok = 1};
+                print(&out, "{\"ok\":true,\"result\":{\"txid\":\"%s\",\"fee\":%" PRIu64
+                            ",\"bytes\":%zu,\"replaced_txids\":[", hash, result.fee, result.bytes);
+                for (size_t i = 0; i < result.replaced_count; ++i) {
+                    hexstr(result.replaced[i], XSL_HASH_SIZE, hash);
+                    print(&out, "%s\"%s\"", i ? "," : "", hash);
+                }
+                print(&out, "]}}");
+                if (out.ok) reply(x, "200 OK", "", buffer);
+                else failure = "RPC resource unavailable";
+                free(buffer);
             }
         }
     }
@@ -1699,12 +1751,14 @@ static void handle(XslRpc *rpc, int fd)
     if (method == XSL_RPC_JSON_SUBMIT_TX || method == XSL_RPC_JSON_SUBMIT_BLOCK ||
         method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE ||
         method == XSL_RPC_JSON_SEEN_ADDRESSES || method == XSL_RPC_JSON_UTXOS ||
-        method == XSL_RPC_JSON_ADDRESS_HISTORY || method == XSL_RPC_JSON_MINE) {
+        method == XSL_RPC_JSON_ADDRESS_HISTORY || method == XSL_RPC_JSON_MINE ||
+        method == XSL_RPC_JSON_BUMP_TX) {
         if (method == XSL_RPC_JSON_SUBMIT_TX) submit_tx(&x, &params);
         else if (method == XSL_RPC_JSON_SUBMIT_BLOCK) submit_block(&x, &params);
         else if (method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE) get_block_template(&x, &params);
         else if (method == XSL_RPC_JSON_ADDRESS_HISTORY) address_history(&x, &params);
         else if (method == XSL_RPC_JSON_MINE) start_mine_request(&x, &params);
+        else if (method == XSL_RPC_JSON_BUMP_TX) bump_tx(&x, &params);
         else wallet_addresses(&x, &params, method == XSL_RPC_JSON_SEEN_ADDRESSES);
         free(body);
         return;
@@ -1875,7 +1929,7 @@ static char *cookie_path(const char *database)
 
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
                       XslRpcPeerCount peer_count, XslRpcReadPool read_pool, XslRpcReadTx read_tx,
-                      XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block,
+                      XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block, XslRpcSubmitBump submit_bump,
                       XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool,
                       XslRpcPoolHistory pool_history, char bound[6])
 {
@@ -1895,6 +1949,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->read_pool = read_pool;
     rpc->read_tx = read_tx;
     rpc->submit_tx = submit_tx;
+    rpc->submit_bump = submit_bump;
     rpc->submit_block = submit_block;
     rpc->prepare_template = prepare_template;
     rpc->seen_pool = seen_pool;

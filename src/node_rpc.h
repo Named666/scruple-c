@@ -12,6 +12,9 @@ typedef int (*XslRpcReadTx)(const XslHash, XslMempoolSnapshot *);
 typedef const char *(*XslRpcSubmitTx)(XslNetwork, XslStore *, const uint8_t *,
                                        size_t, int fast_fluff, XslHash, uint64_t *);
 
+typedef const char *(*XslRpcSubmitBump)(XslNetwork, XslStore *, const uint8_t *, size_t,
+                                          XslRbfOutcome *, char error[192]);
+
 typedef const char *(*XslRpcSubmitBlock)(XslNetwork, XslStore *, XslProof **,
                                           const uint8_t *, size_t, const XslBlockWire *,
                                           XslIndexedHeader *, int *);
@@ -30,7 +33,7 @@ typedef size_t (*XslRpcTemplate)(XslNetwork, XslStore *, const XslIndexedHeader 
  * SQLite handle and invokes read_pool within a committed read snapshot. */
 XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const char *port,
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcSubmitTx,
-                      XslRpcSubmitBlock, XslRpcTemplate, XslRpcSeenPool, XslRpcPoolHistory,
+                      XslRpcSubmitBlock, XslRpcSubmitBump, XslRpcTemplate, XslRpcSeenPool, XslRpcPoolHistory,
                       char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 

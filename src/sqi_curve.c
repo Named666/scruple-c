@@ -130,6 +130,16 @@ static int on_curve(XslFp2 x, XslFp2 a)
                            xsl_fp2_mul(xsl_fp2_add(x, a), x), xsl_fp2_small(1)), x), &y);
 }
 
+static int nqr_factor(XslFp2 a2, unsigned index)
+{
+    XslFp scalar = xsl_fp_small(index), unused;
+    XslFp norm = xsl_fp_add(xsl_fp_mul(scalar, scalar), xsl_fp_small(1));
+    if (xsl_fp_sqrt(norm, &unused)) return 0;
+    XslFp2 z = {xsl_fp_small(1), scalar};
+    XslFp2 imaginary = {xsl_fp_small(0), scalar}, root;
+    return !xsl_fp2_sqrt(xsl_fp2_sub(xsl_fp2_mul(a2, imaginary), xsl_fp2_square(z)), &root);
+}
+
 static int hint_point(const XslSqiCurve *curve, uint8_t hint, XslSqiPoint *out)
 {
     unsigned index = hint >> 1;
@@ -152,14 +162,7 @@ static int hint_point(const XslSqiCurve *curve, uint8_t hint, XslSqiPoint *out)
         XslFp2 a2 = xsl_fp2_square(curve->a);
         int found = 0;
         for (unsigned n = 128; n < 128 + 1024; ++n) {
-            XslFp scalar = xsl_fp_small(n);
-            XslFp norm = xsl_fp_add(xsl_fp_mul(scalar, scalar), xsl_fp_small(1));
-            XslFp sign;
-            if (xsl_fp_sqrt(norm, &sign)) continue;
-            z.im = scalar;
-            XslFp2 imaginary = {xsl_fp_small(0), scalar}, sign2;
-            XslFp2 t = xsl_fp2_sub(xsl_fp2_mul(a2, imaginary), xsl_fp2_square(z));
-            if (!xsl_fp2_sqrt(t, &sign2)) { found = 1; break; }
+            if (nqr_factor(a2, n)) { z.im = xsl_fp_small(n); found = 1; break; }
         }
         if (!found) return 0;
     }
@@ -216,4 +219,34 @@ int xsl_sqi_basis_from_hint(const XslSqiCurve *curve, unsigned exponent, uint8_t
     /* The nonzero-curve construction orders the basis (P, P-Q, Q). */
     *out = e0 ? (XslSqiBasis){p, q, pmq} : (XslSqiBasis){p, pmq, q};
     return 1;
+}
+
+int xsl_sqi_validate_public_curve(const uint8_t key[static XSL_SQISIGN_KEY_BYTES])
+{
+    enum { CHALLENGE_ORDER = 130 };
+    XslSqiPublicKey pk;
+    XslFp2 a, root;
+    XslSqiCurve curve;
+    if (!xsl_sqi_decode_key(key, XSL_SQISIGN_KEY_BYTES, &pk) ||
+        !xsl_fp2_decode(pk.curve, sizeof pk.curve, &a) ||
+        !xsl_sqi_curve_from_a(a, &curve)) return 0;
+    if (zero(a)) return pk.hint == 0;
+    unsigned index = pk.hint >> 1;
+    unsigned square = (unsigned)xsl_fp2_sqrt(a, &root);
+    if (!index || (pk.hint & 1u) != square) return 0;
+    XslSqiBasis basis;
+    if (!xsl_sqi_basis_from_hint(&curve, CHALLENGE_ORDER, pk.hint, &basis)) return 0;
+    for (unsigned i = 1; i < CHALLENGE_ORDER; ++i) {
+        basis.p = xsl_sqi_double(basis.p, &curve);
+        basis.q = xsl_sqi_double(basis.q, &curve);
+    }
+    if (!xsl_sqi_point_is_two_torsion(basis.p, &curve) ||
+        !xsl_sqi_point_is_two_torsion(basis.q, &curve) ||
+        xsl_sqi_point_equal(basis.p, basis.q)) return 0;
+    XslFp2 a2 = xsl_fp2_square(a), x = a;
+    for (unsigned i = 1; i <= index; ++i) {
+        if (square ? nqr_factor(a2, i) : on_curve(x, a)) return i == index;
+        x = xsl_fp2_add(x, a);
+    }
+    return 0;
 }

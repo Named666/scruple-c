@@ -56,6 +56,19 @@ by replacing `--to '<devnet payout address>'` with `--wallet ./wallet.json`
 in the mining command below. The client rotates payouts to unused wallet
 addresses. Its `balance` command also works against the C RPC.
 
+### Raise a pending transaction’s fee
+
+Send `{"method":"bump_tx","params":{"bump_hex":"<canonical TxBump hex>"}}`
+to submit an ownership-proven fee bump. The request carries a signed
+replacement transaction and any authorizations needed to reduce or remove
+outputs. C rechecks the active chain and current conflicts before accepting
+the replacement, then relays the original `TxBump` bundle to connected peers.
+
+The result gives `txid`, `fee`, `bytes`, and the ordered `replaced_txids`.
+The official Rust wallet’s `bump-fee` command works against this local RPC.
+`dsproofs` and double-spend alerts remain unimplemented in C; they are
+separate from rejecting an unauthorized replacement.
+
 ### Read wallet transaction history
 
 Send `{"method":"address_history","params":{"addr_hashes":["<64 hex characters>"]}}`

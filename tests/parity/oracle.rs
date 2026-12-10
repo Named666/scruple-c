@@ -478,6 +478,15 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
                 _ => "bounds".into(),
             }
         }
+        "sqicosigner" => {
+            let key = buf.as_slice().try_into().unwrap();
+            if scruple::crypto::validate_public_key_curve(key).is_ok() { "yes".into() } else { "no".into() }
+        }
+        "sqihints" => {
+            let key = buf[..83].try_into().unwrap();
+            let sig = buf[83..].try_into().unwrap();
+            if scruple::crypto::check_signature_hints_fast(key, sig).is_ok() { "yes".into() } else { "no".into() }
+        }
         "sqikey" => match sqisign_rs::PublicKey::<sqisign_rs::Level1>::from_bytes(&buf) {
             Ok(key) => hex::encode(key.to_bytes()),
             Err(_) => "bounds".into(),

@@ -215,6 +215,8 @@ static int params_object(Json *j, XslRpcParams *params)
                 if (!string_with_size(&str, params->txid, sizeof params->txid, &params->txid_len))
                     return 0;
             }
+        } else if (!strcmp(key, "bump_hex")) {
+            params->bump_hex = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
         } else if (!strcmp(key, "tx_hex")) {
             params->tx_hex = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
         } else if (!strcmp(key, "blocks")) {
@@ -330,5 +332,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "utxos")) return XSL_RPC_JSON_UTXOS;
     if (!strcmp(method, "address_history")) return XSL_RPC_JSON_ADDRESS_HISTORY;
     if (!strcmp(method, "mine")) return XSL_RPC_JSON_MINE;
+    if (!strcmp(method, "bump_tx")) return XSL_RPC_JSON_BUMP_TX;
     return XSL_RPC_JSON_UNKNOWN;
 }

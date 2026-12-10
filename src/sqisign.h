@@ -21,6 +21,12 @@ typedef struct {
 int xsl_sqi_decode_key(const uint8_t *, size_t, XslSqiPublicKey *);
 int xsl_sqi_decode_compressed(const uint8_t *, size_t, XslSqiCompressed *);
 
+/* Non-consensus relay rules for public inputs; block verification does not
+ * apply them. The curve check is also used for unused multisig cosigners. */
+int xsl_sqi_mempool_hints(const uint8_t key[static XSL_SQISIGN_KEY_BYTES],
+                          const uint8_t sig[static XSL_SQISIGN_SIG_BYTES]);
+int xsl_sqi_validate_public_curve(const uint8_t key[static XSL_SQISIGN_KEY_BYTES]);
+
 /* Rebuild the response matrix from a decoded compressed signature and the
  * low 196 bits of the odd determinant produced by the pairing stage.
  * This does not compute that determinant, check the matrix's curve

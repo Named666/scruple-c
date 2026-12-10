@@ -8,7 +8,7 @@ typedef enum { XSL_RPC_JSON_INVALID, XSL_RPC_JSON_PARAMS, XSL_RPC_JSON_INFO,
                XSL_RPC_JSON_GET_BLOCK, XSL_RPC_JSON_GET_TX, XSL_RPC_JSON_SUBMIT_TX,
                XSL_RPC_JSON_GET_HEADERS, XSL_RPC_JSON_MEMPOOL, XSL_RPC_JSON_SUBMIT_BLOCK,
                XSL_RPC_JSON_GET_BLOCK_TEMPLATE, XSL_RPC_JSON_SEEN_ADDRESSES,
-               XSL_RPC_JSON_UTXOS, XSL_RPC_JSON_ADDRESS_HISTORY, XSL_RPC_JSON_MINE, XSL_RPC_JSON_UNKNOWN } XslRpcJson;
+               XSL_RPC_JSON_UTXOS, XSL_RPC_JSON_ADDRESS_HISTORY, XSL_RPC_JSON_MINE, XSL_RPC_JSON_BUMP_TX, XSL_RPC_JSON_UNKNOWN } XslRpcJson;
 typedef enum { XSL_RPC_ABSENT, XSL_RPC_VALID, XSL_RPC_WRONG_TYPE } XslRpcField;
 
 typedef struct { const unsigned char *start, *end; } XslRpcText;
@@ -26,7 +26,7 @@ typedef struct {
     XslRpcField fast_fluff_type;
     int fast_fluff;
     /* Quoted span borrows the request bytes until the caller frees them. */
-    XslRpcText tx_hex, block_hex, address, addr_hashes;
+    XslRpcText tx_hex, block_hex, bump_hex, address, addr_hashes;
     XslRpcField addr_hashes_type, include_mempool_type, limit_type, offset_type;
     int include_mempool;
     uint64_t limit, offset, blocks, threads;
