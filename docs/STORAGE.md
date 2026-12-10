@@ -46,7 +46,12 @@ upgrade, the store backfills from retained active-chain bodies, excluding the
 unspendable genesis burn. `xsl_store_seen_address` exposes membership lookup
 for wallet recovery. This is the durable seen-address primitive from Rust's
 `SEEN_ADDRS_TABLE`; the C wallet recovery workflow and recovery parity remain
-unimplemented, and a future pruning implementation must preserve the index.
+unimplemented. Schema v7 adds `addr_utxo`, keyed by
+`address_hash || encoded_outpoint`; it is backfilled from the live UTXO set and
+maintained on block connect and disconnect. `xsl_store_address_utxos` exposes
+bounded address queries. These match the core roles of Rust's
+`SEEN_ADDRS_TABLE` and `ADDR_UTXOS_TABLE`. A future pruning implementation
+must preserve both indexes.
 
 Heights and amounts are encoded as blobs, not restricted to the SQLite signed integer range.
 
