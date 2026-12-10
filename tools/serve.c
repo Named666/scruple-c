@@ -7,10 +7,12 @@
 #ifdef XSL_FOLLOW_ENABLED
 #include "peer_follow.h"
 #include "peer_inbox.h"
+#include "peer_relay.h"
 #endif
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -32,7 +34,6 @@ enum { RATE_WINDOW_SECONDS = 10, GET_HEADERS_LIMIT = 32, GET_BLOCK_LIMIT = 512,
 #define NI_MAXHOST 1025
 #endif
 static volatile sig_atomic_t stopping;
-static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *external_addr);
 
 typedef struct {
     char ip[NI_MAXHOST];
@@ -46,6 +47,8 @@ typedef struct {
     char *external_addr;
     char remote_ip[NI_MAXHOST];
 } PeerTask;
+
+static void serve_peer(const PeerTask *, XslStore *);
 
 static pthread_mutex_t sessions_mutex = PTHREAD_MUTEX_INITIALIZER;
 static size_t inbound_sessions;
@@ -66,16 +69,28 @@ static void stop_server(int signal_number)
     stopping = 1;
 }
 
+static int64_t clock_ms(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 static int transfer(int fd, void *buffer, size_t length, int writing)
 {
     uint8_t *bytes = buffer;
+    int64_t now = clock_ms();
+    if (now < 0) return 0;
+    int64_t deadline = now + IO_TIMEOUT_MS;
     while (length) {
+        now = clock_ms();
+        if (now < 0 || now >= deadline) return 0;
         struct pollfd p = {fd, writing ? POLLOUT : POLLIN, 0};
-        int ready;
-        do { ready = poll(&p, 1, IO_TIMEOUT_MS); } while (ready < 0 && errno == EINTR && !stopping);
+        int ready = poll(&p, 1, (int)(deadline - now));
+        if (ready < 0 && errno == EINTR) continue;
         if (ready <= 0 || !(p.revents & p.events)) return 0;
         ssize_t n = writing ? send(fd, bytes, length, 0) : recv(fd, bytes, length, 0);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return 0;
         bytes += (size_t)n;
         length -= (size_t)n;
@@ -297,8 +312,10 @@ static void *peer_worker(void *opaque)
 {
     PeerTask *task = opaque;
     XslStore *store = NULL;
-    if (xsl_store_open(task->database, task->network, &store) == XSL_STORE_OK) {
-        (void)serve_peer(task->fd, task->network, store, task->external_addr);
+    int flags = fcntl(task->fd, F_GETFL);
+    if (flags >= 0 && fcntl(task->fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
+        xsl_store_open(task->database, task->network, &store) == XSL_STORE_OK) {
+        serve_peer(task, store);
         xsl_store_close(store);
     }
     close(task->fd);
@@ -309,14 +326,49 @@ static void *peer_worker(void *opaque)
     return NULL;
 }
 
-static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *external_addr)
+#ifdef XSL_FOLLOW_ENABLED
+static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer, uint8_t *payload)
 {
+    for (;;) {
+        struct pollfd events[] = {{fd, POLLIN, 0}, {xsl_relay_wake_fd(peer), POLLIN, 0}};
+        int ready = poll(events, 2, IO_TIMEOUT_MS);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) return 0;
+        if (events[1].revents & POLLIN) {
+            XslHash ids[XSL_RELAY_QUEUE];
+            size_t n = xsl_relay_take(peer, ids, XSL_RELAY_QUEUE);
+            for (size_t i = 0; i < n; ++i) {
+                size_t len;
+                int found = xsl_store_block(store, ids[i], payload, XSL_MAX_BLOCK_BYTES, &len);
+                if (found < 0 || (found && !send_frame(fd, net, XSL_P2P_MSG_BLOCK, payload, len)))
+                    return 0;
+            }
+        }
+        if (events[0].revents & POLLIN) return 1;
+        if (events[0].revents & (POLLHUP | POLLERR | POLLNVAL)) return 0;
+    }
+}
+#endif
+
+static void serve_peer(const PeerTask *task, XslStore *store)
+{
+    int fd = task->fd;
+    XslNetwork net = task->network;
+    const char *external_addr = task->external_addr;
+#ifdef XSL_FOLLOW_ENABLED
+    XslRelayPeer *relay = xsl_relay_open();
+    if (!relay) return;
+#endif
+
     uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
-    if (!payload) return 0;
+    if (!payload) goto done;
     int handshaken = 0, ok = send_hello(fd, net, store, external_addr);
     RequestWindow window = {0};
     uint8_t header[XSL_P2P_FRAME_HEADER_SIZE];
-    while (ok && !stopping) {
+    while (ok) {
+#ifdef XSL_FOLLOW_ENABLED
+        if (!relay_ready(fd, net, store, relay, payload)) break;
+#endif
         XslP2pFrameHeader frame;
         if (!transfer(fd, header, sizeof header, 0) ||
             xsl_p2p_frame_header_decode(net, header, sizeof header, &frame) != XSL_P2P_OK) break;
@@ -327,6 +379,9 @@ static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *exter
             XslP2pHello peer;
             if (xsl_p2p_hello_decode(payload, frame.payload_len, &peer) != XSL_P2P_OK) break;
             handshaken = 1;
+#ifdef XSL_FOLLOW_ENABLED
+            xsl_relay_hello(relay, peer.height);
+#endif
         } else if (frame.kind == XSL_P2P_MSG_PING) {
             if (frame.payload_len != 8 || !send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_HEADERS) {
@@ -334,6 +389,11 @@ static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *exter
             size_t n = (size_t)payload[0] | ((size_t)payload[1] << 8);
             if (n > LOCATOR_MAX || frame.payload_len != 2 + n * XSL_HASH_SIZE) break;
             if (!take_request(&window, frame.kind)) continue;
+#ifdef XSL_FOLLOW_ENABLED
+            XslIndexedHeader remote_head;
+            if (n && xsl_store_header(store, payload + 2, &remote_head))
+                xsl_relay_seen(relay, remote_head.height);
+#endif
             if (!send_headers(fd, net, store, payload, frame.payload_len)) break;
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_BLOCK) {
             if (frame.payload_len != XSL_HASH_SIZE) break;
@@ -349,7 +409,7 @@ static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *exter
         } else if (handshaken && frame.kind == XSL_P2P_MSG_BLOCK) {
             if (!take_request(&window, frame.kind)) continue;
             pthread_mutex_lock(&sessions_mutex);
-            if (inbox) xsl_peer_inbox_offer(inbox, payload, frame.payload_len);
+            if (inbox) xsl_peer_inbox_offer(inbox, xsl_relay_id(relay), payload, frame.payload_len);
             pthread_mutex_unlock(&sessions_mutex);
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
@@ -361,8 +421,11 @@ static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *exter
             if (!remember_peer_message(store, payload, frame.payload_len)) break;
         }
     }
+done:
     free(payload);
-    return ok;
+#ifdef XSL_FOLLOW_ENABLED
+    xsl_relay_close(relay);
+#endif
 }
 
 static int listen_on(const char *host, const char *service)
@@ -506,7 +569,7 @@ int main(int argc, char **argv)
         return 1;
     }
 #ifdef XSL_FOLLOW_ENABLED
-    inbox = xsl_peer_inbox_start(net, argv[2]);
+    inbox = xsl_peer_inbox_start(net, argv[2], xsl_relay_tip);
     if (!inbox) {
         fputs("Could not start inbound block validation.\n", stderr);
         close(listener);

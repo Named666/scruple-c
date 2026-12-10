@@ -93,7 +93,8 @@ static int send_frame(int fd, XslNetwork net, uint8_t kind, const uint8_t *paylo
 }
 
 static XslSyncStatus receive_kind(int fd, XslNetwork net, uint8_t expected,
-                                  uint8_t *data, size_t *len, int64_t deadline)
+                                  uint8_t *data, size_t *len, int64_t deadline,
+                                  const uint8_t *block_id)
 {
     size_t skipped_bytes = 0;
     for (unsigned skipped = 0; skipped <= SKIP_FRAMES_MAX; ++skipped) {
@@ -112,15 +113,23 @@ static XslSyncStatus receive_kind(int fd, XslNetwork net, uint8_t expected,
         if (expected == XSL_P2P_MSG_HELLO &&
             frame.kind != expected && frame.kind != XSL_P2P_MSG_PING && frame.kind != XSL_P2P_MSG_PONG)
             return XSL_SYNC_PROTOCOL;
-        if (frame.kind != expected) {
-            if (frame.payload_len > SKIP_BYTES_MAX - skipped_bytes) return XSL_SYNC_PROTOCOL;
-            skipped_bytes += frame.payload_len;
-        }
         if (!transfer(fd, data, NULL, frame.payload_len, deadline)) return XSL_SYNC_IO;
-        if (frame.kind == expected) {
+        int matches = frame.kind == expected;
+        if (matches && block_id) {
+            XslHeader header;
+            XslHash actual;
+            if (frame.payload_len < XSL_HEADER_SIZE ||
+                xsl_header_decode(data, XSL_HEADER_SIZE, &header) != XSL_WIRE_OK)
+                return XSL_SYNC_BLOCK;
+            xsl_header_id(&header, actual);
+            matches = memcmp(actual, block_id, XSL_HASH_SIZE) == 0;
+        }
+        if (matches) {
             *len = frame.payload_len;
             return XSL_SYNC_AT_PEER_END;
         }
+        if (frame.payload_len > SKIP_BYTES_MAX - skipped_bytes) return XSL_SYNC_PROTOCOL;
+        skipped_bytes += frame.payload_len;
         if (frame.kind == XSL_P2P_MSG_PING || frame.kind == XSL_P2P_MSG_PONG) {
             if (frame.payload_len != 8) return XSL_SYNC_PROTOCOL;
             if (frame.kind == XSL_P2P_MSG_PING &&
@@ -165,7 +174,7 @@ static XslSyncStatus fetch_headers(int fd, XslNetwork net, XslStore *store, XslP
     int64_t deadline = exchange_end(session_end);
     if (deadline < 0 || !send_frame(fd, net, XSL_P2P_MSG_GET_HEADERS, request, len, deadline))
         return XSL_SYNC_IO;
-    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_HEADERS, buf, &len, deadline);
+    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_HEADERS, buf, &len, deadline, NULL);
     if (status != XSL_SYNC_AT_PEER_END) return status;
     if (len < 2) return XSL_SYNC_PROTOCOL;
     size_t count = (size_t)buf[0] | ((size_t)buf[1] << 8);
@@ -204,14 +213,8 @@ static XslSyncStatus fetch_body(int fd, XslNetwork net, XslStore *store, const X
     if (deadline < 0 || !send_frame(fd, net, XSL_P2P_MSG_GET_BLOCK, id, 32, deadline))
         return XSL_SYNC_IO;
     size_t len = 0;
-    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_BLOCK, buf, &len, deadline);
+    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_BLOCK, buf, &len, deadline, id);
     if (status != XSL_SYNC_AT_PEER_END) return status;
-    XslHeader raw;
-    XslHash actual;
-    if (len < XSL_HEADER_SIZE ||
-        xsl_header_decode(buf, XSL_HEADER_SIZE, &raw) != XSL_WIRE_OK) return XSL_SYNC_BLOCK;
-    xsl_header_id(&raw, actual);
-    if (memcmp(actual, id, 32) != 0) return XSL_SYNC_PROTOCOL;
     XslStoreStatus saved = xsl_store_submit(store, &accepted, buf, len, verify, ctx, NULL, NULL);
     if (saved == XSL_STORE_OK || saved == XSL_STORE_DUPLICATE) return XSL_SYNC_AT_PEER_END;
     return saved == XSL_STORE_BODY ? XSL_SYNC_BLOCK : XSL_SYNC_STORE;
@@ -246,7 +249,7 @@ XslSyncStatus xsl_peer_sync(int fd, XslNetwork net, XslStore *store, XslProof *p
     if (!buf) return XSL_SYNC_IO;
     XslP2pHello remote;
     size_t len;
-    status = receive_kind(fd, net, XSL_P2P_MSG_HELLO, buf, &len, start + WAIT_MS);
+    status = receive_kind(fd, net, XSL_P2P_MSG_HELLO, buf, &len, start + WAIT_MS, NULL);
     if (status != XSL_SYNC_AT_PEER_END) goto done;
     if (xsl_p2p_hello_decode(buf, len, &remote) != XSL_P2P_OK) { status = XSL_SYNC_PROTOCOL; goto done; }
     /* HELLO height and hashes are claims; only locally validated data drives sync. */

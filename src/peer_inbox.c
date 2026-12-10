@@ -18,6 +18,7 @@ enum { CAPACITY = 8 };
 typedef struct {
     uint8_t *bytes;
     size_t len;
+    uint64_t origin;
 } Candidate;
 
 struct XslPeerInbox {
@@ -30,6 +31,7 @@ struct XslPeerInbox {
     XslNetwork network;
     XslStore *store;
     XslProof *proof;
+    XslCommittedTip on_tip;
 };
 
 static void validate(XslPeerInbox *inbox, Candidate candidate)
@@ -52,9 +54,10 @@ static void validate(XslPeerInbox *inbox, Candidate candidate)
     XslStoreStatus status = xsl_store_submit(inbox->store, &checked, candidate.bytes,
                                             candidate.len, xsl_verify_signature_reference,
                                             NULL, NULL, &became_tip);
-    if (status == XSL_STORE_OK && became_tip)
+    if (status == XSL_STORE_OK && became_tip) {
         fprintf(stderr, "Accepted announced block at height %" PRIu64 ".\n", checked.height);
-    else if (status == XSL_STORE_IO)
+        if (inbox->on_tip) inbox->on_tip(candidate.origin, &checked);
+    } else if (status == XSL_STORE_IO)
         fputs("Could not persist announced block.\n", stderr);
 }
 
@@ -79,11 +82,12 @@ static void *consume(void *opaque)
     return NULL;
 }
 
-XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database)
+XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslCommittedTip on_tip)
 {
     XslPeerInbox *inbox = calloc(1, sizeof *inbox);
     if (!inbox) return NULL;
     inbox->network = net;
+    inbox->on_tip = on_tip;
     if (xsl_store_open(database, net, &inbox->store) != XSL_STORE_OK) goto fail;
     inbox->proof = xsl_proof_create();
     if (!inbox->proof || pthread_mutex_init(&inbox->lock, NULL) != 0) goto fail;
@@ -99,7 +103,7 @@ fail:
     return NULL;
 }
 
-void xsl_peer_inbox_offer(XslPeerInbox *inbox, const uint8_t *bytes, size_t length)
+void xsl_peer_inbox_offer(XslPeerInbox *inbox, uint64_t origin, const uint8_t *bytes, size_t length)
 {
     if (length <= XSL_HEADER_SIZE || length > XSL_MAX_BLOCK_BYTES) return;
     pthread_mutex_lock(&inbox->lock);
@@ -108,7 +112,7 @@ void xsl_peer_inbox_offer(XslPeerInbox *inbox, const uint8_t *bytes, size_t leng
         if (copy) {
             memcpy(copy, bytes, length);
             size_t pos = (inbox->first + inbox->count) % CAPACITY;
-            inbox->queue[pos] = (Candidate){copy, length};
+            inbox->queue[pos] = (Candidate){copy, length, origin};
             ++inbox->count;
             pthread_cond_signal(&inbox->ready);
         }

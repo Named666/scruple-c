@@ -146,23 +146,38 @@ It retries immediately on startup, after one second when more work remains,
 or after five seconds on a peer with no more work. Failed rounds back off
 for 30, 60, 120, 240, then 480 seconds, borrowing the failed-dial schedule
 from Rust v0.0.6. This is a polling implementation, not a port of Rust's
-long-lived outbound sessions, discovery, bans, or relay. The same process
+long-lived outbound sessions, discovery, or bans. The same process
 keeps serving its last validated tip when all outbound peers are offline.
 Mining still runs separately; authenticated RPC and transaction relay remain
 unimplemented.
 
-### Live block intake
+### Live block intake and relay
 
 After the inbound HELLO, the node accepts full block announcements from a
 loopback peer. One worker validates each candidate independently of periodic
 outbound sync. It checks RandomX for new headers, verifies full body rules
 and signatures against the known parent body, and uses the same atomic fork
 choice and UTXO/index updates as sync. The `--txindex` option works for both
-serve and node modes. Change index settings only while other processes using the database are stopped.
+serve and node modes. Change index settings only while other processes using
+the database are stopped.
 
 Each session can enqueue at most 16 announcements per 10-second window. The
 global FIFO holds at most eight full blocks, plus one under validation. A
 candidate with no retained parent body is dropped; the periodic pull path
-can still fetch it when peers are configured. The node does not yet send
-unsolicited announcements back to other peers, handle out-of-order blocks
-like Rust, or accept unsolicited blocks on outbound sync sockets.
+can still fetch it when peers are configured.
+
+When an inbound announcement becomes the active tip, the node notifies
+other inbound sessions **after commit**. As in Rust, only handshaken peers
+whose recorded height is within 16 blocks of the new tip are eligible;
+the originating connection is excluded. Each session queues at most eight
+committed block IDs. Its own socket worker reads the body from durable
+storage and sends the frame. An outbound sync client matches requested
+block responses by hash, ignoring unrelated announcements within its
+existing skip budget.
+
+A loopback Rust producer and Rust consumer reach the same signed-spend
+UTXO set through the C node alone. A wire witness that never requests
+blocks receives the unsolicited frames, and neither their source nor a
+peer that has not sent HELLO receives an echo. Out-of-order block recovery,
+relay to outbound sockets, and broadcasting blocks from sync or mining
+inside the daemon are not implemented.

@@ -181,6 +181,10 @@ int main(int argc, char **argv)
                                "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-c",
                                "src/peer_inbox.c", "-o", "build/peer-inbox.o");
                 if (!nob_cmd_run(&cmd)) return 1;
+                nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                               "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-c",
+                               "src/peer_relay.c", "-o", "build/peer-relay.o");
+                if (!nob_cmd_run(&cmd)) return 1;
             }
             if (sync || node) {
                 if (sync) {
@@ -199,7 +203,7 @@ int main(int argc, char **argv)
                            "build/proof.o");
             if (sync || node) nob_cmd_append(&cmd, "build/peer-sync.o");
             if (sync) nob_cmd_append(&cmd, "build/mining.o");
-            if (node) nob_cmd_append(&cmd, "build/peer-follow.o", "build/peer-inbox.o");
+            if (node) nob_cmd_append(&cmd, "build/peer-follow.o", "build/peer-inbox.o", "build/peer-relay.o");
             nob_cmd_append(&cmd, "build/libscruple.a", rx_library, sqi_library,
                            sqlite_library, "-lm", "-o",
                            node ? "build/scruple-c-node" : sync ? "build/scruple-c-sync" : "build/store-probe");
