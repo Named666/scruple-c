@@ -11,6 +11,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { SESSION_MAX = 128, MAX_BEHIND = 16 };
@@ -32,6 +34,7 @@ struct XslRelayPeer {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static XslRelayPeer *peers[SESSION_MAX];
 static uint64_t last_id;
+static uint64_t stem_epoch_started, stem_epoch_peer;
 
 static int wake_peer(XslRelayPeer *p)
 {
@@ -226,27 +229,59 @@ void xsl_relay_tx_free(XslRelayTx *tx)
     free(tx->bytes); tx->bytes = NULL; tx->len = 0;
 }
 
+static int random_word(uint64_t *out)
+{
+    uint8_t *p = (uint8_t *)out;
+    size_t done = 0;
+    while (done < sizeof *out) {
+        ssize_t n = getrandom(p + done, sizeof *out - done, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        done += (size_t)n;
+    }
+    return 1;
+}
+
+static uint64_t monotonic_seconds(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0) return 0;
+    return (uint64_t)ts.tv_sec;
+}
+
 void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t len)
 {
     if (!bytes || !len || len > XSL_MAX_TRANSACTION_BYTES ||
         (kind != XSL_P2P_MSG_TX_STEM && kind != XSL_P2P_MSG_TX_FLUFF)) return;
     pthread_mutex_lock(&lock);
-    size_t selected = SIZE_MAX;
+    size_t eligible[SESSION_MAX], eligible_count = 0, selected = SIZE_MAX;
     uint8_t relay_kind = kind;
-    if (kind == XSL_P2P_MSG_TX_STEM) {
-        /* Stem hops are single-recipient; choose one live eligible session in
-         * registration order. A future epoch selector can replace this stable
-         * choice without changing the framing or queue contract. */
-        for (size_t i = 0; i < SESSION_MAX; ++i) {
-            XslRelayPeer *p = peers[i];
-            if (p && p->hello && p->id != origin && p->tx_count < XSL_RELAY_TX_QUEUE) {
-                selected = i;
-                break;
-            }
-        }
-        /* Rust fluffs a forwarded stem when no next hop is available. */
-        if (selected == SIZE_MAX) relay_kind = XSL_P2P_MSG_TX_FLUFF;
+    for (size_t i = 0; i < SESSION_MAX; ++i) {
+        XslRelayPeer *p = peers[i];
+        if (p && p->hello && p->id != origin && p->tx_count < XSL_RELAY_TX_QUEUE)
+            eligible[eligible_count++] = i;
     }
+    if (kind == XSL_P2P_MSG_TX_STEM && eligible_count) {
+        uint64_t now = monotonic_seconds();
+        int epoch_expired = !stem_epoch_started || !now || now < stem_epoch_started ||
+                            now - stem_epoch_started >= 600;
+        int current_valid = 0;
+        for (size_t i = 0; i < eligible_count; ++i)
+            if (peers[eligible[i]]->id == stem_epoch_peer) current_valid = 1;
+        if (epoch_expired || !current_valid) {
+            uint64_t random = 0;
+            if (random_word(&random)) {
+                size_t choice = (size_t)(random % eligible_count);
+                stem_epoch_peer = peers[eligible[choice]]->id;
+                stem_epoch_started = now;
+            } else stem_epoch_peer = 0;
+        }
+        for (size_t i = 0; i < eligible_count; ++i)
+            if (peers[eligible[i]]->id == stem_epoch_peer) selected = eligible[i];
+    }
+    /* Rust fluffs a forwarded stem when no next hop is available. */
+    if (kind == XSL_P2P_MSG_TX_STEM && selected == SIZE_MAX)
+        relay_kind = XSL_P2P_MSG_TX_FLUFF;
     for (size_t i = 0; i < SESSION_MAX; ++i) {
         XslRelayPeer *p = peers[i];
         if (!p || !p->hello || p->id == origin || p->tx_count == XSL_RELAY_TX_QUEUE ||
