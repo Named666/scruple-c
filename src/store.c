@@ -306,6 +306,29 @@ int xsl_store_best_hash_at(XslStore *s, uint64_t height, XslHash out)
     return result;
 }
 
+int xsl_store_header_locator(XslStore *s, XslHash *out, size_t capacity, size_t *written)
+{
+    *written = 0;
+    if (!capacity || !exec_sql(s, "BEGIN")) return 0;
+    XslIndexedHeader best;
+    if (!xsl_store_best_header(s, &best, NULL)) goto fail;
+    uint64_t height = best.height, step = 1;
+    size_t count = 0;
+    for (;;) {
+        if (count + 1 == capacity) height = 0;
+        if (xsl_store_best_hash_at(s, height, out[count++]) != 1) goto fail;
+        if (!height) break;
+        if (count >= 10) step = step > UINT64_MAX / 2 ? UINT64_MAX : step * 2;
+        height = height > step ? height - step : 0;
+    }
+    if (!exec_sql(s, "COMMIT")) goto fail;
+    *written = count;
+    return 1;
+fail:
+    exec_sql(s, "ROLLBACK");
+    return 0;
+}
+
 int xsl_store_headers_after(XslStore *s, const uint8_t *locator, size_t count,
                             uint8_t *out, size_t capacity, size_t *written)
 {

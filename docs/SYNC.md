@@ -170,8 +170,13 @@ pending buffer matches Rust's 256-body and 64 MiB caps, keeping lower-height
 candidates when space runs out. A body is fully validated against its parent
 only after the parent commits. The worker drains ready children immediately
 after an announcement and also checks durable state while it has pending
-work, so a separate sync can satisfy a dependency. Unknown-header bodies
-are not buffered; automatic header requests for that case are still open.
+work, so a separate sync can satisfy a dependency. If an announcement lacks
+known ancestry, C sends `GET_HEADERS` on that same connection. It allows one
+request at a time, a 15-second reply window, and at least five seconds between
+requests. It registers only a reply anchored to the sent locator, using
+the same PoW and ancestry checks as outbound sync. An unsolicited header
+batch is ignored. The initial unknown-header body is not retained; fetching
+newly missing bodies on this connection is still pending.
 
 When an inbound announcement becomes the active tip, the node notifies
 other inbound sessions **after commit**, provided the tip reaches the best
@@ -188,6 +193,8 @@ UTXO set through the C node alone. A wire witness that never requests
 blocks receives the unsolicited frames, and neither their source nor a
 peer that has not sent HELLO receives an echo. A separate regression sends
 three Rust-mined bodies in reverse order after a headers-only pull and checks
-that C reaches the same tip and UTXOs without polling or retransmission.
+that C reaches the same tip and UTXOs without polling or retransmission. It
+also starts from genesis and checks that an unknown tip makes C request,
+register, and use the missing headers on the announcing connection.
 Relay to outbound sockets and live broadcasting from sync or mining inside
 the daemon are not implemented.

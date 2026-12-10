@@ -1,13 +1,42 @@
 """Known-header body recovery, using actual blocks from the pinned Rust node."""
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 
-from announce_roundtrip import expect_block, frame, peer_session, ping_pong
+from announce_roundtrip import expect_block, frame, peer_session, ping_pong, receive
 from follow_roundtrip import following, wait_tip, wait_until
 from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wallet, wait_peer
+
+
+def request_headers(native, work, genesis, blocks, expected_utxos):
+    db, log = work / "requested.sqlite3", work / "requested.log"
+    headers = struct.pack("<H", len(blocks)) + b"".join(
+        bytes.fromhex(block["raw_hex"][:170]) for block in blocks
+    )
+    bodies = [frame(5, bytes.fromhex(block["raw_hex"])) for block in blocks]
+    with following(native, db, [], log) as (_, port):
+        with peer_session(port, genesis) as (publisher, responses), \
+                peer_session(port, genesis) as (_, witness):
+            # An unsolicited HEADERS frame cannot stand in for a request.
+            publisher.sendall(frame(3, headers))
+            ping_pong(publisher, responses)
+            # Broadcast the tip twice. There is a single in-flight GET_HEADERS.
+            publisher.sendall(bodies[-1] + bodies[-1])
+            assert receive(responses) == (2, struct.pack("<H", 1) + bytes.fromhex(genesis))
+            ping_pong(publisher, responses)
+            publisher.sendall(frame(3, headers))
+            wait_until(lambda: "Registered 3 requested live headers." in log.read_text())
+            with sqlite3.connect(db) as conn:
+                hashes = [row[0].hex() for row in conn.execute("SELECT id FROM best_height ORDER BY h")]
+                assert hashes == [genesis, *[block["hash"] for block in blocks]]
+                assert conn.execute("SELECT count(*) FROM active").fetchone() == (1,)
+            publisher.sendall(b"".join(reversed(bodies)))
+            wait_tip(db, blocks[-1])
+            expect_block(witness, blocks[-1])
+            assert disk_utxos(db) == expected_utxos
 
 
 def main(rust, native, sync):
@@ -65,7 +94,26 @@ def main(rust, native, sync):
                     assert conn.execute("SELECT count(*) FROM pending_header").fetchone() == (0,)
                 assert disk_utxos(database) == expected_utxos
 
-    print("Known-header reverse delivery drained 3 → 2 → 1 to the Rust tip, with exact signed-spend UTXOs.")
+        request_headers(native, work, genesis, blocks, expected_utxos)
+
+        # Run the same exchange against the official Rust socket handler,
+        # not just a wire fixture. Rust already has height three; when it
+        # broadcasts height four to fresh C, C must request its ancestry.
+        live_db, live_log = work / "real-rust.sqlite3", work / "real-rust.log"
+        with following(native, live_db, [], live_log) as (_, c_port):
+            with node(rust, source, peer=f"127.0.0.1:{c_port}") as (port, cookie):
+                wait_until(lambda: rpc(port, cookie, "peers"), timeout=15)
+                rust_cli("mine", "--blocks", "1", "--to", own)
+                fourth = rpc(port, cookie, "get_block", height=4, verbose=True)
+                wait_until(lambda: "Registered 4 requested live headers." in live_log.read_text())
+                with sqlite3.connect(live_db) as conn:
+                    assert conn.execute("SELECT id FROM best_height ORDER BY h DESC LIMIT 1").fetchone() == (
+                        bytes.fromhex(fourth["hash"]),
+                    )
+                    assert conn.execute("SELECT count(*) FROM active").fetchone() == (1,)
+                assert "Synced " not in live_log.read_text()
+
+    print("Live headers-first recovery and reverse-order delivery matched the Rust tip and signed-spend UTXOs.")
 
 
 if __name__ == "__main__":

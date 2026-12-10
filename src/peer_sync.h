@@ -9,12 +9,25 @@ typedef enum {
     XSL_SYNC_HEADER, XSL_SYNC_BLOCK, XSL_SYNC_STORE
 } XslSyncStatus;
 
-enum { XSL_SYNC_MAX_BODIES = 512 };
+enum {
+    XSL_SYNC_MAX_BODIES = 512, XSL_LOCATOR_MAX = 64, XSL_HEADERS_MAX = 512,
+    XSL_LOCATOR_BYTES = 2 + XSL_LOCATOR_MAX * XSL_HASH_SIZE,
+    XSL_HEADERS_BYTES = 2 + XSL_HEADERS_MAX * XSL_HEADER_SIZE
+};
 typedef struct {
     unsigned headers, bodies;
     uint64_t peer_height; /* HELLO claim, not trusted chain evidence. */
     XslHash peer_tip;
 } XslSyncProgress;
+
+/* Build the headers-first locator from one committed read snapshot. */
+int xsl_peer_locator(XslStore *, uint8_t out[XSL_LOCATOR_BYTES], size_t *length);
+/* Check framing and that the first returned header follows a sent locator. */
+int xsl_peer_header_reply(const uint8_t *, size_t, const uint8_t *locator, size_t locator_len);
+/* Apply a received header batch using the same consensus path as outbound
+ * sync. The transport must already have associated it with a request. */
+XslSyncStatus xsl_peer_accept_headers(XslNetwork, XslStore *, XslProof *,
+                                    const uint8_t *, size_t, unsigned *accepted);
 
 /* Dial a numeric address with a bounded timeout. Returns an owned
  * nonblocking TCP descriptor, or -1. Does not resolve hostnames. */
@@ -23,7 +36,7 @@ int xsl_peer_connect(const char *address, const char *port);
 /* One outbound transport round on a connected nonblocking TCP stream. The
  * caller owns fd and must arrange SIGPIPE suppression when the OS needs it.
  * A peer's short headers response is not evidence of global chain sync.
- * No unrequested candidate is written. The store must have one writer. */
+ * No unrequested candidate is written. The caller owns its store handle. */
 XslSyncStatus xsl_peer_sync(int fd, XslNetwork, XslStore *, XslProof *,
                             XslVerifySignature, void *, unsigned body_limit,
                             XslSyncProgress *);

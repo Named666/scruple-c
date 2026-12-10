@@ -22,6 +22,9 @@ int xsl_store_tip(XslStore *, XslIndexedHeader *);
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);
 int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
+/* The best-header locator, newest first, reserving the last slot for
+ * genesis when capacity is exhausted. Reads one snapshot. */
+int xsl_store_header_locator(XslStore *, XslHash *out, size_t capacity, size_t *written);
 /* Encode up to capacity headers after the first best-path locator (or after
  * genesis), using one read snapshot. Count and capacity are entries. */
 int xsl_store_headers_after(XslStore *, const uint8_t *, size_t count,

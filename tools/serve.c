@@ -8,6 +8,7 @@
 #include "peer_follow.h"
 #include "peer_inbox.h"
 #include "peer_relay.h"
+#include "peer_sync.h"
 #endif
 
 #include <arpa/inet.h>
@@ -327,6 +328,35 @@ static void *peer_worker(void *opaque)
 }
 
 #ifdef XSL_FOLLOW_ENABLED
+typedef struct {
+    uint8_t locator[XSL_LOCATOR_BYTES];
+    size_t len;
+    int64_t expires, retry_after;
+} HeaderRequest;
+
+/* The socket thread is the sole writer. Only an unknown BLOCK dependency
+ * triggers a request, not the peer's advertised height. */
+static int request_ancestry(int fd, XslNetwork net, XslStore *store, HeaderRequest *pending,
+                            const uint8_t *body, size_t len)
+{
+    enum { REPLY_MS = 15000, REQUEST_INTERVAL_MS = 5000 };
+    int64_t now = clock_ms();
+    if (now < 0 || now < pending->expires || now < pending->retry_after ||
+        len <= XSL_HEADER_SIZE) return 1;
+    XslHeader raw;
+    XslIndexedHeader known;
+    XslHash id;
+    if (xsl_header_decode(body, XSL_HEADER_SIZE, &raw) != XSL_WIRE_OK ||
+        xsl_store_has_block(store, raw.prev_hash) != 0) return 1;
+    xsl_header_id(&raw, id);
+    if (xsl_store_header(store, id, &known) || xsl_store_invalid_header(store, id) != 0) return 1;
+    if (!xsl_peer_locator(store, pending->locator, &pending->len)) return 0;
+    if (!send_frame(fd, net, XSL_P2P_MSG_GET_HEADERS, pending->locator, pending->len)) return 0;
+    pending->expires = now + REPLY_MS;
+    pending->retry_after = now + REQUEST_INTERVAL_MS;
+    return 1;
+}
+
 static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer, uint8_t *payload)
 {
     for (;;) {
@@ -358,6 +388,7 @@ static void serve_peer(const PeerTask *task, XslStore *store)
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay = xsl_relay_open();
     if (!relay) return;
+    HeaderRequest ancestry = {0};
 #endif
 
     uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
@@ -408,8 +439,18 @@ static void serve_peer(const PeerTask *task, XslStore *store)
 #ifdef XSL_FOLLOW_ENABLED
         } else if (handshaken && frame.kind == XSL_P2P_MSG_BLOCK) {
             if (!take_request(&window, frame.kind)) continue;
+            if (!request_ancestry(fd, net, store, &ancestry, payload, frame.payload_len)) break;
             pthread_mutex_lock(&sessions_mutex);
             if (inbox) xsl_peer_inbox_offer(inbox, xsl_relay_id(relay), payload, frame.payload_len);
+            pthread_mutex_unlock(&sessions_mutex);
+        } else if (handshaken && frame.kind == XSL_P2P_MSG_HEADERS) {
+            int64_t now = clock_ms();
+            if (now < 0 || now >= ancestry.expires) continue;
+            ancestry.expires = 0;
+            if (!xsl_peer_header_reply(payload, frame.payload_len, ancestry.locator, ancestry.len))
+                continue;
+            pthread_mutex_lock(&sessions_mutex);
+            if (inbox) xsl_peer_inbox_headers(inbox, payload, frame.payload_len);
             pthread_mutex_unlock(&sessions_mutex);
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
