@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ def following(binary, db, ports, log, extra=()):
     with log.open("w") as stream:
         args = [binary, "devnet", str(db), "127.0.0.1", "0"]
         for port in ports:
-            args += ["--sync-peer", f"127.0.0.1:{port}"]
+            args += ["--sync-peer", f"localhost:{port}"]
         proc = subprocess.Popen([*args, *extra], stdout=stream, stderr=subprocess.STDOUT)
         try:
             def listen():
@@ -73,7 +74,23 @@ def main(rust, binary, sync):
                 )
 
             # Scope the producer separately so the C process survives its restart.
-            with following(binary, db, [unused.getsockname()[1], source_peer], log) as (proc, c_port):
+            with following(binary, db, [unused.getsockname()[1], source_peer], log,
+                        extra=("--external-addr", "127.0.0.1:28333")) as (proc, c_port):
+                # The Rust-compatible HELLO carries the operator-configured reachable address.
+                with socket.create_connection(("127.0.0.1", int(c_port)), timeout=5) as witness:
+                    header = bytearray()
+                    while len(header) < 9:
+                        part = witness.recv(9 - len(header))
+                        assert part, "C node closed before HELLO"
+                        header.extend(part)
+                    magic, kind, size = struct.unpack("<4sBI", header)
+                    payload = bytearray()
+                    while len(payload) < size:
+                        part = witness.recv(size - len(payload))
+                        assert part, "C node truncated HELLO"
+                        payload.extend(part)
+                    assert magic == b"XSLD" and kind == 1
+                    assert bytes(payload[42:]) == b"127.0.0.1:28333"
                 # Let the first dial finish, then bring the producer online. It is discovered
                 # only through the explicit configuration and the real reconnect timer.
                 wait_until(lambda: f"port {source_peer} unavailable" in log.read_text(), 10)
