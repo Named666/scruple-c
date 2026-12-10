@@ -87,7 +87,7 @@ int main(void)
     xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction, sizeof transaction, 1);
     size_t ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
     size_t behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
-    assert(ahead_count + behind_count <= 2);
+    assert(ahead_count + behind_count == 1 || ahead_count + behind_count == 2);
     if (ahead_count + behind_count == 2) {
         assert(relayed[0].kind == XSL_P2P_MSG_TX_FLUFF);
         xsl_relay_tx_free(&relayed[0]);
@@ -111,10 +111,6 @@ int main(void)
         assert((ahead_count ? ahead : behind) == stem_peer);
         assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
         xsl_relay_tx_free(&relayed[0]);
-        assert(!awake(ahead) && !awake(behind));
-    } else {
-        /* No output is valid only if the local Rust-style probability path
-           chose a stem target equal to its sender, which must not relay back. */
         assert(!awake(ahead) && !awake(behind));
     }
     xsl_relay_close(source);
