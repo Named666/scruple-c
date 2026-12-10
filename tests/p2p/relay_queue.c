@@ -39,9 +39,12 @@ int main(void)
     assert(memcmp(result[0], tip.id, sizeof tip.id) == 0);
     /* The same pipe carries validation progress, without queuing fake blocks. */
     assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 1);
-    xsl_relay_progress(xsl_relay_id(source), &tip);
+    xsl_relay_progress(xsl_relay_id(source), &tip, 512, 512);
     assert(awake(source) && !awake(ahead));
     assert(xsl_relay_take(source, result, XSL_RELAY_QUEUE) == 0 && !awake(source));
+    size_t page;
+    assert(xsl_relay_take_headers(source, &page) && page == 512);
+    assert(!xsl_relay_take_headers(source, &page) && page == 0);
     XslHash end;
     uint64_t height;
     assert(xsl_relay_download_tip(source, end, &height) && height == tip.height);
@@ -49,18 +52,20 @@ int main(void)
     assert(!xsl_relay_download_tip(ahead, end, &height));
 
     /* One claim per hash, with release and expiry allowing a different owner. */
-    xsl_relay_progress(xsl_relay_id(ahead), &tip);
+    xsl_relay_progress(xsl_relay_id(ahead), &tip, 1, 0);
     assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0);
     assert(xsl_relay_claim(source, tip.id, 10, 25));
     assert(!xsl_relay_claim(ahead, tip.id, 24, 39));
     xsl_relay_release(source);
     assert(awake(ahead) && xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0);
+    assert(xsl_relay_take_headers(ahead, &page) && page == 0);
     assert(xsl_relay_claim(ahead, tip.id, 24, 39));
     assert(xsl_relay_claim(source, tip.id, 39, 54));
-    xsl_relay_progress(xsl_relay_id(source), NULL);
+    xsl_relay_progress(xsl_relay_id(source), NULL, 0, 0);
     assert(awake(source) && awake(ahead) && !awake(not_ready));
     /* Consume the earlier progress wake before asserting tx-origin exclusion. */
     assert(xsl_relay_take(source, result, XSL_RELAY_QUEUE) == 0 && !awake(source));
+    assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0 && !awake(ahead));
     const uint8_t transaction[] = {0x01, 0x02, 0x03, 0x04};
     xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_FLUFF, transaction, sizeof transaction);
     assert(awake(ahead) && awake(behind) && !awake(source) && !awake(not_ready));

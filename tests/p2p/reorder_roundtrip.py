@@ -1,5 +1,6 @@
 """Known-header body recovery, using actual blocks from the pinned Rust node."""
 from pathlib import Path
+import time
 import sqlite3
 import struct
 import subprocess
@@ -46,7 +47,54 @@ def request_headers(native, work, genesis_block, blocks, expected_utxos):
             assert disk_utxos(db) == expected_utxos
 
 
-def main(rust, native, sync):
+def paged_headers(native, work, genesis, blocks, expected_utxos):
+    """Exercise the real node state machine with a two-header page boundary."""
+    def headers(page):
+        return frame(3, struct.pack("<H", len(page)) + b"".join(
+            bytes.fromhex(block["raw_hex"][:170]) for block in page))
+
+    def body(block):
+        return frame(5, bytes.fromhex(block["raw_hex"]))
+
+    def request_block(peer, responses, block):
+        assert receive(responses) == (4, bytes.fromhex(block["hash"]))
+        peer.sendall(body(block))
+
+    db, log = work / "paged.sqlite3", work / "paged.log"
+    with following(native, db, [], log) as (_, port):
+        with peer_session(port, genesis) as (peer, responses):
+            peer.sendall(body(blocks[-1]))
+            assert receive(responses) == (2, struct.pack("<H", 1) + bytes.fromhex(genesis))
+            peer.sendall(headers(blocks[:2]))
+            for block in blocks[:2]:
+                request_block(peer, responses, block)
+            kind, locator = receive(responses)
+            assert kind == 2
+            assert locator[2:34] == bytes.fromhex(blocks[1]["hash"])
+            assert locator[-32:] == bytes.fromhex(genesis)
+            peer.sendall(headers(blocks[2:]))
+            request_block(peer, responses, blocks[-1])
+            wait_tip(db, blocks[-1])
+            assert disk_utxos(db) == expected_utxos
+
+    # A short (empty) reply after a verified full page must not start a loop.
+    db, log = work / "empty-page.sqlite3", work / "empty-page.log"
+    with following(native, db, [], log) as (_, port):
+        with peer_session(port, genesis) as (peer, responses):
+            peer.sendall(body(blocks[-1]))
+            assert receive(responses)[0] == 2
+            peer.sendall(headers(blocks[:2]))
+            for block in blocks[:2]:
+                request_block(peer, responses, block)
+            assert receive(responses)[0] == 2
+            peer.sendall(headers([]))
+            wait_tip(db, blocks[1])
+            time.sleep(5.2)
+            ping_pong(peer, responses)
+            assert disk_utxos(db) != expected_utxos
+
+
+def main(rust, native, sync, page_probe=None):
     with tempfile.TemporaryDirectory(prefix="xsl-reorder-") as temp:
         work = Path(temp)
         source = work / "rust"
@@ -103,6 +151,9 @@ def main(rust, native, sync):
                 assert disk_utxos(database) == expected_utxos
 
         request_headers(native, work, genesis_block, blocks, expected_utxos)
+        if page_probe:
+            paged_headers(page_probe, work, genesis, blocks, expected_utxos)
+            print("Verified multi-page catch-up and empty-page stop with Rust-mined blocks.")
 
         # Run the same exchange against the official Rust socket handler,
         # not just a wire fixture. Rust already has height three; when it
@@ -124,6 +175,6 @@ def main(rust, native, sync):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        sys.exit("Usage: python3 tests/p2p/reorder_roundtrip.py RUST_NODE C_NODE C_SYNC")
+    if len(sys.argv) not in (4, 5):
+        sys.exit("Usage: python3 tests/p2p/reorder_roundtrip.py RUST_NODE C_NODE C_SYNC [PAGE_PROBE]")
     main(*[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]])

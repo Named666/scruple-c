@@ -34,7 +34,8 @@ int main(int argc, char **argv)
     bool mempool = strcmp(task, "mempool-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
     bool serve = strcmp(task, "serve") == 0;
-    bool node = strcmp(task, "node") == 0;
+    bool node_page_probe = strcmp(task, "node-page-probe") == 0;
+    bool node = strcmp(task, "node") == 0 || node_page_probe;
     bool store = strcmp(task, "store-probe") == 0 || sync || node;
     const char *sqlite_include = getenv("SQLITE_INCLUDE_DIR");
     const char *sqlite_library = getenv("SQLITE_LIBRARY");
@@ -60,7 +61,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node]", argv[0]);
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -233,6 +234,7 @@ int main(int argc, char **argv)
             nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                            "-Wall", "-Wextra", "-Werror", "-Isrc");
             if (node) nob_cmd_append(&cmd, "-pthread", "-DXSL_FOLLOW_ENABLED");
+            if (node_page_probe) nob_cmd_append(&cmd, "-DXSL_LIVE_HEADER_PAGE=2");
             nob_cmd_append(&cmd, "-c", node ? "tools/serve.c" :
                            sync ? "tools/sync.c" : "tests/devnet/store_probe.c",
                            "-o", "build/store-main.o");
@@ -271,6 +273,7 @@ int main(int argc, char **argv)
             if (node) nob_cmd_append(&cmd, "build/peer-follow.o", "build/peer-inbox.o", "build/peer-relay.o");
             nob_cmd_append(&cmd, "build/libscruple.a", rx_library, sqi_library,
                            sqlite_library, "-lm", "-o",
+                           node_page_probe ? "build/node-page-probe" :
                            node ? "build/scruple-c-node" : sync ? "build/scruple-c-sync" : "build/store-probe");
 #if defined(__linux__)
             nob_cmd_append(&cmd, "-ldl");

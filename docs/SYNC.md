@@ -181,8 +181,11 @@ requested body per session (Rust allows 16), deduplicates that hash across
 inbound sessions, and advances only when the exact body is committed. An
 unrelated announcement cannot satisfy the request. A 15-second timeout
 releases the claim and pauses that batch on that peer; another eligible peer
-can take over. The node does not yet automatically request subsequent header
-batches on this inbound socket when a gap exceeds one header reply.
+can take over. If a full 512-header reply adds verified headers and the announced
+tip is still unknown, the node requests the next page on the same connection,
+anchored to the last verified header. An empty, short, invalid, or no-progress
+page stops paging. Each episode is capped at 256 requests, spaced at least
+five seconds apart, with one outstanding reply or validation per session.
 
 When an inbound announcement becomes the active tip, the node notifies
 other inbound sessions **after commit**, provided the tip reaches the best

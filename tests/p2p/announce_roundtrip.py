@@ -133,7 +133,7 @@ def main(rust, binary, sync):
             with node(rust, sink, peer=f"127.0.0.1:{c_port}") as (sink_port, sink_auth):
                 wait_until(lambda: rpc(sink_port, sink_auth, "info")["tip_hash"] == first["hash"])
                 with node(rust, source, peer=f"127.0.0.1:{c_port}") as (port, cookie), \
-                        peer_session(c_port, first["hash"], height=1) as (_, witness):
+                        peer_session(c_port, first["hash"], height=1) as (witness_socket, witness):
                     wait_until(lambda: rpc(port, cookie, "peers"), timeout=15)
                     rust_cli(port, "mine", "--blocks", "1", "--to", own)
                     second = rpc(port, cookie, "get_block", height=2, verbose=True)
@@ -141,6 +141,16 @@ def main(rust, binary, sync):
                     wait_tip(database, second)
                     rust_cli(port, "send", "--wallet", str(alice), "--to", payee, "--amount", "0.25",
                              "--coin", "1:0:0")
+                    # Now that the node relays transactions, consume and verify
+                    # the unsolicited TX_FLUFF rather than mistaking it for BLOCK.
+                    mined_later = rpc(port, cookie, "mempool")["txs"]
+                    assert len(mined_later) == 1
+                    txid = mined_later[0]["txid"]
+                    signed = rpc(port, cookie, "get_tx", txid=txid)["raw_hex"]
+                    witness_socket.settimeout(30)
+                    assert receive(witness) == (7, bytes.fromhex(signed))
+                    wait_until(lambda: any(tx["txid"] == txid
+                                           for tx in rpc(sink_port, sink_auth, "mempool")["txs"]))
                     rust_cli(port, "mine", "--blocks", "1", "--to", own)
                     third = rpc(port, cookie, "get_block", height=3, verbose=True)
                     assert third["tx_count"] == 2
@@ -160,7 +170,7 @@ def main(rust, binary, sync):
             sync_with_interleaving(sync, replica, genesis, blocks)
             assert disk_utxos(replica) == disk_utxos(database)
 
-    print("Live Rust → C → Rust relay: unsolicited frames, HELLO and origin gates, exact signed-spend UTXOs and tx index.")
+    print("Live Rust → C → Rust relay: unsolicited block and transaction frames, HELLO and origin gates, exact signed-spend UTXOs and tx index.")
 
 
 if __name__ == "__main__":

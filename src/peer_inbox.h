@@ -6,9 +6,10 @@
 typedef struct XslPeerInbox XslPeerInbox;
 typedef void (*XslCommittedTip)(uint64_t origin, const XslIndexedHeader *);
 
-/* A non-NULL header identifies the end of a verified, solicited batch.
- * NULL signals that a block was durably persisted, including historical blocks. */
-typedef void (*XslInboxProgress)(uint64_t origin, const XslIndexedHeader *batch_tip);
+/* count==0 signals a durable body commit. Otherwise this reports completion
+ * of one solicited batch; tip is NULL if the batch did not fully validate. */
+typedef void (*XslInboxProgress)(uint64_t origin, const XslIndexedHeader *tip,
+                                 size_t count, unsigned added);
 
 /* One validation worker, at most eight queued full blocks. Only call offer
  * after protocol-level HELLO gating. Bodies deferred for missing parents
@@ -16,7 +17,7 @@ typedef void (*XslInboxProgress)(uint64_t origin, const XslIndexedHeader *batch_
 XslPeerInbox *xsl_peer_inbox_start(XslNetwork, const char *database, XslCommittedTip, XslInboxProgress);
 int xsl_peer_inbox_offer(XslPeerInbox *, uint64_t origin, const uint8_t *block, size_t length);
 /* Header batches are queued only after matching an in-flight request. */
-void xsl_peer_inbox_headers(XslPeerInbox *, uint64_t origin, const uint8_t *headers, size_t length);
+int xsl_peer_inbox_headers(XslPeerInbox *, uint64_t origin, const uint8_t *headers, size_t length);
 void xsl_peer_inbox_stop(XslPeerInbox *);
 
 #endif

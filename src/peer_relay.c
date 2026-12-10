@@ -24,6 +24,8 @@ struct XslRelayPeer {
     size_t tx_count;
     XslHash batch_tip, requested;
     uint64_t batch_height;
+    size_t new_batch_size;
+    int header_ready;
     int64_t claim_expires;
 };
 
@@ -116,24 +118,38 @@ void xsl_relay_seen(XslRelayPeer *p, uint64_t height)
     pthread_mutex_unlock(&lock);
 }
 
-void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *tip)
+void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *tip, size_t count, unsigned added)
 {
     pthread_mutex_lock(&lock);
-    if (!tip) {
+    if (!count) {
         wake_downloaders(NULL);
     } else {
         for (size_t i = 0; i < SESSION_MAX; ++i) {
             XslRelayPeer *p = peers[i];
             if (p && p->id == origin) {
-                memcpy(p->batch_tip, tip->id, XSL_HASH_SIZE);
-                p->batch_height = tip->height;
-                if (p->height < tip->height) p->height = tip->height;
+                p->header_ready = 1;
+                p->new_batch_size = tip && added ? count : 0;
+                if (tip) {
+                    memcpy(p->batch_tip, tip->id, XSL_HASH_SIZE);
+                    p->batch_height = tip->height;
+                    if (p->height < tip->height) p->height = tip->height;
+                }
                 (void)wake_peer(p);
                 break;
             }
         }
     }
     pthread_mutex_unlock(&lock);
+}
+
+int xsl_relay_take_headers(XslRelayPeer *p, size_t *new_batch_size)
+{
+    pthread_mutex_lock(&lock);
+    int ready = p->header_ready;
+    *new_batch_size = ready ? p->new_batch_size : 0;
+    p->header_ready = 0;
+    pthread_mutex_unlock(&lock);
+    return ready;
 }
 
 int xsl_relay_download_tip(XslRelayPeer *p, XslHash tip, uint64_t *height)

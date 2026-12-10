@@ -16,7 +16,11 @@ int xsl_relay_wake_fd(const XslRelayPeer *);
 void xsl_relay_hello(XslRelayPeer *, uint64_t height);
 void xsl_relay_seen(XslRelayPeer *, uint64_t height);
 /* Wake the batch's source or all eligible downloaders after a body commit. */
-void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *batch_tip);
+void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *batch_tip,
+                        size_t count, unsigned added);
+/* Consume one validated batch result, separate from body/relay wake events.
+ * Returns its size only if fully validated and containing new headers. */
+int xsl_relay_take_headers(XslRelayPeer *, size_t *new_batch_size);
 int xsl_relay_download_tip(XslRelayPeer *, XslHash, uint64_t *height);
 /* One live claim per hash across inbound sessions. */
 int xsl_relay_claim(XslRelayPeer *, const XslHash, int64_t now, int64_t expires);
