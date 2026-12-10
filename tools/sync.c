@@ -19,35 +19,6 @@
 #include <time.h>
 #include <unistd.h>
 
-static int open_peer(const char *address, const char *port)
-{
-    struct addrinfo hints = {0}, *result = NULL;
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
-    if (getaddrinfo(address, port, &hints, &result) != 0) return -1;
-    int fd = -1;
-    for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) continue;
-        int flags = fcntl(fd, F_GETFL);
-        if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
-            if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
-            if (errno == EINPROGRESS) {
-                struct pollfd p = {fd, POLLOUT, 0};
-                int err;
-                socklen_t n = sizeof err;
-                if (poll(&p, 1, 5000) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 &&
-                    err == 0) break;
-            }
-        }
-        close(fd);
-        fd = -1;
-    }
-    freeaddrinfo(result);
-    return fd;
-}
-
 /* Transitional local listener: one bounded session at a time. A separate
  * process may update this store; replies always read committed state. */
 static int serve(XslNetwork net, const char *path, const char *address, const char *port)
@@ -178,7 +149,7 @@ static int mine_once(XslNetwork net, XslStore *store, XslProof *proof,
 
     /* Reconnect and refresh immediately before committing. A peer can still
      * change its tip after our last response; TCP writes are not acceptance. */
-    int fd = open_peer(address, port);
+    int fd = xsl_peer_connect(address, port);
     if (fd < 0) { fputs("Could not recheck peer before relay.\n", stderr); return 1; }
     XslSyncProgress refreshed;
     XslSyncStatus fresh = xsl_peer_sync(fd, net, store, proof, xsl_verify_signature_reference,
@@ -260,7 +231,7 @@ int main(int argc, char **argv)
         return 1;
     }
     XslProof *proof = xsl_proof_create();
-    int fd = proof ? open_peer(argv[3], argv[4]) : -1;
+    int fd = proof ? xsl_peer_connect(argv[3], argv[4]) : -1;
     int result = 1;
     if (fd < 0) fputs("Cannot connect to the peer or allocate RandomX.\n", stderr);
     else {

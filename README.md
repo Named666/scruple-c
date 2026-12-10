@@ -32,8 +32,9 @@ parity tests. P2P framing/HELLO and authenticated wallet-envelope crypto also
 have Rust interoperability tests. These are not a full peer session or wallet.
 
 An initial [`serve` command](docs/SYNC.md#inbound-header-and-block-serving)
-can listen for a single inbound peer and serve locally retained headers and
-blocks. It is a protocol slice for node development, not a production node:
+can serve locally retained headers and blocks to concurrent peers. The
+[loopback-only node](docs/SYNC.md#persistent-local-node) also keeps syncing
+in the background while it serves committed state. It is a protocol slice for node development, not a production node:
 peer discovery, concurrent peer management, incoming block validation,
 transaction relay and policy remain unimplemented.
 

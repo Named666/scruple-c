@@ -16,6 +16,10 @@ typedef struct {
     XslHash peer_tip;
 } XslSyncProgress;
 
+/* Dial a numeric address with a bounded timeout. Returns an owned
+ * nonblocking TCP descriptor, or -1. Does not resolve hostnames. */
+int xsl_peer_connect(const char *address, const char *port);
+
 /* One outbound transport round on a connected nonblocking TCP stream. The
  * caller owns fd and must arrange SIGPIPE suppression when the OS needs it.
  * A peer's short headers response is not evidence of global chain sync.

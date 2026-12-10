@@ -72,6 +72,8 @@ jobs:
           python3 tests/p2p/loopback.py upstream/target/release/scruple
           python3 tests/p2p/sync_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
           python3 tests/p2p/testnet_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
+          SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob node
+          python3 tests/p2p/follow_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
   gui:
     runs-on: ubuntu-latest
     defaults:

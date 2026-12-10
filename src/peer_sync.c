@@ -6,6 +6,8 @@
 #include "p2p_wire.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,35 @@ enum {
     WAIT_MS = 15000, SESSION_MS = 240000, SKIP_FRAMES_MAX = 64, SKIP_BYTES_MAX = 2 * XSL_P2P_MAX_FRAME_PAYLOAD,
     REQUESTS_MAX = 24
 };
+
+int xsl_peer_connect(const char *address, const char *port)
+{
+    struct addrinfo hints = {0}, *result = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    if (getaddrinfo(address, port, &hints, &result) != 0) return -1;
+    int fd = -1;
+    for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        int flags = fcntl(fd, F_GETFL);
+        if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
+            if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+            if (errno == EINPROGRESS) {
+                struct pollfd p = {fd, POLLOUT, 0};
+                int err;
+                socklen_t n = sizeof err;
+                if (poll(&p, 1, 5000) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 &&
+                    err == 0) break;
+            }
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(result);
+    return fd;
+}
 
 static int64_t now_ms(void)
 {
@@ -330,7 +361,7 @@ XslSyncStatus xsl_peer_serve(int fd, XslNetwork net, XslStore *store)
         case XSL_P2P_MSG_GET_BLOCK:
             if (!handshaken || n != 32) break;
             {
-                int found = xsl_store_read_block(store, request, buf, XSL_MAX_BLOCK_BYTES, &reply);
+                int found = xsl_store_block(store, request, buf, XSL_MAX_BLOCK_BYTES, &reply);
                 if (found < 0) {
                     status = XSL_SYNC_STORE;
                     goto done;
