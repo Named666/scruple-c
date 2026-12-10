@@ -1,7 +1,11 @@
 # scruple-c
 
 An independent C99 implementation of [Scruple](https://scruple.money/spec/).
-The compatibility target is the [upstream Rust workspace](https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210), pinned to v0.0.6 at `153f59f`. This is a protocol library in development, **not a node or wallet**. Do not use it for funds.
+The parity target is the latest upstream Rust release, **v0.0.6** at
+[`153f59f`](https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210).
+Current Rust `master` at [`7129a64`](https://github.com/scruple-money/scruple/tree/7129a6406dcb6ca9a7a28adaac98c83ef7188ac6)
+is tracked as a forward-compatibility watch, not the release parity gate.
+This is a protocol implementation in development, **not yet a parity-complete node or wallet**.
 
 ```sh
 cc -std=c99 -O2 nob.c -o nob
