@@ -51,6 +51,33 @@ XslMempoolStatus xsl_mempool_commit(XslMempool *, XslMempoolPreflight *,
                                     uint64_t now_seconds, XslBlockStatus *,
                                     XslHash txid, uint64_t *fee);
 void xsl_mempool_preflight_free(XslMempoolPreflight *);
+enum { XSL_MAX_TX_BUMP_BYTES = XSL_MAX_TRANSACTION_BYTES + 4096 * XSL_MAX_RBF_SHRINK_PROOFS };
+
+typedef struct XslMempoolBump XslMempoolBump;
+typedef enum {
+    XSL_RBF_NONE, XSL_RBF_RATE, XSL_RBF_ABSOLUTE, XSL_RBF_OWNER, XSL_RBF_PROOF_SIGNATURE
+} XslRbfRejection;
+
+typedef struct {
+    XslHash txid, replaced[XSL_MAX_TX_IO];
+    size_t bytes, replaced_count;
+    uint64_t fee, minimum_fee;
+    XslBlockStatus validation;
+    XslRbfRejection rejection;
+} XslRbfOutcome;
+
+/* Prepare a canonical bump against a stable active-chain UTXO view. */
+XslMempoolStatus xsl_mempool_bump_prepare(XslNetwork, const uint8_t *, size_t,
+                                          uint64_t next_height, XslUtxoLookup, void *,
+                                          XslBlockStatus *, XslMempoolBump **);
+/* Verify replacement spend and candidate shrink proofs off-lock. An unused
+ * invalid proof is ignored; only matched recipient proofs authorize shrink. */
+XslMempoolStatus xsl_mempool_bump_verify(XslMempoolBump *, XslVerifySignature, void *, XslBlockStatus *);
+/* Re-evaluate current conflicts under the pool lock and atomically publish
+ * a verified replacement. Caller pins the exact active view used at prepare. */
+XslMempoolStatus xsl_mempool_bump_commit(XslMempool *, XslMempoolBump *,
+                                         uint64_t now, XslRbfOutcome *);
+void xsl_mempool_bump_free(XslMempoolBump *);
 /* Evict expired entries and, if lookup is supplied, entries whose coins
  * no longer match the guarded active chain. Any validation/storage failure
  * leaves pool entries and byte/input indexes unchanged. */

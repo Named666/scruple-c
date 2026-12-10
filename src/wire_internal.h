@@ -25,6 +25,7 @@ typedef struct {
     XslWireAuth *authors;
 } XslTxFields;
 
+XslWireStatus xsl_read_auth_fields(const uint8_t *, size_t, XslWireAuth *);
 XslWireStatus xsl_read_tx_fields(const uint8_t *, size_t, XslTxFields *, XslTxWire *);
 XslWireStatus xsl_block_summary_checked(const uint8_t *, size_t, XslBlockWire *, uint8_t root[32],
                                         int *ambiguous);
