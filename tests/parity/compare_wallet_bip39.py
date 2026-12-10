@@ -12,7 +12,7 @@ def run(executable, lines):
 
 
 def main():
-    c_probe, rust = sys.argv[1:]
+    c_probe, rust, seed_probe = sys.argv[1:]
     vectors = [
         bytes(32),
         bytes([0xff] * 32),
@@ -31,6 +31,16 @@ def main():
                 f"BIP39 mismatch for {entropy.hex()}: C={phrase}, Rust={rust_phrase}"
             )
     print(f"C and Rust BIP39 English codec match ({len(vectors)} vectors).")
+
+    phrase = c_rows[0].rsplit(" ", 1)[0]
+    passphrases = ["", "TREZOR", "é", "e\u0301", "ＴＲＥＺＯＲ"]
+    c_seeds = run(seed_probe, [f"{phrase}|{p}" for p in passphrases])
+    rust_seeds = run(rust, [f"wallet_bip39_seed {phrase}|{p}" for p in passphrases])
+    if c_seeds != rust_seeds:
+        raise RuntimeError(f"BIP39 NFKD seed mismatch: C={c_seeds}, Rust={rust_seeds}")
+    if c_seeds[2] != c_seeds[3]:
+        raise RuntimeError("canonically equivalent Unicode passphrases produced different seeds")
+    print(f"C and Rust BIP39 NFKD seed derivation match ({len(passphrases)} passphrases).")
 
 
 if __name__ == "__main__":
