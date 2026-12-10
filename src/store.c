@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 struct XslStore { sqlite3 *db; XslNetwork network; int lookup_failed; };
 
@@ -185,6 +186,62 @@ int xsl_store_block(XslStore *s, const XslHash id, uint8_t *out, size_t capacity
     return 0;
 }
 
+int xsl_store_peer_remember(XslStore *s, const char *address)
+{
+    if (!s || !address) return -1;
+    size_t length = strlen(address);
+    if (!length || length > 128) return -1;
+    time_t now = time(NULL);
+    if (now < 0) now = 0;
+    if (!exec_sql(s, "BEGIN IMMEDIATE")) return -1;
+    sqlite3_stmt *q = NULL;
+    int ok = sqlite3_prepare_v2(s->db,
+        "INSERT INTO peer(addr,seen) VALUES(?1,?2)"
+        " ON CONFLICT(addr) DO UPDATE SET seen=excluded.seen", -1, &q, NULL) == SQLITE_OK;
+    if (ok) ok = sqlite3_bind_text(q, 1, address, (int)length, SQLITE_TRANSIENT) == SQLITE_OK &&
+                 sqlite3_bind_int64(q, 2, (sqlite3_int64)now) == SQLITE_OK &&
+                 sqlite3_step(q) == SQLITE_DONE;
+    sqlite3_finalize(q);
+    if (ok) ok = exec_sql(s,
+        "DELETE FROM peer WHERE addr NOT IN"
+        " (SELECT addr FROM peer ORDER BY seen DESC,addr ASC LIMIT 256)");
+    if (ok && exec_sql(s, "COMMIT")) return 1;
+    (void)exec_sql(s, "ROLLBACK");
+    return -1;
+}
+
+int xsl_store_peers(XslStore *s, char (*out)[129], size_t capacity, size_t *count)
+{
+    if (!s || !count || (capacity && !out)) return 0;
+    *count = 0;
+    if (!capacity) return 1;
+    sqlite3_stmt *q = NULL;
+    if (sqlite3_prepare_v2(s->db,
+        "SELECT addr FROM peer ORDER BY seen DESC,addr ASC LIMIT ?1", -1, &q, NULL) != SQLITE_OK)
+        return 0;
+    if (sqlite3_bind_int64(q, 1, (sqlite3_int64)capacity) != SQLITE_OK) {
+        sqlite3_finalize(q);
+        return 0;
+    }
+    size_t n = 0;
+    int step;
+    while ((step = sqlite3_step(q)) == SQLITE_ROW) {
+        const unsigned char *address = sqlite3_column_text(q, 0);
+        int bytes = sqlite3_column_bytes(q, 0);
+        if (!address || bytes <= 0 || bytes > 128 || memchr(address, '\0', (size_t)bytes)) {
+            sqlite3_finalize(q);
+            return 0;
+        }
+        memcpy(out[n], address, (size_t)bytes);
+        out[n][bytes] = '\0';
+        ++n;
+    }
+    sqlite3_finalize(q);
+    if (step != SQLITE_DONE) return 0;
+    *count = n;
+    return 1;
+}
+
 int xsl_store_missing_bodies(XslStore *s, XslHash *ids, size_t capacity, size_t *count)
 {
     *count = 0;
@@ -314,7 +371,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
             "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1 && version != 2 && version != 3 && version != 4) {
+    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -358,6 +415,11 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
         "CREATE TABLE invalid_header(id BLOB PRIMARY KEY NOT NULL CHECK(length(id)=32)) WITHOUT ROWID;"
         "CREATE INDEX pending_by_parent ON pending_header(substr(header,2,32));"
         "PRAGMA user_version=4")) goto fail;
+    if (version <= 4 && !exec_sql(s,
+        "CREATE TABLE peer(addr TEXT PRIMARY KEY NOT NULL CHECK(length(addr) BETWEEN 1 AND 128),"
+          "seen INTEGER NOT NULL) WITHOUT ROWID;"
+        "CREATE INDEX peer_by_seen ON peer(seen DESC,addr ASC);"
+        "PRAGMA user_version=5")) goto fail;
     XslIndexedHeader best;
     if (!xsl_store_best_header(s, &best, NULL)) { status = XSL_STORE_FORMAT; goto fail; }
     status = finish(s, XSL_STORE_OK);
