@@ -167,12 +167,18 @@ size_t xsl_prepare_mempool_template(XslNetwork net, const XslIndexedHeader *pare
                                      XslHeaderLookup lookup, XslUtxoLookup utxo, void *view,
                                      uint64_t now, uint8_t version, const XslHash payout,
                                      const XslMempool *pool,
-                                     uint8_t block[static XSL_MAX_BLOCK_BYTES], XslHeaderContext *ready)
+                                     uint8_t block[static XSL_MAX_BLOCK_BYTES], XslHeaderContext *ready,
+                                     uint64_t *future_min)
 {
     const XslNetworkParams *params = xsl_network_params(net);
     XslHeader header;
+    if (future_min) *future_min = 0;
     if (!params || !utxo || (version != 1 && version != 2) ||
         !template_header(net, parent, lookup, view, now, &header)) return 0;
+    if (header.timestamp > now && header.timestamp - now > XSL_MAX_FUTURE_BLOCK_TIME) {
+        if (future_min) *future_min = header.timestamp;
+        return 0;
+    }
     size_t count = xsl_mempool_count(pool);
     if (count > SIZE_MAX / sizeof(XslMempoolTx)) return 0;
     XslMempoolTx *candidates = count ? malloc(count * sizeof *candidates) : NULL;

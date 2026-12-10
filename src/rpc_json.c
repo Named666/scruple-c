@@ -73,7 +73,11 @@ static int string_with_size(Json *j, char *out, size_t capacity, size_t *size)
                     c = 0x10000 + ((c - 0xd800) << 10) + lo - 0xdc00;
                 } else if (c >= 0xdc00 && c <= 0xdfff) return 0;
             } else if (!strchr("\"\\/bfnrt", (int)c) || !c) return 0;
-            else if (c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't') c = 1;
+            else if (c == 'b') c = '\b';
+            else if (c == 'f') c = '\f';
+            else if (c == 'n') c = '\n';
+            else if (c == 'r') c = '\r';
+            else if (c == 't') c = '\t';
         } else if (c >= 0x80) {
             unsigned n = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 :
                          c >= 0xf0 && c <= 0xf4 ? 3 : 0;
@@ -211,6 +215,8 @@ static int params_object(Json *j, XslRpcParams *params)
             }
         } else if (!strcmp(key, "tx_hex")) {
             params->tx_hex = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
+        } else if (!strcmp(key, "address")) {
+            params->address = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
         } else if (!strcmp(key, "block_hex")) {
             params->block_hex = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
         } else if (!strcmp(key, "fast_fluff")) {
@@ -241,7 +247,7 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     ws(&j);
     if (!take(&j, '{')) return XSL_RPC_JSON_INVALID;
     int method_seen = 0, params_seen = 0, params_ok = 1;
-    char method[16];
+    char method[32];
     do {
         char key[10];
         ws(&j);
@@ -277,5 +283,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "get_headers")) return XSL_RPC_JSON_GET_HEADERS;
     if (!strcmp(method, "mempool")) return XSL_RPC_JSON_MEMPOOL;
     if (!strcmp(method, "submit_block")) return XSL_RPC_JSON_SUBMIT_BLOCK;
+    if (!strcmp(method, "get_block_template")) return XSL_RPC_JSON_GET_BLOCK_TEMPLATE;
     return XSL_RPC_JSON_UNKNOWN;
 }

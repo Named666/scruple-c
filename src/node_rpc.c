@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "node_rpc.h"
+#include "mining.h"
 #include "address.h"
 #include "network_internal.h"
 #include "rpc_json.h"
@@ -40,6 +41,7 @@ struct XslRpc {
     XslRpcReadTx read_tx;
     XslRpcSubmitTx submit_tx;
     XslRpcSubmitBlock submit_block;
+    XslRpcTemplate prepare_template;
     XslProof *block_proof;
     char token[TOKEN_LEN + 1];
 };
@@ -930,6 +932,98 @@ static void submit_block(Exchange *x, const XslRpcParams *params)
     if (failure) error_reply(x, "200 OK", "", failure);
 }
 
+static const char *payout_address(const XslRpcText *field, XslNetwork net, uint8_t *version,
+                                  XslHash payout, char *error, size_t capacity)
+{
+    if (!field->start) return "missing address";
+    char text[XSL_ADDRESS_TEXT_MAX];
+    size_t length;
+    int encoded_network;
+    if (!xsl_rpc_json_text(field, text, sizeof text, &length) || length >= sizeof text ||
+        !xsl_address_parse(text, &encoded_network, version, payout))
+        return "invalid address format (expected Bech32m xsl1.../txsl1.../dxsl1... or xsl1:<64-hex>)";
+    if (encoded_network == -1 || encoded_network == (int)net) return NULL;
+    static const char *const labels[] = {
+        [XSL_MAINNET] = "Mainnet", [XSL_TESTNET] = "Testnet", [XSL_DEVNET] = "Devnet"
+    };
+    static const char *const prefixes[] = {
+        [XSL_MAINNET] = "xsl", [XSL_TESTNET] = "txsl", [XSL_DEVNET] = "dxsl"
+    };
+    (void)snprintf(error, capacity, "address network mismatch: address is for %s (%s1...), "
+                   "but active network is %s (%s1...)", labels[encoded_network],
+                   prefixes[encoded_network], labels[net], prefixes[net]);
+    return error;
+}
+
+static void get_block_template(Exchange *x, const XslRpcParams *params)
+{
+    XslRpc *rpc = x->server;
+    uint8_t version;
+    XslHash payout;
+    char error[192];
+    const char *failure = payout_address(&params->address, rpc->net, &version, payout,
+                                          error, sizeof error);
+    if (failure) { error_reply(x, "200 OK", "", failure); return; }
+
+    uint8_t *raw = malloc(XSL_MAX_BLOCK_BYTES);
+    XslHeaderContext context;
+    size_t len = 0;
+    uint64_t future_min = 0;
+    time_t now = time(NULL);
+    if (raw && rpc->prepare_template && now >= 0 && xsl_store_read_begin(rpc->store)) {
+        XslIndexedHeader parent;
+        if (xsl_store_tip(rpc->store, &parent))
+            len = rpc->prepare_template(rpc->net, rpc->store, &parent, (uint64_t)now,
+                                         version, payout, raw, &context, &future_min);
+        if (!xsl_store_read_end(rpc->store)) { len = 0; future_min = 0; }
+    }
+    failure = "Could not build block template";
+    if (future_min) {
+        uint64_t max_time = add_saturating((uint64_t)now, XSL_MAX_FUTURE_BLOCK_TIME);
+        (void)snprintf(error, sizeof error,
+                       "invalid timestamp: minimum valid block timestamp %" PRIu64
+                       " (MTP+1) exceeds local max future timestamp %" PRIu64 " (wait %" PRIu64 "s)",
+                       future_min, max_time, future_min - max_time);
+        failure = error;
+    } else if (len) {
+        XslHeader *h = &context.entry.header;
+        size_t tx_count;
+        uint64_t nonce;
+        if (!xsl_mining_random_nonce(&nonce)) failure = "OS nonce entropy unavailable";
+        else if (len > XSL_HEADER_SIZE &&
+                 xsl_block_count_prefix(raw + XSL_HEADER_SIZE, len - XSL_HEADER_SIZE,
+                                        &tx_count) == XSL_WIRE_OK) {
+            h->nonce = nonce;
+            xsl_header_encode(h, raw);
+            char parent[65], merkle[65], seed[65], header[2 * XSL_HEADER_SIZE + 1];
+            hexstr(h->prev_hash, XSL_HASH_SIZE, parent);
+            hexstr(h->merkle_root, XSL_HASH_SIZE, merkle);
+            hexstr(context.seed, XSL_HASH_SIZE, seed);
+            hexstr(raw, XSL_HEADER_SIZE, header);
+            size_t cap = 1024 + 2 * len;
+            char *result = malloc(cap);
+            if (result) {
+                Output out = {.p = result, .left = cap, .ok = 1};
+                print(&out, "{\"ok\":true,\"result\":{\"height\":%" PRIu64
+                     ",\"prev_hash\":\"%s\",\"merkle_root\":\"%s\",\"timestamp\":%" PRIu64
+                     ",\"target_bits\":\"0x%08" PRIx32 "\",\"target_bits_u32\":%" PRIu32
+                     ",\"seed_hash\":\"%s\",\"tx_count\":%zu,\"header_hex\":\"%s\",\"block_hex\":\"",
+                     context.entry.height, parent, merkle, h->timestamp,
+                     h->target_bits, h->target_bits, seed, tx_count, header);
+                if (out.ok && out.left >= 2 * len + sizeof "\"}}") {
+                    hexstr(raw, len, out.p);
+                    memcpy(out.p + 2 * len, "\"}}", sizeof "\"}}");
+                    reply(x, "200 OK", "", result);
+                    failure = NULL;
+                }
+                free(result);
+            }
+        }
+    }
+    free(raw);
+    if (failure) error_reply(x, "200 OK", "", failure);
+}
+
 static void header_result(Output *out, const XslActiveHeader *row, int comma)
 {
     const XslIndexedHeader *h = &row->indexed;
@@ -1062,9 +1156,11 @@ static void handle(XslRpc *rpc, int fd)
     err = body_read(&x, body, request.length);
     XslRpcParams params;
     XslRpcJson method = err == OK ? xsl_rpc_json_request(body, request.length, &params) : XSL_RPC_JSON_INVALID;
-    if (method == XSL_RPC_JSON_SUBMIT_TX || method == XSL_RPC_JSON_SUBMIT_BLOCK) {
+    if (method == XSL_RPC_JSON_SUBMIT_TX || method == XSL_RPC_JSON_SUBMIT_BLOCK ||
+        method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE) {
         if (method == XSL_RPC_JSON_SUBMIT_TX) submit_tx(&x, &params);
-        else submit_block(&x, &params);
+        else if (method == XSL_RPC_JSON_SUBMIT_BLOCK) submit_block(&x, &params);
+        else get_block_template(&x, &params);
         free(body);
         return;
     }
@@ -1221,7 +1317,8 @@ static char *cookie_path(const char *database)
 
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
                       XslRpcPeerCount peer_count, XslRpcReadPool read_pool, XslRpcReadTx read_tx,
-                      XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block, char bound[6])
+                      XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block,
+                      XslRpcTemplate prepare_template, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -1233,6 +1330,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->read_tx = read_tx;
     rpc->submit_tx = submit_tx;
     rpc->submit_block = submit_block;
+    rpc->prepare_template = prepare_template;
     char *path = cookie_path(database);
     int started = path && rpc->listener >= 0 && pipe(rpc->wake) == 0 &&
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&

@@ -3,6 +3,8 @@
 
 #include "difficulty.h"
 
+enum { XSL_MAX_FUTURE_BLOCK_TIME = 1200 };
+
 typedef struct {
     XslHeader header;
     XslHash id, chain_work;

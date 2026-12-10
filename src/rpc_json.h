@@ -7,7 +7,7 @@
 typedef enum { XSL_RPC_JSON_INVALID, XSL_RPC_JSON_PARAMS, XSL_RPC_JSON_INFO,
                XSL_RPC_JSON_GET_BLOCK, XSL_RPC_JSON_GET_TX, XSL_RPC_JSON_SUBMIT_TX,
                XSL_RPC_JSON_GET_HEADERS, XSL_RPC_JSON_MEMPOOL, XSL_RPC_JSON_SUBMIT_BLOCK,
-               XSL_RPC_JSON_UNKNOWN } XslRpcJson;
+               XSL_RPC_JSON_GET_BLOCK_TEMPLATE, XSL_RPC_JSON_UNKNOWN } XslRpcJson;
 typedef enum { XSL_RPC_ABSENT, XSL_RPC_VALID, XSL_RPC_WRONG_TYPE } XslRpcField;
 
 typedef struct { const unsigned char *start, *end; } XslRpcText;
@@ -25,7 +25,7 @@ typedef struct {
     XslRpcField fast_fluff_type;
     int fast_fluff;
     /* Quoted span borrows the request bytes until the caller frees them. */
-    XslRpcText tx_hex, block_hex;
+    XslRpcText tx_hex, block_hex, address;
 } XslRpcParams;
 
 int xsl_rpc_json_text(const XslRpcText *, char *, size_t, size_t *);
