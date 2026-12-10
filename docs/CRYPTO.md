@@ -57,7 +57,17 @@ follows the protocol's matrix entry selection and bit-196 encoding. The private
 signing operation wipes temporary standard-signature bytes. Call
 `xsl_sqi_secret_key_wipe` when a secret key is no longer needed.
 
-Wallet-v1 envelope encryption is independent of signing. See
+The C wallet derivation path now composes English BIP-39 parsing and NFKD
+seed derivation, Rust-compatible BLAKE3 HD child seeds, deterministic C SQIsign
+key generation, and the v1 address hash. `src/wallet_key.c` exposes this
+path; CI compares the resulting public key and address bytes against Rust.
+Differential tests also cover BIP-39 checksums, all standard entropy sizes,
+Unicode normalization, and HD seed vectors.
+
+BIP-39 normalization uses the vendored MIT-licensed utf8proc source pinned to
+`JuliaStrings/utf8proc` commit `16efa09575f5b0be9f6aa7ee6f17591d0105ebfd`.
+Wallet-v1 envelope encryption remains a separate crypto adapter. See
 [wallet crypto interoperability](../tests/wallet_crypto/README.md) for the
-OpenSSL/Argon2 backend and encrypted-file format details. Wallet file lifecycle
-and integration of HD seed derivation with C key generation remain future work.
+OpenSSL/Argon2 format. Full wallet JSON lifecycle, locking, recovery/rescan,
+transaction construction, coin control, and GUI wallet flows remain open
+parity work.
