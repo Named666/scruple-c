@@ -14,6 +14,10 @@ typedef enum {
  * chain database, not a reader for Rust redb files. */
 XslStoreStatus xsl_store_open(const char *path, XslNetwork, XslStore **out);
 void xsl_store_close(XslStore *);
+/* Between begin and end, read the active tip, header index and UTXOs from
+ * one committed state. Do not nest transactions or write on this handle. */
+int xsl_store_read_begin(XslStore *);
+int xsl_store_read_end(XslStore *);
 int xsl_store_header(void *, const XslHash id, XslIndexedHeader *);
 /* Definitively invalid or a known descendant: 1 = yes, 0 = no, -1 = I/O. */
 int xsl_store_invalid_header(XslStore *, const XslHash id);
@@ -69,6 +73,11 @@ int xsl_store_utxo(void *, const XslOutPoint *, XslUtxo *);
 XslStoreStatus xsl_store_connect(XslStore *, const XslIndexedHeader *,
                                  const uint8_t *, size_t, XslVerifySignature,
                                  void *, XslBlockStatus *);
+/* As connect, but require the active parent to also be the best verified
+ * header within the writer snapshot. Do not persist stale mined work. */
+XslStoreStatus xsl_store_connect_mined(XslStore *, const XslIndexedHeader *,
+                                      const uint8_t *, size_t, XslVerifySignature,
+                                      void *, XslBlockStatus *);
 /* Validate body on its own branch, storing it even if the current active tip
  * has more or equal work. A winning fork changes active state in one commit.
  * Like connect, accepts an already contextually verified header. */

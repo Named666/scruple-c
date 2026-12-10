@@ -311,6 +311,9 @@ def local_testnet(binary, solo, store, root):
     # nonce search is reproducible and does not touch the public chain.
     frame = subprocess.run([solo, "1796256300", "1", "testnet"], text=True,
                            capture_output=True, check=True, timeout=300).stdout.strip()
+    recovered = subprocess.run([solo, "cancel-fixture"], text=True,
+                               capture_output=True, timeout=30, check=True)
+    assert recovered.stdout.strip() == frame
     path = root / "testnet-1.bin"
     path.write_bytes(bytes.fromhex(frame))
     db = root / "testnet.sqlite3"
@@ -322,6 +325,71 @@ def local_testnet(binary, solo, store, root):
         assert block["height"] == 1 and block["became_tip"]
         assert native.stdout.strip() == f"1 {block['hash']}"
     print("C mined and persisted an exact-testnet block offline; an isolated Rust testnet node accepted it.")
+
+
+def compare_fee_template(binary, miner, store, root):
+    data = root / "fee-template-reference"
+    data.mkdir()
+    alice, bob = (root / name for name in ("fee-payer.json", "fee-recipient.json"))
+    owner, recipient = wallet(binary, alice), wallet(binary, bob)
+    payout = "xsl1:" + "42" * 32
+    db = root / "fee-template.sqlite3"
+    path = root / "fee-template.block"
+    with node(binary, data) as (port, cookie):
+        def cli(*args):
+            subprocess.run([binary, *args, "--network", "devnet", "--rpc", f"127.0.0.1:{port}",
+                            "--data-dir", str(data)], check=True, capture_output=True, timeout=45)
+
+        def persist(raw):
+            path.write_bytes(raw)
+            subprocess.run([store, str(db), "devnet", "submit", str(path)],
+                           check=True, capture_output=True, timeout=30)
+
+        cli("mine", "--blocks", "3", "--to", owner)
+        before = [rpc(port, cookie, "get_block", height=i, verbose=True) for i in (1, 2, 3)]
+        for b in before:
+            persist(bytes.fromhex(b["raw_hex"]))
+        cli("send", "--wallet", str(alice), "--to", recipient, "--amount", "0.25",
+            "--fee", "0.001", "--coin", "1:0:0")
+        cli("send", "--wallet", str(alice), "--to", recipient, "--amount", "0.25",
+            "--fee", "0.009", "--coin", "2:0:0")
+        txs = [rpc(port, cookie, "get_tx", txid=tx["txid"])
+               for tx in rpc(port, cookie, "mempool")["txs"]]
+        assert sorted(t["fee"] for t in txs) == [100000, 900000], txs
+        low, high = sorted(txs, key=lambda t: t["fee"])
+        assert low["fee"] * high["bytes"] < high["fee"] * low["bytes"]
+
+        rust_template = rpc(port, cookie, "get_block_template", address=payout)
+        assert rust_template["height"] == 4 and rust_template["tx_count"] == 3
+        # Deliberately insert lowest fee first. The only allowed byte difference
+        # is Rust's randomized starting nonce versus C's unsolved placeholder.
+        entries = [bytes.fromhex(t["raw_hex"]) for t in (low, high)]
+        manifest = rust_template["timestamp"].to_bytes(8, "little")
+        manifest += b"".join(len(entry).to_bytes(4, "little") + entry for entry in entries)
+        native = subprocess.run([store, str(db), "devnet", "template"], input=manifest,
+                                check=True, capture_output=True, timeout=30).stdout
+        expected = bytes.fromhex(rust_template["block_hex"])
+        assert native[:77] == expected[:77] and native[85:] == expected[85:]
+        assert native[77:85] == bytes(8)
+        solved = subprocess.run([miner, rust_template["seed_hash"], "8192"], input=native,
+                                check=True, capture_output=True, timeout=30).stdout
+        accepted = rpc(port, cookie, "submit_block", block_hex=solved.hex())
+        assert accepted["became_tip"] and accepted["height"] == 4, accepted
+        block = rpc(port, cookie, "get_block", height=4, verbose=True)
+        assert block["raw_hex"] == solved.hex()
+        assert [tx["txid"] for tx in block["txs"][1:]] == [high["txid"], low["txid"]]
+        assert block["txs"][0]["outputs"][0]["amount"] == 101000000
+        after = rpc(port, cookie, "get_block_template", address=payout)
+        assert after["height"] == 5 and after["tx_count"] == 1
+        path.write_bytes(solved)
+        stale_manifest = after["timestamp"].to_bytes(8, "little") + manifest[8:]
+        rebuilt = subprocess.run([store, str(db), "devnet", "template", str(path)],
+                                 input=stale_manifest, check=True, capture_output=True,
+                                 timeout=30).stdout
+        next_rust = bytes.fromhex(after["block_hex"])
+        assert rebuilt[:77] == next_rust[:77] and rebuilt[85:] == next_rust[85:]
+        assert disk_utxos(db) == rust_utxo_set(port, cookie, before + [block])
+    print("Fee-ranked native template matched Rust byte-for-byte except nonce, including both spends and reward.")
 
 
 def main():
@@ -395,6 +463,7 @@ def main():
             subprocess.run([store_probe, str(root / "eligibility.sqlite3"), "devnet", "eligibility"],
                            check=True, timeout=20)
             local_testnet(binary, solo, store_probe, root)
+            compare_fee_template(binary, miner, store_probe, root)
         print(f"Rust accepted C-mined blocks 1–4; C verified all four accepted headers; block 4 included the signed spend.")
         print(f"C UTXO replay and undo matched Rust; Rust tip and spend persisted: {mined['hash']}")
 

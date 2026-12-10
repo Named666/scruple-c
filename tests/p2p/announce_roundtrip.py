@@ -19,12 +19,18 @@ def frame(kind, payload):
 
 
 def receive(stream):
-    magic, kind, size = struct.unpack("<4sBI", stream.read(9))
-    assert magic == b"XSLD"
-    assert size <= 1000128
-    payload = stream.read(size)
-    assert len(payload) == size
-    return kind, payload
+    # These witnesses aren't discovery peers. Ignore only the empty requests
+    # from the daemon's initial and periodic peer gossip, not application data.
+    for _ in range(4):
+        magic, kind, size = struct.unpack("<4sBI", stream.read(9))
+        assert magic == b"XSLD"
+        assert size <= 1000128
+        payload = stream.read(size)
+        assert len(payload) == size
+        if kind != 10:
+            return kind, payload
+        assert not payload
+    raise AssertionError("Too many consecutive peer discovery requests")
 
 
 @contextmanager
