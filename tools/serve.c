@@ -918,8 +918,13 @@ int main(int argc, char **argv)
         return 1;
     }
 #endif
+#ifdef XSL_FOLLOW_ENABLED
+    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu outbound endpoints.\n",
+            argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, upstream_count);
+#else
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu peer hints.\n",
             argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, peer_count);
+#endif
     while (!stopping) {
         struct pollfd p = {listener, POLLIN, 0};
         int ready = poll(&p, 1, 500);
