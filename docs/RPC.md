@@ -1,0 +1,44 @@
+# Local node RPC
+
+RPC is off by default. On devnet or testnet, add a literal loopback RPC
+endpoint with `--rpc`. This is separate from the positional P2P listener:
+
+```sh
+./nob node
+build/scruple-c-node devnet ./devnet/chain.sqlite3 127.0.0.1 18333 \
+    --rpc 127.0.0.1:18332
+scruple info --network devnet --rpc 127.0.0.1:18332 --data-dir ./devnet
+```
+
+Create the data directory first. IPv6 loopback uses `--rpc '[::1]:18332'`;
+port 0 logs the assigned port. Non-loopback addresses are rejected.
+Use a different data directory per node. On each RPC start C atomically
+creates or rotates `.cookie` beside the chain database, with 0600 permissions.
+The server rejects unsafe existing cookie files instead of replacing them.
+As in Rust, the cookie is private and not printed or returned in RPC output.
+
+Send a JSON request such as `{"method":"info"}` in an HTTP POST, using either
+`X-Scruple-Cookie: <token>` or HTTP Basic auth with `__cookie__:<token>`.
+`params` is optional and may be a JSON object or null. The wire format follows
+[pinned Rust Scruple RPC](https://github.com/scruple-money/scruple/blob/153f59f5d04aca57f52b8c549892c8d08be22210/src/rpc.rs);
+this isn't JSON-RPC 2.0. Missing/incorrect auth returns 401. Other HTTP verbs
+return 405. The response envelope is `{"ok":true,"result":{...}}` or
+`{"ok":false,"error":"..."}`.
+
+**Implemented:** `info` with active tip and best-header height, genesis hash,
+network parameters, next target, UTXO and mempool counts, peer hints,
+negotiated connection count and transaction-index state. Chain fields are
+read in one committed store snapshot. Peer and mempool counters are live
+samples; C reports its persisted peer hints rather than Rust's full combined
+peer list. C advertises no pruning, bans, clock warning tracking or DSProofs
+in this slice. A new local connection is closed after each bounded request.
+The worker currently serializes requests; it doesn't stall P2P or mining.
+
+**Not implemented here:** public/LAN RPC, persistent static tokens, wallet
+or mining controls, block/transaction lookup or submission, full Rust error
+text and request parser parity. There is no unauthenticated health endpoint.
+
+`tests/p2p/rpc_roundtrip.py` compares the entire stable `info` response from
+the same committed chain on C and the pinned Rust node, then runs the actual
+Rust `info` CLI against C. It also checks HTTP auth and limits, rotation, and
+shutdown with a partially read request.

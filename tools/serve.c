@@ -12,6 +12,7 @@
 #include "sqi_verify_ref.h"
 #include "peer_sync.h"
 #include "node_miner.h"
+#include "node_rpc.h"
 #endif
 
 #include <arpa/inet.h>
@@ -796,6 +797,28 @@ static size_t prepare_mining_template(XslNetwork net, XslStore *store, const Xsl
     return length;
 }
 
+static int parse_rpc_address(const char *text, const char **host, const char **port)
+{
+    if (!strncmp(text, "127.0.0.1:", 10)) {
+        *host = "127.0.0.1";
+        *port = text + 10;
+    } else if (!strncmp(text, "[::1]:", 6)) {
+        *host = "::1";
+        *port = text + 6;
+    } else return 0;
+    size_t n = strlen(*port);
+    return n && n <= 5 && strspn(*port, "0123456789") == n && strtoul(*port, NULL, 10) <= 65535;
+}
+
+static void rpc_read_live(XslRpcLive *out)
+{
+    pthread_mutex_lock(&mempool_mutex);
+    out->mempool_len = xsl_mempool_count(mempool);
+    out->mempool_bytes = xsl_mempool_bytes(mempool);
+    pthread_mutex_unlock(&mempool_mutex);
+    out->connected_peers = xsl_relay_connected();
+}
+
 static int parse_miner_peer(const char *text, XslNumericPeer *out)
 {
     char host[64], port[6];
@@ -905,7 +928,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
                         " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
                         " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
-                        " [--mine-devnet PAYOUT_HASH BLOCKS]"
+                        " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS]"
                         " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]\n", argv[0]);
         return 2;
     }
@@ -914,6 +937,7 @@ int main(int argc, char **argv)
     int no_dns_seeds = 0;
     XslHash mining_payout;
     unsigned mining_blocks = 0;
+    const char *rpc_host = NULL, *rpc_port = NULL;
     XslTestnetMiningPeers mining_peers;
     int testnet_mining = 0;
 #else
@@ -940,6 +964,13 @@ int main(int argc, char **argv)
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
+        if (!strcmp(argv[i], "--rpc")) {
+            if (rpc_host || i + 1 == argc || !parse_rpc_address(argv[++i], &rpc_host, &rpc_port)) {
+                fputs("--rpc requires a literal loopback endpoint: 127.0.0.1:PORT or [::1]:PORT.\n", stderr);
+                return 2;
+            }
+            continue;
+        }
         int devnet_flag = !strcmp(argv[i], "--mine-devnet");
         int testnet_flag = !strcmp(argv[i], "--mine-testnet");
         if (devnet_flag || testnet_flag) {
@@ -1194,6 +1225,21 @@ int main(int argc, char **argv)
         fputs("Could not start the mining worker.\n", stderr);
         stopping = 1;
     }
+    XslRpc *rpc = NULL;
+    int rpc_failed = 0;
+    if (rpc_host && !stopping) {
+        char bound[6];
+        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, rpc_read_live, bound);
+        if (!rpc) {
+            fputs("Could not start local RPC or write its private cookie.\n", stderr);
+            rpc_failed = 1;
+            stopping = 1;
+        } else {
+            fprintf(stderr, "RPC listening on %s%s%s:%s.\n",
+                    strchr(rpc_host, ':') ? "[" : "", rpc_host,
+                    strchr(rpc_host, ':') ? "]" : "", bound);
+        }
+    }
 #endif
 #ifdef XSL_FOLLOW_ENABLED
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP);"
@@ -1251,6 +1297,7 @@ int main(int argc, char **argv)
     }
     close(listener);
 #ifdef XSL_FOLLOW_ENABLED
+    xsl_rpc_stop(rpc);
     xsl_node_miner_stop(miner);
     pthread_mutex_lock(&sessions_mutex);
     XslPeerInbox *closing = inbox;
@@ -1264,7 +1311,7 @@ int main(int argc, char **argv)
     xsl_peer_inbox_stop(closing);
 #endif
 #ifdef XSL_FOLLOW_ENABLED
-    return mining_failed ? 1 : 0;
+    return mining_failed || rpc_failed ? 1 : 0;
 #else
     return 0;
 #endif

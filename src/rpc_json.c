@@ -1,0 +1,177 @@
+#include "rpc_json.h"
+#include <stdint.h>
+#include <string.h>
+
+typedef struct { const unsigned char *p, *end; } Json;
+enum { DEPTH_MAX = 64 };
+enum Type { OBJECT, ARRAY, STRING, NUMBER, BOOLEAN, NULL_VALUE };
+
+static void ws(Json *j)
+{
+    while (j->p < j->end && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r'))
+        ++j->p;
+}
+
+static int take(Json *j, unsigned char byte)
+{
+    if (j->p == j->end || *j->p != byte) return 0;
+    ++j->p;
+    return 1;
+}
+
+static int digit(Json *j)
+{
+    return j->p < j->end && *j->p >= '0' && *j->p <= '9';
+}
+
+static int literal(Json *j, const char *s)
+{
+    size_t n = strlen(s);
+    if ((size_t)(j->end - j->p) < n || memcmp(j->p, s, n)) return 0;
+    j->p += n;
+    return 1;
+}
+
+static int hex4(Json *j, uint32_t *out)
+{
+    uint32_t n = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        if (j->p == j->end) return 0;
+        unsigned char c = *j->p++;
+        if (c >= '0' && c <= '9') n = 16*n + c-'0';
+        else if (c >= 'a' && c <= 'f') n = 16*n + 10 + c-'a';
+        else if (c >= 'A' && c <= 'F') n = 16*n + 10 + c-'A';
+        else return 0;
+    }
+    *out = n;
+    return 1;
+}
+
+/* Match ASCII identifiers after unescaping, while validating arbitrary
+ * UTF-8 JSON strings without allocating or copying them. */
+static int string(Json *j, char *out, size_t capacity)
+{
+    if (!take(j, '"')) return 0;
+    size_t written = 0;
+    while (j->p < j->end) {
+        uint32_t c = *j->p++;
+        if (c == '"') {
+            if (capacity) out[written < capacity ? written : capacity - 1] = 0;
+            return 1;
+        }
+        if (c < 0x20) return 0;
+        if (c == '\\') {
+            if (j->p == j->end) return 0;
+            c = *j->p++;
+            if (c == 'u') {
+                if (!hex4(j, &c)) return 0;
+                if (c >= 0xd800 && c <= 0xdbff) {
+                    uint32_t lo;
+                    if (!literal(j, "\\u") || !hex4(j, &lo) || lo < 0xdc00 || lo > 0xdfff)
+                        return 0;
+                    c = 0x10000 + ((c - 0xd800) << 10) + lo - 0xdc00;
+                } else if (c >= 0xdc00 && c <= 0xdfff) return 0;
+            } else if (!strchr("\"\\/bfnrt", (int)c) || !c) return 0;
+            else if (c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't') c = 1;
+        } else if (c >= 0x80) {
+            unsigned n = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 :
+                         c >= 0xf0 && c <= 0xf4 ? 3 : 0;
+            if (!n || (size_t)(j->end - j->p) < n ||
+                (c == 0xe0 && *j->p < 0xa0) || (c == 0xed && *j->p >= 0xa0) ||
+                (c == 0xf0 && *j->p < 0x90) || (c == 0xf4 && *j->p >= 0x90))
+                return 0;
+            while (n--) if ((*j->p++ & 0xc0) != 0x80) return 0;
+            c = 0x80;
+        }
+        if (written + 1 < capacity) out[written] = c && c < 128 ? (char)c : '\1';
+        ++written;
+    }
+    return 0;
+}
+
+static int number(Json *j)
+{
+    (void)take(j, '-');
+    if (!take(j, '0')) {
+        if (!digit(j)) return 0;
+        do { ++j->p; } while (digit(j));
+    }
+    if (take(j, '.')) {
+        if (!digit(j)) return 0;
+        do { ++j->p; } while (digit(j));
+    }
+    if (take(j, 'e') || take(j, 'E')) {
+        if (!take(j, '+')) (void)take(j, '-');
+        if (!digit(j)) return 0;
+        do { ++j->p; } while (digit(j));
+    }
+    return 1;
+}
+
+static int value(Json *j, unsigned depth, enum Type *type)
+{
+    if (!depth) return 0;
+    ws(j);
+    if (j->p == j->end) return 0;
+    unsigned char ch = *j->p;
+    switch (ch) {
+    case '{': case '[': {
+        int obj = ch == '{';
+        unsigned char end = obj ? '}' : ']';
+        *type = obj ? OBJECT : ARRAY;
+        ++j->p;
+        ws(j);
+        if (take(j, end)) return 1;
+        do {
+            ws(j);
+            if (obj) {
+                if (!string(j, NULL, 0)) return 0;
+                ws(j);
+                if (!take(j, ':')) return 0;
+            }
+            enum Type unused;
+            if (!value(j, depth - 1, &unused)) return 0;
+            ws(j);
+        } while (take(j, ','));
+        return take(j, end);
+    }
+    case '"': *type = STRING; return string(j, NULL, 0);
+    case 't': *type = BOOLEAN; return literal(j, "true");
+    case 'f': *type = BOOLEAN; return literal(j, "false");
+    case 'n': *type = NULL_VALUE; return literal(j, "null");
+    default: *type = NUMBER; return number(j);
+    }
+}
+
+XslRpcJson xsl_rpc_json_method(const unsigned char *bytes, size_t size)
+{
+    Json j = {bytes, bytes + size};
+    ws(&j);
+    if (!take(&j, '{')) return XSL_RPC_JSON_INVALID;
+    int method_seen = 0, params_seen = 0, params_ok = 1;
+    char method[10];
+    do {
+        char key[10];
+        ws(&j);
+        if (!string(&j, key, sizeof key)) return XSL_RPC_JSON_INVALID;
+        ws(&j);
+        if (!take(&j, ':')) return XSL_RPC_JSON_INVALID;
+        ws(&j);
+        if (!strcmp(key, "method")) {
+            if (method_seen++ || !string(&j, method, sizeof method)) return XSL_RPC_JSON_INVALID;
+        } else {
+            enum Type type;
+            if (!value(&j, DEPTH_MAX - 1, &type)) return XSL_RPC_JSON_INVALID;
+            if (!strcmp(key, "params")) {
+                if (params_seen++) return XSL_RPC_JSON_INVALID;
+                params_ok = type == OBJECT || type == NULL_VALUE;
+            }
+        }
+        ws(&j);
+    } while (take(&j, ','));
+    if (!take(&j, '}') || !method_seen) return XSL_RPC_JSON_INVALID;
+    ws(&j);
+    if (j.p != j.end) return XSL_RPC_JSON_INVALID;
+    if (!params_ok) return XSL_RPC_JSON_PARAMS;
+    return !strcmp(method, "info") ? XSL_RPC_JSON_INFO : XSL_RPC_JSON_UNKNOWN;
+}

@@ -20,6 +20,7 @@ void xsl_relay_set_endpoint(XslRelayPeer *, const XslNumericPeer *);
 int xsl_relay_endpoint_ready(const XslNumericPeer *);
 int xsl_relay_tip_to(const XslNumericPeer *, const XslIndexedHeader *);
 int xsl_relay_has_hello(void);
+size_t xsl_relay_connected(void);
 void xsl_relay_seen(XslRelayPeer *, uint64_t height);
 uint64_t xsl_relay_height(XslRelayPeer *);
 /* Wake the batch's source or all eligible downloaders after a body commit. */
