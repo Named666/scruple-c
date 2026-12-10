@@ -250,7 +250,11 @@ XslBlockStatus xsl_validate_block_body_checked(XslNetwork network, const uint8_t
                                       XslVerifySignature verify, void *sig_ctx,
                                       XslBlockDelta **out, int *conclusive_failure)
 {
+    /* Make failure atomic for callers: no stale delta may escape a rejected block. */
+    if (!out) return XSL_BLOCK_BACKEND;
+    *out = NULL;
     if (conclusive_failure) *conclusive_failure = 0;
+    if (!data || !accepted_id) return XSL_BLOCK_BACKEND;
     if (!height) return XSL_BLOCK_COINBASE;
     if (len > XSL_MAX_BLOCK_BYTES) return XSL_BLOCK_SIZE;
     const XslNetworkParams *params = xsl_network_params(network);
