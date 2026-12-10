@@ -87,8 +87,11 @@ static int bump_row(const char *name, char *save)
     XslBlockStatus validation;
     if (xsl_mempool_bump_prepare(XSL_DEVNET, raw, len, 4, bump_lookup, &f, &validation, &bump) !=
         XSL_MEMPOOL_ACCEPTED) return 0;
-    int capped = !strcmp(name, "rbf-capacity");
-    size_t cap = capped ? strlen(originals) / 2 : XSL_DEFAULT_MEMPOOL_BYTES;
+    int capped = !strncmp(name, "rbf-capacity", 12);
+    size_t digits = 0;
+    for (const char *cur = originals; capped && *cur; ++cur)
+        if (*cur != ',') ++digits;
+    size_t cap = capped ? digits / 2 : XSL_DEFAULT_MEMPOOL_BYTES;
     XslMempool *pool = xsl_mempool_new(XSL_DEVNET, cap, XSL_DEFAULT_MEMPOOL_TTL_SECONDS);
     if (!pool) { xsl_mempool_bump_free(bump); return 0; }
 
@@ -112,16 +115,25 @@ static int bump_row(const char *name, char *save)
     if (ok) {
         size_t before_bytes = xsl_mempool_bytes(pool);
         XslRbfOutcome result;
+        XslDsProofSummary alerts[2], stored[2];
         /* Commit before off-lock verification must be a non-mutating error. */
-        ok = xsl_mempool_bump_commit(pool, bump, 101, &result) == XSL_MEMPOOL_BACKEND &&
+        ok = xsl_mempool_bump_commit(pool, bump, 101, &result, alerts, 2) == XSL_MEMPOOL_BACKEND &&
              xsl_mempool_count(pool) == old_count && xsl_mempool_bytes(pool) == before_bytes &&
              xsl_mempool_bump_verify(bump, xsl_verify_signature_reference, NULL, &validation) ==
              XSL_MEMPOOL_ACCEPTED;
         if (ok) {
-            XslMempoolStatus status = xsl_mempool_bump_commit(pool, bump, 101, &result);
+            XslMempoolStatus status = xsl_mempool_bump_commit(pool, bump, 101, &result, alerts, 2);
+            size_t alert_count = xsl_mempool_dsproofs(pool, stored, 2);
+            if (alert_count != result.alert_count || alert_count > 2) ok = 0;
+            for (size_t i = 0; ok && i < alert_count; ++i) {
+                uint64_t height = alerts[i].point.height;
+                ok = height >= 1 && height <= old_count && height == stored[i].point.height &&
+                     !memcmp(ids[height - 1], alerts[i].original_id, XSL_HASH_SIZE) &&
+                     !memcmp(result.txid, alerts[i].conflicting_id, XSL_HASH_SIZE);
+            }
             XslMempoolTx first;
             if (status == XSL_MEMPOOL_ACCEPTED) {
-                ok = !capped && xsl_mempool_count(pool) == 1 && xsl_mempool_get(pool, 0, &first) &&
+                ok = ok && !capped && xsl_mempool_count(pool) == 1 && xsl_mempool_get(pool, 0, &first) &&
                      xsl_mempool_bytes(pool) == result.bytes && first.size == result.bytes &&
                      first.fee == result.fee && !memcmp(first.txid, result.txid, XSL_HASH_SIZE) &&
                      result.replaced_count == old_count;
@@ -131,10 +143,10 @@ static int bump_row(const char *name, char *save)
                     if (found > 0) xsl_mempool_snapshot_clear(&snap);
                     ok = found == 0 && !memcmp(ids[i], result.replaced[i], XSL_HASH_SIZE);
                 }
-                if (ok) printf("%s accept:%llu:%zu\n", name, (unsigned long long)result.fee,
+                if (ok) printf("%s accept:%llu:%zu", name, (unsigned long long)result.fee,
                                result.replaced_count);
             } else {
-                ok = (status == XSL_MEMPOOL_INVALID || (capped && status == XSL_MEMPOOL_FULL)) &&
+                ok = ok && (status == XSL_MEMPOOL_INVALID || (capped && status == XSL_MEMPOOL_FULL)) &&
                      result.replaced_count == 0 && xsl_mempool_count(pool) == old_count &&
                      xsl_mempool_bytes(pool) == before_bytes;
                 for (size_t i = 0; ok && i < old_count; ++i) {
@@ -148,8 +160,15 @@ static int bump_row(const char *name, char *save)
                                      result.rejection == XSL_RBF_ABSOLUTE ? "absolute" :
                                      result.rejection == XSL_RBF_OWNER ? "owner" :
                                      result.rejection == XSL_RBF_PROOF_SIGNATURE ? "signature" : NULL;
-                if (ok && reason) printf("%s reject:%s\n", name, reason);
+                if (ok && reason) printf("%s reject:%s", name, reason);
                 else ok = 0;
+            }
+            if (ok) {
+                putchar(':');
+                if (!alert_count) putchar('-');
+                for (size_t i = 0; i < alert_count; ++i)
+                    printf("%s%llu", i ? "," : "", (unsigned long long)alerts[i].point.height);
+                putchar('\n');
             }
         }
     }
@@ -190,7 +209,7 @@ static int dsproof_row(const char *name, char *save)
             XSL_MEMPOOL_ACCEPTED) goto done;
         XslRbfOutcome out;
         int ok = xsl_mempool_bump_verify(bump, xsl_verify_signature_reference, NULL, &validation) ==
-                 XSL_MEMPOOL_ACCEPTED && xsl_mempool_bump_commit(pool, bump, 101, &out) ==
+                 XSL_MEMPOOL_ACCEPTED && xsl_mempool_bump_commit(pool, bump, 101, &out, NULL, 0) ==
                  XSL_MEMPOOL_ACCEPTED && out.replaced_count == 1;
         xsl_mempool_bump_free(bump);
         if (!ok) goto done;

@@ -217,6 +217,10 @@ def main(rust, binary, sync):
                     rust, binary, sync], check=True, timeout=180)
     subprocess.run([sys.executable, str(Path(__file__).with_name("dsproof_roundtrip.py")),
                     rust, binary, sync], check=True, timeout=240)
+    oracle = Path(rust).with_name("examples") / "c_parity_oracle"
+    if oracle.is_file():
+        subprocess.run([sys.executable, str(Path(__file__).with_name("scoped_bump_alert_roundtrip.py")),
+                        rust, binary, sync, str(oracle)], check=True, timeout=200)
     subprocess.run([sys.executable, str(Path(__file__).with_name("daemon_testnet_roundtrip.py")),
                     rust, binary], check=True, timeout=1850)
 

@@ -53,6 +53,11 @@ XslMempoolStatus xsl_mempool_commit(XslMempool *, XslMempoolPreflight *,
 void xsl_mempool_preflight_free(XslMempoolPreflight *);
 enum { XSL_MAX_TX_BUMP_BYTES = XSL_MAX_TRANSACTION_BYTES + 4096 * XSL_MAX_RBF_SHRINK_PROOFS };
 
+typedef struct {
+    XslOutPoint point;
+    XslHash original_id, conflicting_id;
+} XslDsProofSummary;
+
 typedef struct XslMempoolBump XslMempoolBump;
 typedef enum {
     XSL_RBF_NONE, XSL_RBF_RATE, XSL_RBF_ABSOLUTE, XSL_RBF_OWNER, XSL_RBF_PROOF_SIGNATURE
@@ -60,7 +65,7 @@ typedef enum {
 
 typedef struct {
     XslHash txid, replaced[XSL_MAX_TX_IO];
-    size_t bytes, replaced_count;
+    size_t bytes, replaced_count, alert_count;
     uint64_t fee, minimum_fee;
     XslBlockStatus validation;
     XslRbfRejection rejection;
@@ -74,19 +79,15 @@ XslMempoolStatus xsl_mempool_bump_prepare(XslNetwork, const uint8_t *, size_t,
  * invalid proof is ignored; only matched recipient proofs authorize shrink. */
 XslMempoolStatus xsl_mempool_bump_verify(XslMempoolBump *, XslVerifySignature, void *, XslBlockStatus *);
 /* Re-evaluate current conflicts under the pool lock and atomically publish
- * a verified replacement. Caller pins the exact active view used at prepare. */
+ * a verified replacement, or records scoped warnings up to alert_cap.
+ * Caller pins the exact active view used at prepare. */
 XslMempoolStatus xsl_mempool_bump_commit(XslMempool *, XslMempoolBump *,
-                                         uint64_t now, XslRbfOutcome *);
+                                         uint64_t now, XslRbfOutcome *, XslDsProofSummary *, size_t alert_cap);
 void xsl_mempool_bump_free(XslMempoolBump *);
 enum { XSL_MAX_DSPROOF_BYTES = XSL_MAX_TRANSACTION_BYTES + 128,
        XSL_MAX_DSPROOFS = 4096 };
 
 typedef struct XslPendingDsProof XslPendingDsProof;
-typedef struct {
-    XslOutPoint point;
-    XslHash original_id, conflicting_id;
-} XslDsProofSummary;
-
 /* Decode and resolve exact inputs in a stable active snapshot, then verify
  * signatures off-lock. The supplied verifier must enforce relay hints. */
 XslMempoolStatus xsl_mempool_dsproof_prepare(XslNetwork, const uint8_t *, size_t, uint64_t,

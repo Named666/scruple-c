@@ -41,7 +41,7 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(snapshots.join(";"));
     }
-    if mode == "rbf_policy_fixture" || mode == "dsproof_fixture" {
+    if matches!(mode, "rbf_policy_fixture" | "dsproof_fixture" | "rbf_network_fixture") {
         use scruple::crypto::{address_hash_from_pubkey, generate_keypair_from_seed, multisig_address_hash, sign_message};
         use scruple::types::{rbf_shrink_sighash, DoubleSpendProof, RbfShrinkProof, TxBump};
         let (sender, sender_secret) = generate_keypair_from_seed([0x42; 32]);
@@ -71,17 +71,24 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
             tx
         };
         let old_value = 99_990_000u64;
-        let multi = matches!(input, "absolute" | "multiset" | "multi_authorized");
+        let pressure = matches!(input, "capacity_pressure" | "capacity_missing_priority");
+        let multi = pressure || matches!(input, "absolute" | "multiset" | "multi_authorized" |
+                                           "multi_forged" | "mixed_priority");
         let old = signed(vec![point(1)], vec![pay(old_value)], &coins[..1]);
-        let second = signed(vec![point(2)], vec![pay(old_value)], &coins[1..]);
+        let second = signed(vec![point(2)], vec![pay(if pressure { 99_700_000 } else { old_value })],
+                            &coins[1..]);
         let old_id = old.txid();
         let second_id = second.txid();
         let (inputs, outputs, spent) = if input == "absolute" {
             (vec![point(1), point(2)], vec![pay(199_986_000)], &coins[..])
-        } else if matches!(input, "multiset" | "multi_authorized") {
+        } else if matches!(input, "multiset" | "multi_authorized" | "multi_forged") {
             (vec![point(1), point(2)],
              vec![pay(old_value),
                   Output::new_v1(sender_hash, 99_950_000)], &coins[..])
+        } else if input == "mixed_priority" {
+            (vec![point(1), point(2)], vec![Output::new_v1(sender_hash, 199_950_000)], &coins[..])
+        } else if pressure {
+            (vec![point(1)], vec![pay(49_975_000), Output::new_v1(sender_hash, 49_975_000)], &coins[..1])
         } else if matches!(input, "preserved" | "capacity") {
             (vec![point(1), point(2)],
              vec![pay(old_value),
@@ -92,9 +99,9 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
             (vec![point(1)], vec![pay(value)], &coins[..1])
         };
         let tx = signed(inputs, outputs, spent);
-        let proof_id = if matches!(input, "wrong_old" | "multi_authorized") { second_id } else { old_id };
+        let proof_id = if matches!(input, "wrong_old" | "multi_authorized" | "multi_forged") { second_id } else { old_id };
         let proof = || {
-            let digest_id = if input == "forged" { [0x45; 32] } else { tx.txid() };
+            let digest_id = if matches!(input, "forged" | "multi_forged" | "mixed_priority" | "capacity_pressure") { [0x45; 32] } else { tx.txid() };
             let message = rbf_shrink_sighash(&proof_id, &digest_id);
             if multisig {
                 let a = sign_message(&cosigners[0].1, &message).unwrap();
@@ -113,7 +120,7 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
                 pubkey: key, sig: sign_message(secret, &message).unwrap(),
             } }
         };
-        let shrink_proofs = if matches!(input, "missing" | "preserved" | "capacity") {
+        let shrink_proofs = if matches!(input, "missing" | "preserved" | "capacity" | "capacity_missing_priority") {
             vec![]
         } else { vec![proof()] };
         let bump = TxBump { tx, shrink_proofs };
@@ -153,6 +160,9 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
                 hex::encode(coins[0].txid), hex::encode(coins[1].txid), first, replacement,
                 hex::encode(proof.to_bytes())));
         }
+        if input == "capacity" || pressure {
+            chain.set_max_mempool_bytes(chain.mempool_bytes());
+        }
         let expected = match chain.add_rbf_bump(bump.clone()) {
             Ok((_, fee, replaced)) => {
                 for id in &replaced { assert!(!chain.mempool_contains(id)); }
@@ -162,7 +172,8 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
                 assert!(chain.mempool_contains(&old_id));
                 if multi { assert!(chain.mempool_contains(&second_id)); }
                 let message = err.to_string();
-                let reason = if message.contains("fee rate too low") { "rate" }
+                let reason = if matches!(err, scruple::chain::ChainError::MempoolFull) { "capacity" }
+                    else if message.contains("fee rate too low") { "rate" }
                     else if message.contains("transaction fee too low") { "absolute" }
                     else if message.contains("owner shrink proof") { "owner" }
                     else if message.contains("SQIsign") { "signature" }
@@ -172,6 +183,20 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         };
         let initial = if multi { format!("{},{}", hex::encode(old.to_bytes()), hex::encode(second.to_bytes())) }
             else if input == "no_conflict" { "-".into() } else { hex::encode(old.to_bytes()) };
+        let mut warnings = chain.dsproofs();
+        warnings.sort_by_key(|proof| proof.outpoint.height);
+        if mode == "rbf_network_fixture" {
+            let blocks: Vec<_> = (1..=3).map(|h| hex::encode(chain.get_block_by_height(h)
+                .unwrap().to_bytes())).collect();
+            let alerts: Vec<_> = warnings.iter().map(|proof| hex::encode(proof.to_bytes())).collect();
+            return Ok(format!("{} {} {} {} {} {} {} {}", hex::encode(chain.tip_hash()),
+                blocks.join(","), hex::encode(old_id), hex::encode(second_id),
+                hex::encode(bump.tx.txid()), initial,
+                hex::encode(bump.to_bytes()), alerts.join(",")));
+        }
+        let heights = warnings.iter().map(|proof| proof.outpoint.height.to_string())
+            .collect::<Vec<_>>().join(",");
+        let expected = format!("{expected}:{}", if heights.is_empty() { "-" } else { &heights });
         return Ok(format!("{} {} {} {} {} {}", expected, hex::encode(sender_hash), hex::encode(coins[0].txid),
             hex::encode(coins[1].txid), initial, hex::encode(bump.to_bytes())));
     }

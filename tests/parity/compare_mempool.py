@@ -54,14 +54,13 @@ def main():
     print("C mempool validation, insertion, duplicate handling, and byte accounting match Rust.")
     bump_cases = ("authorized", "multisig_authorized", "multisig_forged",
                   "missing", "forged", "wrong_owner", "wrong_old", "rate",
-                  "absolute", "multiset", "multi_authorized", "preserved", "no_conflict", "capacity")
+                  "absolute", "multiset", "multi_forged", "mixed_priority", "multi_authorized",
+                  "preserved", "no_conflict", "capacity", "capacity_pressure",
+                  "capacity_missing_priority")
     rows = run(rust, [f"rbf_policy_fixture {name}" for name in bump_cases])
     requests, expected = [], []
     for name, row in zip(bump_cases, rows, strict=True):
         reference, fixture = row.split(" ", 1)
-        if name == "capacity":
-            assert reference.startswith("accept:")  # Rust fixture has its default byte budget.
-            reference = "reject:capacity"
         requests.append(f"rbf-{name} {fixture}")
         expected.append(f"rbf-{name} {reference}")
     actual = run(c_probe, requests)
