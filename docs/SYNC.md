@@ -86,6 +86,9 @@ block responses include retained active or validated side-branch bodies.
 Each connection applies Rust-aligned request ceilings in rolling 10-second
 windows: 32 header requests, 512 block requests, and 8 peer-list requests.
 Requests over the limit are ignored for the remainder of that window.
+The daemon serves up to 128 simultaneous inbound sessions, with at most four
+from one remote IP. Each session runs independently and opens its own SQLite
+store handle; reaching either cap causes new connections to be closed.
 
 ```sh
 SQLITE_INCLUDE_DIR=/path/to/sqlite/include \
@@ -111,10 +114,7 @@ entries, with the most recently supplied peers returned first. Hostnames are
 discarded. The cache supplies connection hints only: this command does not
 dial them, check their health, score or ban them, or save connection outcomes.
 
-This development step serves one peer at a time and exposes only already
-stored data. It does not yet validate inbound blocks, accept or relay
-transactions, maintain peer sessions concurrently, discover peers
-automatically, score or ban peers, or persist peer health/ban metadata. Keep
-the listener on an isolated network until those controls and Rust
-interoperability coverage are complete. The existing outbound `sync` command
-remains separate.
+This development step exposes only already stored chain data. It does not yet
+validate inbound blocks, accept or relay transactions, dial discovered peers,
+discover peers automatically, score or ban peers, or persist peer health/ban
+metadata. The existing outbound `sync` command remains separate.
