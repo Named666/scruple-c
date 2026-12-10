@@ -41,6 +41,40 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(snapshots.join(";"));
     }
+    if mode == "rbf_signed_fixture" {
+        use scruple::crypto::{address_hash_from_pubkey, generate_keypair_from_seed, sign_message};
+        use scruple::types::{rbf_shrink_sighash, RbfShrinkProof, TxBump};
+
+        let (sender, sender_secret) = generate_keypair_from_seed([0x42; 32]);
+        let (recipient, recipient_secret) = generate_keypair_from_seed([0x43; 32]);
+        let received_by = address_hash_from_pubkey(&recipient);
+        let consumed = Utxo {
+            txid: [0x55; 32],
+            output: Output::new_v1(address_hash_from_pubkey(&sender), 50_000),
+            is_coinbase: false,
+        };
+        let signed = |amount| {
+            let mut tx = Transaction {
+                coinbase_height: None,
+                inputs: vec![OutPoint { height: 1, tx_index: 0, out_index: 0 }],
+                outputs: vec![Output::new_v1(received_by, amount)],
+                auth: Vec::new(),
+            };
+            let sig = sign_message(&sender_secret, &tx.sighash(std::slice::from_ref(&consumed)))
+                .expect("sign replacement spend");
+            tx.auth.push(TxAuth::SingleSig { pubkey: sender.clone(), sig });
+            tx
+        };
+        let old = signed(45_000);
+        let tx = signed(35_000);
+        let old_txid = old.txid();
+        let sig = sign_message(&recipient_secret, &rbf_shrink_sighash(&old_txid, &tx.txid()))
+            .expect("sign recipient authorization");
+        let bump = TxBump { tx, shrink_proofs: vec![RbfShrinkProof {
+            old_txid, auth: TxAuth::SingleSig { pubkey: recipient, sig }
+        }] };
+        return Ok(format!("{} {}", hex::encode(old.to_bytes()), hex::encode(bump.to_bytes())));
+    }
     if mode == "mempool_fixture" {
         use std::collections::HashMap;
         let (amount_in, amount_out, output_count, coinbase, found) = match input {
@@ -220,6 +254,19 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "bump" => {
+            use scruple::types::{rbf_shrink_sighash, TxBump};
+            let bump = TxBump::from_bytes(&buf)?;
+            let id = bump.tx.txid();
+            let mut result = format!("{} {} {}", bump.tx.to_bytes().len(), bump.shrink_proofs.len(),
+                                     hex::encode(id));
+            for proof in &bump.shrink_proofs {
+                let raw = proof.to_bytes();
+                result.push_str(&format!(" {}:{}:{}", hex::encode(proof.old_txid),
+                    hex::encode(rbf_shrink_sighash(&proof.old_txid, &id)), hex::encode(&raw[32..])));
+            }
+            result
+        },
         "sqi_pairing" => {
             use sqisign_rs::Level1;
             use sqisign_verify::ec::{basis::ec_curve_to_basis_2f_from_hint, EcCurve, MAX_ORDER_WORDS};

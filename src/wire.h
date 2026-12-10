@@ -19,7 +19,7 @@ typedef struct {
     uint64_t nonce;
 } XslHeader;
 
-enum { XSL_MAX_TX_IO = 1024, XSL_SQISIGN_KEY_BYTES = 83, XSL_SQISIGN_SIG_BYTES = 176 };
+enum { XSL_MAX_RBF_SHRINK_PROOFS = 4, XSL_MAX_TX_IO = 1024, XSL_SQISIGN_KEY_BYTES = 83, XSL_SQISIGN_SIG_BYTES = 176 };
 
 typedef struct {
     uint64_t height;
@@ -44,6 +44,18 @@ typedef struct {
     size_t tx_count;
 } XslBlockWire;
 
+typedef struct {
+    uint8_t old_txid[32];
+    const uint8_t *auth; /* Borrowed canonical TxAuth, including its version tag. */
+    size_t auth_len;
+} XslRbfShrinkProof;
+
+typedef struct {
+    XslTxWire tx;
+    size_t tx_len, proof_count;
+    XslRbfShrinkProof proofs[XSL_MAX_RBF_SHRINK_PROOFS];
+} XslTxBumpWire;
+
 /* Wire syntax only, NOT consensus verification. No allocations or I/O.
  * Input must describe len readable bytes (NULL is permitted for length zero).
  * Successful decodes consume the full span. Output is unchanged on failure. */
@@ -52,6 +64,9 @@ XslWireStatus xsl_varint_decode(const uint8_t *data, size_t len, uint64_t *out);
 void xsl_header_encode(const XslHeader *header, uint8_t out[static XSL_HEADER_SIZE]);
 XslWireStatus xsl_header_decode(const uint8_t *data, size_t len, XslHeader *out);
 XslWireStatus xsl_tx_inspect(const uint8_t *data, size_t len, XslTxWire *out);
+/* Layout only; callers must enforce envelope byte limits, ownership signatures,
+ * conflicts, replacement policy and fee checks before using a bump. */
+XslWireStatus xsl_tx_bump_inspect(const uint8_t *data, size_t len, XslTxBumpWire *out);
 XslWireStatus xsl_block_inspect(const uint8_t *data, size_t len, XslBlockWire *out);
 
 #endif

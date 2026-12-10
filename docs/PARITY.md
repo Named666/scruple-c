@@ -203,3 +203,8 @@ passed 129 of 130; `template_timestamp_guard_and_mine_wait_under_future_mtp`
 failed its live-clock boundary assertion, then passed in isolation. That
 rerun is not a clean full-suite result. Rust integration and GUI tests are not
 counted as checked here.
+
+The wire differential also checks off-chain `TxBump` bundles and the
+`scruple-rbf-shrink-v1` digest, including a genuine Rust-signed ownership
+proof. The C decoder does not admit or relay replacements; `bump_tx`
+policy and P2P relay remain open.

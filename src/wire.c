@@ -222,6 +222,27 @@ XslWireStatus xsl_tx_inspect(const uint8_t *data, size_t len, XslTxWire *out)
     return xsl_read_tx_fields(data, len, NULL, out);
 }
 
+XslWireStatus xsl_tx_bump_inspect(const uint8_t *data, size_t len, XslTxBumpWire *out)
+{
+    Reader r = {data, len, 0, XSL_WIRE_OK};
+    XslTxBumpWire draft = {0};
+    draft.tx = read_tx(&r, NULL);
+    draft.tx_len = r.pos;
+    draft.proof_count = (size_t)read_varint(&r, XSL_MAX_RBF_SHRINK_PROOFS);
+    for (size_t i = 0; i < draft.proof_count && r.error == XSL_WIRE_OK; ++i) {
+        XslRbfShrinkProof *p = &draft.proofs[i];
+        const uint8_t *old = take(&r, sizeof p->old_txid);
+        if (!old) break;
+        memcpy(p->old_txid, old, sizeof p->old_txid);
+        size_t start = r.pos;
+        read_auth(&r, NULL);
+        p->auth = data + start;
+        p->auth_len = r.pos - start;
+    }
+    if (finish(&r) == XSL_WIRE_OK) *out = draft;
+    return r.error;
+}
+
 XslWireStatus xsl_block_count_prefix(const uint8_t *bytes, size_t len, size_t *count)
 {
     Reader r = {bytes, len, 0, XSL_WIRE_OK};
