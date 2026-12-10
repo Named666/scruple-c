@@ -73,8 +73,9 @@ int main(int argc, char **argv)
     if (wallet_bip39) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
-                       "src/bip39.c", "tests/parity/wallet_bip39_probe.c", "-lcrypto",
-                       "-o", "build/wallet-bip39-probe");
+                       "-Ivendor/utf8proc", "src/bip39.c",
+                       "vendor/utf8proc/utf8proc.c", "tests/parity/wallet_bip39_probe.c",
+                       "-lcrypto", "-o", "build/wallet-bip39-probe");
         if (!nob_cmd_run(&cmd)) return 1;
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
