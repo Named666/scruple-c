@@ -12,6 +12,9 @@ typedef struct XslFollow XslFollow;
  * HELLO completed, and must not close the socket. Context lives until stop. */
 typedef int (*XslFollowSession)(int fd, const char *host, const char *port, void *context);
 XslFollow *xsl_follow_start(const XslFollowPeer *, size_t, XslFollowSession, void *context);
+/* Add a discovered endpoint if it is not already managed and an outbound
+ * slot remains. Returns nonzero for an existing or newly scheduled endpoint. */
+int xsl_follow_add(XslFollow *, const XslFollowPeer *);
 void xsl_follow_stop(XslFollow *);
 
 #endif
