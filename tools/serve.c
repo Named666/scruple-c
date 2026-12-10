@@ -977,6 +977,83 @@ static const char *rpc_submit_tx(XslNetwork net, XslStore *store, const uint8_t 
     }
 }
 
+static const XslBlockEvents block_events = {
+    xsl_relay_tip, prune_after_tip, requeue_detached
+};
+
+static const char *submitted_header_error(XslHeaderStatus status)
+{
+    switch (status) {
+    case XSL_HEADER_PARENT: return "unknown parent block";
+    case XSL_HEADER_NETWORK: return "unsupported network";
+    case XSL_HEADER_VERSION: return "invalid block header version";
+    case XSL_HEADER_HISTORY: return "could not resolve block header history";
+    case XSL_HEADER_TIME: return "invalid timestamp";
+    case XSL_HEADER_BITS: return "unexpected target_bits";
+    case XSL_HEADER_LOW_WORK: return "invalid RandomX proof-of-work";
+    case XSL_HEADER_RESOURCE: return "RandomX or storage resource unavailable";
+    case XSL_HEADER_OK: return NULL;
+    }
+    return "invalid block header";
+}
+
+static const char *rpc_submit_block(XslNetwork net, XslStore *store, XslProof **proof,
+                                      const uint8_t *bytes, size_t size, const XslBlockWire *block,
+                                      XslIndexedHeader *accepted, int *became_tip)
+{
+    static const char unavailable[] = "Could not read block chain state";
+    if (!xsl_store_read_begin(store)) return unavailable;
+    XslHash id;
+    xsl_header_id(&block->header, id);
+    const char *failure = unavailable;
+    int invalid = xsl_store_invalid_header(store, id);
+    int prior = xsl_store_invalid_header(store, block->header.prev_hash);
+    int duplicate = xsl_store_has_block(store, id);
+    int parent = xsl_store_has_block(store, block->header.prev_hash);
+    XslHeaderContext context;
+    int known = 0;
+    if (invalid < 0 || prior < 0 || duplicate < 0 || parent < 0) goto lookup_done;
+    if (invalid) failure = "invalid block: block was previously marked invalid";
+    else if (prior) failure = "invalid block: block builds on an invalidated ancestor";
+    else if (duplicate) failure = "block already known";
+    else if (!parent) failure = "unknown parent block";
+    else {
+        known = xsl_store_header(store, id, accepted);
+        if (known) failure = NULL;
+        else {
+            time_t now = time(NULL);
+            if (now >= 0)
+                failure = submitted_header_error(xsl_check_header_context(
+                    net, &block->header, (uint64_t)now, xsl_store_header, store, &context));
+        }
+    }
+lookup_done:
+    if (!xsl_store_read_end(store)) return unavailable;
+    if (failure) return failure;
+    /* Resolve seed and ancestry in one snapshot, but never retain that
+     * snapshot during RandomX. The writer rechecks header/parent eligibility. */
+    if (!known) {
+        if (!*proof) *proof = xsl_proof_create();
+        if (!*proof) return "RandomX resource unavailable";
+        XslProofStatus pow = xsl_proof_verify(*proof, context.seed, &block->header);
+        if (pow == XSL_PROOF_TOO_HIGH) return "invalid RandomX proof-of-work";
+        if (pow != XSL_PROOF_VALID) return "RandomX resource unavailable";
+        *accepted = context.entry;
+    }
+    XslBlockStatus body = XSL_BLOCK_BACKEND;
+    XslStoreStatus result = xsl_node_commit_block(net, store, accepted, bytes, size, 0, 1,
+                                                  &block_events, &body, became_tip);
+    if (result == XSL_STORE_OK) return NULL;
+    if (result == XSL_STORE_DUPLICATE) return "block already known";
+    if (result == XSL_STORE_STALE) return "unknown parent block";
+    if (result == XSL_STORE_INVALID_HEADER) return "invalid block: invalidated header or ancestor";
+    if (result != XSL_STORE_BODY) return "Could not commit block";
+    if (body == XSL_BLOCK_MERKLE) return "merkle root mismatch";
+    if (body == XSL_BLOCK_COINBASE && !block->tx_count) return "invalid coinbase: block has no transactions";
+    if (body == XSL_BLOCK_DUPLICATE_TX) return "invalid transaction: duplicate txid in block";
+    return "invalid block: body validation failed";
+}
+
 static int rpc_read_pool(XslStore *store, uint64_t next_height, XslMempoolSummary **rows,
                           size_t *count, size_t *bytes)
 {
@@ -1364,8 +1441,7 @@ int main(int argc, char **argv)
         xsl_mempool_free(mempool);
         return 2;
     }
-    inbox = xsl_peer_inbox_start(net, argv[2], xsl_relay_tip, xsl_relay_progress,
-                                 prune_after_tip, requeue_detached);
+    inbox = xsl_peer_inbox_start(net, argv[2], block_events, xsl_relay_progress);
     if (!inbox) {
         fputs("Could not start inbound block validation.\n", stderr);
         close(listener);
@@ -1400,7 +1476,7 @@ int main(int argc, char **argv)
     int rpc_failed = 0;
     if (rpc_host && !stopping) {
         char bound[6];
-        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx, bound);
+        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx, rpc_submit_block, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;

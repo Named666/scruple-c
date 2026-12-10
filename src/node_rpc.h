@@ -2,6 +2,7 @@
 #define SCRUPLE_NODE_RPC_H
 #include "mempool.h"
 #include "store.h"
+#include "proof.h"
 
 typedef struct XslRpc XslRpc;
 typedef size_t (*XslRpcPeerCount)(void);
@@ -11,12 +12,16 @@ typedef int (*XslRpcReadTx)(const XslHash, XslMempoolSnapshot *);
 typedef const char *(*XslRpcSubmitTx)(XslNetwork, XslStore *, const uint8_t *,
                                        size_t, int fast_fluff, XslHash, uint64_t *);
 
+typedef const char *(*XslRpcSubmitBlock)(XslNetwork, XslStore *, XslProof **,
+                                          const uint8_t *, size_t, const XslBlockWire *,
+                                          XslIndexedHeader *, int *);
+
 /* Bind only literal loopback. Port zero is supported. A fresh private cookie
  * is atomically published before accepting requests. The worker owns its
  * SQLite handle and invokes read_pool within a committed read snapshot. */
 XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const char *port,
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcSubmitTx,
-                      char bound_port[6]);
+                      XslRpcSubmitBlock, char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 
 #endif

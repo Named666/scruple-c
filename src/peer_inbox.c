@@ -40,34 +40,42 @@ struct XslPeerInbox {
     XslNetwork network;
     XslStore *store;
     XslProof *proof;
-    XslCommittedTip on_tip;
+    XslBlockEvents events;
     XslInboxProgress on_progress;
-    XslActiveChanged active_changed;
-    XslCommittedReorg on_reorg;
 };
+
+XslStoreStatus xsl_node_commit_block(XslNetwork net, XslStore *store, const XslIndexedHeader *checked,
+                                     const uint8_t *bytes, size_t len, uint64_t origin, int local,
+                                     const XslBlockEvents *events, XslBlockStatus *body,
+                                     int *became_tip)
+{
+    *became_tip = 0;
+    XslDisconnectedBranch detached;
+    XslStoreStatus status = xsl_store_submit_tracked(store, checked, bytes, len,
+                                                    xsl_verify_signature_reference,
+                                                    NULL, body, became_tip, &detached);
+    if (status != XSL_STORE_OK || !*became_tip) return status;
+    if (events->active_changed) events->active_changed(store);
+    XslIndexedHeader head;
+    if (events->on_tip && (local || (xsl_store_best_header(store, &head, NULL) &&
+                                     checked->height >= head.height)))
+        events->on_tip(origin, checked);
+    if (events->on_reorg && detached.previous_tip.height)
+        events->on_reorg(net, store, &detached);
+    return status;
+}
 
 static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHeader *checked)
 {
-    int became_tip = 0;
-    XslDisconnectedBranch detached;
-    XslStoreStatus status = xsl_store_submit_tracked(inbox->store, checked, candidate.bytes,
-                                                    candidate.len, xsl_verify_signature_reference,
-                                                    NULL, NULL, &became_tip, &detached);
+    int became_tip;
+    XslStoreStatus status = xsl_node_commit_block(inbox->network, inbox->store, checked,
+        candidate.bytes, candidate.len, candidate.origin, 0, &inbox->events, NULL, &became_tip);
     if (status == XSL_STORE_OK && inbox->on_progress)
         inbox->on_progress(candidate.origin, NULL, 0, 0);
-    if (status == XSL_STORE_OK && became_tip) {
-        if (inbox->active_changed) inbox->active_changed(inbox->store);
+    if (status == XSL_STORE_OK && became_tip)
         fprintf(stderr, "Accepted announced block at height %" PRIu64 ".\n", checked->height);
-        XslIndexedHeader head;
-        /* Match Rust: don't push historical sync blocks ahead of best headers. */
-        if (inbox->on_tip && xsl_store_best_header(inbox->store, &head, NULL) &&
-            checked->height >= head.height)
-            inbox->on_tip(candidate.origin, checked);
-        if (inbox->on_reorg && detached.previous_tip.height)
-            inbox->on_reorg(inbox->network, inbox->store, &detached);
-    } else if (status == XSL_STORE_IO) {
+    else if (status == XSL_STORE_IO)
         fputs("Could not persist announced block.\n", stderr);
-    }
 }
 
 /* Ordered by height; equal-height arrivals keep their existing priority. */
@@ -203,17 +211,14 @@ static void *consume(void *opaque)
     return NULL;
 }
 
-XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslCommittedTip on_tip,
-                                   XslInboxProgress on_progress, XslActiveChanged active_changed,
-                                   XslCommittedReorg on_reorg)
+XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslBlockEvents events,
+                                   XslInboxProgress on_progress)
 {
     XslPeerInbox *inbox = calloc(1, sizeof *inbox);
     if (!inbox) return NULL;
     inbox->network = net;
-    inbox->on_tip = on_tip;
+    inbox->events = events;
     inbox->on_progress = on_progress;
-    inbox->active_changed = active_changed;
-    inbox->on_reorg = on_reorg;
     if (xsl_store_open(database, net, &inbox->store) != XSL_STORE_OK) goto fail;
     inbox->proof = xsl_proof_create();
     if (!inbox->proof || pthread_mutex_init(&inbox->lock, NULL) != 0) goto fail;

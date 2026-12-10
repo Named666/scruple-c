@@ -51,6 +51,20 @@ resolve a side-fork spend against the active block at the same height.
 One committed read snapshot covers lookup and prevout resolution, and
 the response grows only as needed up to a fixed limit.
 
+### Submit a full block
+
+Send `{"method":"submit_block","params":{"block_hex":"<full block hex>"}}`
+to the authenticated loopback server. A block must be canonical, no more
+than 1 MB, and build on a full validated parent. The native node checks
+the header and proof of work, validates the body, and returns `height`,
+`hash`, and `became_tip` only after committing it. A valid losing block can
+be retained without changing the active chain. A winning block is
+announced before any newly readmitted spends from detached blocks.
+
+The RPC worker lazily owns a separate light-mode RandomX cache; it
+does not hold its chain snapshot during hashing. Some invalid-block
+error strings still differ from Rust.
+
 ### List active headers
 
 Send `{"method":"get_headers","params":{"from_height":0,"count":100}}`
@@ -139,3 +153,7 @@ also compares mempool metadata and totals with Rust before and after mining.
 `tests/p2p/reorg_mempool_roundtrip.py` compares a native reorg with Rust:
 a shared-ancestor spend is restored and re-announced after the new tip,
 while a spend using a detached-only input is not restored.
+
+`tests/p2p/submit_block_rpc_roundtrip.py` compares exact submission outcomes
+on Rust and C, and verifies that a separate official Rust peer adopts the
+native node's winning tip and UTXOs after a reorg.
