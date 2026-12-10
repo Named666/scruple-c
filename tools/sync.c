@@ -255,7 +255,7 @@ static int mine_once(XslNetwork net, XslStore *store, XslProof *proof,
     if (now < 0 || xsl_header_decode(raw, XSL_HEADER_SIZE, &header) != XSL_WIRE_OK ||
         xsl_verify_header(proof, net, &header, (uint64_t)now, xsl_store_header, store, &mined) != XSL_HEADER_OK ||
         memcmp(id, mined.id, 32) != 0 ||
-        xsl_store_connect(store, &mined, raw, len, xsl_verify_signature_reference, NULL, NULL) != XSL_STORE_OK) {
+        xsl_store_connect_mined(store, &mined, raw, len, xsl_verify_signature_reference, NULL, NULL) != XSL_STORE_OK) {
         fputs("Mined candidate failed local validation or its parent changed.\n", stderr);
         goto done;
     }

@@ -14,6 +14,7 @@ void xsl_relay_close(XslRelayPeer *);
 uint64_t xsl_relay_id(const XslRelayPeer *);
 int xsl_relay_wake_fd(const XslRelayPeer *);
 void xsl_relay_hello(XslRelayPeer *, uint64_t height);
+int xsl_relay_has_hello(void);
 void xsl_relay_seen(XslRelayPeer *, uint64_t height);
 uint64_t xsl_relay_height(XslRelayPeer *);
 /* Wake the batch's source or all eligible downloaders after a body commit. */

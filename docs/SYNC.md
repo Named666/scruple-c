@@ -196,7 +196,28 @@ loopback fixture, including learning a second peer and restoring the saved
 peer book after C restarts. Rust-equivalent seed-slot rotation, peer scoring,
 bans and public-network policy remain unimplemented.
 The node still serves its last validated tip when all peers are offline.
-Mining still runs separately; authenticated RPC remains unimplemented. Mainnet daemon mode remains disabled pending the public-testnet acceptance gate.
+Authenticated RPC remains unimplemented. Mainnet daemon mode remains disabled pending the public-testnet acceptance gate.
+
+### Bounded devnet daemon mining
+
+```sh
+build/scruple-c-node devnet devnet.sqlite3 127.0.0.1 18333 \
+  --sync-peer 127.0.0.1:28533 --mine-devnet "$PAYOUT_HASH" 2
+```
+
+Mining is off by default. The opt-in devnet worker waits for a P2P HELLO and
+a complete local best-header chain, then works on coinbase-only templates
+with its own store handle and RandomX cache. The count is 1–100 **committed**
+blocks; after that, only the worker stops. Shutdown and local tip changes
+cancel work; the writer transaction checks the parent and best-header tip
+again before accepting the result. Relay happens only after commit, through
+the existing session queues. No Rust RPC backs the worker.
+
+The differential test compares two live C announcements with the exact
+blocks and unspent outputs on a separate official Rust node's active chain.
+This private-devnet worker does not implement public/testnet daemon mining,
+mempool fee selection, parallel or full-memory mining, or pool support. Use
+`--mine-testnet-once` for the separately gated testnet command.
 
 ### Live block intake and relay
 

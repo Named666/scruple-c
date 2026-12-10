@@ -192,6 +192,11 @@ def main(rust, binary, sync):
                 assert proc.poll() is None
         peer_discovery(rust, binary, work)
     print("Persistent C node: one outbound session for catch-up and signed live relay, Rust producer restart, headers-only resume, and exact C/Rust consumer UTXOs.")
+    # Also exercise the native daemon's locally mined announcements through
+    # its normal CLI and compare the resulting active chain with Rust.
+    subprocess.run([sys.executable, str(Path(__file__).with_name("daemon_mining_roundtrip.py")),
+                    rust, binary], check=True, timeout=60)
+
 
 
 if __name__ == "__main__":

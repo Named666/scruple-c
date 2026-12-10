@@ -3,8 +3,9 @@
 
 #include <string.h>
 
-XslMineStatus xsl_mine_block(XslProof *proof, const XslHash seed, uint8_t *block,
-                            size_t len, uint64_t attempts, XslHash id)
+XslMineStatus xsl_mine_block_cancellable(XslProof *proof, const XslHash seed, uint8_t *block,
+                                        size_t len, uint64_t attempts, XslHash id,
+                                        XslMiningCancel cancel, void *context)
 {
     XslHeader h;
     XslHash root, target, digest;
@@ -18,14 +19,22 @@ XslMineStatus xsl_mine_block(XslProof *proof, const XslHash seed, uint8_t *block
     /* The caller supplies a trusted node template. A matching root proves
      * integrity, not that all its transactions or its coinbase are valid. */
     for (uint64_t i = 0; i < attempts; ++i, ++h.nonce) {
+        if (cancel && cancel(context)) return XSL_MINE_CANCELLED;
         if (!xsl_proof_hash(proof, seed, &h, digest)) return XSL_MINE_RESOURCE;
         if (memcmp(digest, target, sizeof digest) <= 0) {
+            if (cancel && cancel(context)) return XSL_MINE_CANCELLED;
             xsl_header_encode(&h, block);
             xsl_header_id(&h, id);
             return XSL_MINE_FOUND;
         }
     }
     return XSL_MINE_EXHAUSTED;
+}
+
+XslMineStatus xsl_mine_block(XslProof *proof, const XslHash seed, uint8_t *block,
+                            size_t len, uint64_t attempts, XslHash id)
+{
+    return xsl_mine_block_cancellable(proof, seed, block, len, attempts, id, NULL, NULL);
 }
 
 size_t xsl_build_coinbase_template(const XslHeader *header, uint64_t height, uint8_t payout_version,

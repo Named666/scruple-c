@@ -6,7 +6,8 @@
 
 
 typedef enum {
-    XSL_MINE_FOUND, XSL_MINE_EXHAUSTED, XSL_MINE_BAD_TEMPLATE, XSL_MINE_RESOURCE
+    XSL_MINE_FOUND, XSL_MINE_EXHAUSTED, XSL_MINE_BAD_TEMPLATE, XSL_MINE_RESOURCE,
+    XSL_MINE_CANCELLED
 } XslMineStatus;
 
 /* Search at most attempts nonces starting at the supplied block's nonce.
@@ -15,6 +16,14 @@ typedef enum {
  * for branch, target, seed, and transaction consensus, not for wire validity. */
 XslMineStatus xsl_mine_block(XslProof *, const XslHash seed, uint8_t *block,
                             size_t len, uint64_t attempts, XslHash id);
+
+typedef int (*XslMiningCancel)(void *context);
+
+/* Poll before each hash and again before publishing a winning nonce. The
+ * callback runs on the mining thread and must not modify the template. */
+XslMineStatus xsl_mine_block_cancellable(XslProof *, const XslHash seed, uint8_t *block,
+                                        size_t len, uint64_t attempts, XslHash id,
+                                        XslMiningCancel cancel, void *context);
 
 enum { XSL_COINBASE_TEMPLATE_MAX = XSL_HEADER_SIZE + 1 + 1 + XSL_VARINT_MAX + 1 + 1 +
                                    XSL_HASH_SIZE + XSL_VARINT_MAX };

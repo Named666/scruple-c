@@ -69,6 +69,11 @@ int xsl_store_utxo(void *, const XslOutPoint *, XslUtxo *);
 XslStoreStatus xsl_store_connect(XslStore *, const XslIndexedHeader *,
                                  const uint8_t *, size_t, XslVerifySignature,
                                  void *, XslBlockStatus *);
+/* As connect, but require the active parent to also be the best verified
+ * header within the writer snapshot. Do not persist stale mined work. */
+XslStoreStatus xsl_store_connect_mined(XslStore *, const XslIndexedHeader *,
+                                      const uint8_t *, size_t, XslVerifySignature,
+                                      void *, XslBlockStatus *);
 /* Validate body on its own branch, storing it even if the current active tip
  * has more or equal work. A winning fork changes active state in one commit.
  * Like connect, accepts an already contextually verified header. */

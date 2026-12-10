@@ -311,6 +311,9 @@ def local_testnet(binary, solo, store, root):
     # nonce search is reproducible and does not touch the public chain.
     frame = subprocess.run([solo, "1796256300", "1", "testnet"], text=True,
                            capture_output=True, check=True, timeout=300).stdout.strip()
+    recovered = subprocess.run([solo, "cancel-fixture"], text=True,
+                               capture_output=True, timeout=30, check=True)
+    assert recovered.stdout.strip() == frame
     path = root / "testnet-1.bin"
     path.write_bytes(bytes.fromhex(frame))
     db = root / "testnet.sqlite3"

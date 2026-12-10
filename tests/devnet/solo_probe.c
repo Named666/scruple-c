@@ -1,5 +1,6 @@
 #include "mining.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -71,8 +72,70 @@ static int mine(XslProof *proof, ActiveHeaders *active, XslNetwork network, uint
     return fflush(stdout) != EOF;
 }
 
+static int cancel_after(void *context)
+{
+    unsigned *remaining = context;
+    if (!*remaining) return 1;
+    --*remaining;
+    return 0;
+}
+
+static int cancellation_fixture(void)
+{
+    ActiveHeaders active = {0};
+    const uint64_t timestamp = UINT64_C(1796256300);
+    assert(xsl_genesis_entry(XSL_TESTNET, &active.headers[active.len++]));
+    uint8_t raw[XSL_COINBASE_TEMPLATE_MAX], work[XSL_COINBASE_TEMPLATE_MAX];
+    XslHeaderContext ready;
+    XslHash payout, id, empty = {0};
+    memset(payout, 0x42, sizeof payout);
+    size_t len = xsl_prepare_coinbase_template(XSL_TESTNET, &active.headers[0], lookup,
+                                               &active, timestamp, 1, payout, raw, &ready);
+    assert(len > 0);
+    XslProof *proof = xsl_proof_create();
+    assert(proof);
+    ready.entry.header.nonce = 3046;
+    xsl_header_encode(&ready.entry.header, raw);
+
+    memcpy(work, raw, len);
+    memcpy(id, empty, sizeof id);
+    unsigned remaining = 0;
+    assert(xsl_mine_block_cancellable(NULL, ready.seed, work, len, 8, id, cancel_after,
+                                      &remaining) == XSL_MINE_CANCELLED);
+    assert(!memcmp(raw, work, len) && !memcmp(id, empty, sizeof id));
+
+    assert(xsl_mine_block(proof, ready.seed, work, len, 8, id) == XSL_MINE_FOUND);
+    XslHeader solved;
+    assert(xsl_header_decode(work, XSL_HEADER_SIZE, &solved) == XSL_WIRE_OK);
+    assert(solved.nonce > 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        /* First cancel between unsuccessful attempts, then cancel at the
+         * winning nonce before it becomes visible to the caller. */
+        XslHeader start = solved;
+        start.nonce -= 1 - i;
+        xsl_header_encode(&start, raw);
+        memcpy(work, raw, len);
+        memcpy(id, empty, sizeof id);
+        if (i == 0)
+            assert(xsl_mine_block(proof, ready.seed, work, len, 1, id) == XSL_MINE_EXHAUSTED);
+        remaining = 1;
+        assert(xsl_mine_block_cancellable(proof, ready.seed, work, len, 2, id, cancel_after,
+                                          &remaining) == XSL_MINE_CANCELLED);
+        assert(!memcmp(raw, work, len) && !memcmp(id, empty, sizeof id));
+    }
+    /* Return exact block bytes for comparison with the Rust node's active block. */
+    remaining = 2;
+    assert(xsl_mine_block_cancellable(proof, ready.seed, work, len, 1, id, cancel_after,
+                                      &remaining) == XSL_MINE_FOUND);
+    for (size_t i = 0; i < len; ++i) printf("%02x", (unsigned)work[i]);
+    putchar('\n');
+    xsl_proof_destroy(proof);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "cancel-fixture")) return cancellation_fixture();
     uintmax_t now, n;
     XslNetwork network = XSL_DEVNET;
     if (argc == 4 && !strcmp(argv[3], "testnet")) network = XSL_TESTNET;

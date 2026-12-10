@@ -242,6 +242,10 @@ int main(int argc, char **argv)
             if (node) {
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                                "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-c",
+                               "src/node_miner.c", "-o", "build/node-miner.o");
+                if (!nob_cmd_run(&cmd)) return 1;
+                nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                               "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-c",
                                "src/peer_follow.c", "-o", "build/peer-follow.o");
                 if (!nob_cmd_run(&cmd)) return 1;
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
@@ -254,12 +258,10 @@ int main(int argc, char **argv)
                 if (!nob_cmd_run(&cmd)) return 1;
             }
             if (sync || node) {
-                if (sync) {
-                    nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                                "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/mining.c",
                                "-o", "build/mining.o");
-                    if (!nob_cmd_run(&cmd)) return 1;
-                }
+                if (!nob_cmd_run(&cmd)) return 1;
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                                "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/peer_sync.c",
                                "-o", "build/peer-sync.o");
@@ -269,8 +271,8 @@ int main(int argc, char **argv)
                            "build/store-main.o", "build/store.o", "build/store-sqi.o",
                            "build/proof.o");
             if (sync || node) nob_cmd_append(&cmd, "build/peer-sync.o");
-            if (sync) nob_cmd_append(&cmd, "build/mining.o");
-            if (node) nob_cmd_append(&cmd, "build/peer-follow.o", "build/peer-inbox.o", "build/peer-relay.o");
+            if (sync || node) nob_cmd_append(&cmd, "build/mining.o");
+            if (node) nob_cmd_append(&cmd, "build/node-miner.o", "build/peer-follow.o", "build/peer-inbox.o", "build/peer-relay.o");
             nob_cmd_append(&cmd, "build/libscruple.a", rx_library, sqi_library,
                            sqlite_library, "-lm", "-o",
                            node_page_probe ? "build/node-page-probe" :

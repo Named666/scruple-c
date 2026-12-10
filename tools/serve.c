@@ -11,11 +11,13 @@
 #include "mempool.h"
 #include "sqi_verify_ref.h"
 #include "peer_sync.h"
+#include "node_miner.h"
 #endif
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -761,6 +763,29 @@ typedef struct {
     const char *database, *external_addr, *listen_port;
 } OutboundContext;
 
+static int read_mining_hash(const char *text, XslHash out)
+{
+    static const char digits[] = "0123456789abcdef";
+    if (strlen(text) != 2 * XSL_HASH_SIZE) return 0;
+    for (size_t i = 0; i < XSL_HASH_SIZE; ++i) {
+        const char *a = strchr(digits, text[2 * i]);
+        const char *b = strchr(digits, text[2 * i + 1]);
+        if (!a || !b) return 0;
+        out[i] = (uint8_t)((a - digits) * 16 + (b - digits));
+    }
+    return 1;
+}
+
+static void relay_mined(const XslIndexedHeader *block)
+{
+    char hash[2 * XSL_HASH_SIZE + 1];
+    for (size_t i = 0; i < XSL_HASH_SIZE; ++i)
+        (void)snprintf(hash + 2 * i, 3, "%02x", (unsigned)block->id[i]);
+    fprintf(stderr, "Mined devnet block %" PRIu64 " %s.\n", block->height, hash);
+    xsl_relay_tip(0, block);
+    xsl_relay_progress(0, NULL, 0, 0);
+}
+
 static int self_connection(int fd, const OutboundContext *ctx)
 {
     struct sockaddr_storage remote, local;
@@ -820,12 +845,15 @@ int main(int argc, char **argv)
     if (argc < 5 || !strcmp(argv[1], "mainnet")) {
         fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
                         " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
-                        " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]\n", argv[0]);
+                        " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
+                        " [--mine-devnet PAYOUT_HASH BLOCKS]\n", argv[0]);
         return 2;
     }
     XslFollowPeer upstream[XSL_FOLLOW_MAX], seeds[XSL_FOLLOW_SEEDS_MAX];
     size_t upstream_count = 0, seed_count = 0;
     int no_dns_seeds = 0;
+    XslHash mining_payout;
+    unsigned mining_blocks = 0;
 #else
     if (argc < 5) {
         fprintf(stderr, "Usage: %s mainnet|testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
@@ -850,6 +878,21 @@ int main(int argc, char **argv)
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
+        if (!strcmp(argv[i], "--mine-devnet") && !mining_blocks && i + 2 < argc) {
+            const char *count = argv[i + 2];
+            errno = 0;
+            unsigned long n = strtoul(count, NULL, 10);
+            if (net != XSL_DEVNET || !read_mining_hash(argv[i + 1], mining_payout) ||
+                !*count || strspn(count, "0123456789") != strlen(count) ||
+                errno || n == 0 || n > 100) {
+                fputs("--mine-devnet requires devnet, a 64-digit payout hash and 1 to 100 blocks.\n",
+                      stderr);
+                return 2;
+            }
+            mining_blocks = (unsigned)n;
+            i += 2;
+            continue;
+        }
         if (!strcmp(argv[i], "--no-dns-seeds")) {
             no_dns_seeds = 1;
             continue;
@@ -1030,6 +1073,14 @@ int main(int argc, char **argv)
     pthread_mutex_lock(&follow_manager_mutex);
     follow_manager = manager;
     pthread_mutex_unlock(&follow_manager_mutex);
+    XslNodeMiner *miner = mining_blocks ?
+        xsl_node_miner_start(argv[2], mining_payout, mining_blocks, xsl_relay_has_hello, relay_mined) :
+        NULL;
+    int mining_failed = mining_blocks && !miner;
+    if (mining_failed) {
+        fputs("Could not start the devnet mining worker.\n", stderr);
+        stopping = 1;
+    }
 #endif
 #ifdef XSL_FOLLOW_ENABLED
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP);"
@@ -1087,6 +1138,7 @@ int main(int argc, char **argv)
     }
     close(listener);
 #ifdef XSL_FOLLOW_ENABLED
+    xsl_node_miner_stop(miner);
     pthread_mutex_lock(&sessions_mutex);
     XslPeerInbox *closing = inbox;
     inbox = NULL;
@@ -1098,6 +1150,9 @@ int main(int argc, char **argv)
     if (closing_manager) xsl_follow_stop(closing_manager);
     xsl_peer_inbox_stop(closing);
 #endif
+#ifdef XSL_FOLLOW_ENABLED
+    return mining_failed ? 1 : 0;
+#else
     return 0;
+#endif
 }
-

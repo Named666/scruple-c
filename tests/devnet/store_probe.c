@@ -53,6 +53,17 @@ static int eligibility(const char *path)
     assert(xsl_store_add_header(s, &descendant, NULL) == XSL_STORE_OK);
     assert(xsl_store_add_header(s, &good, NULL) == XSL_STORE_OK);
     assert(xsl_store_best_header(s, &best, NULL) && !memcmp(descendant.id, best.id, 32));
+    /* The active parent is still genesis. A second writer advanced only the
+     * verified best-header chain, so locally solved work must not commit. */
+    {
+        XslStore *miner = NULL;
+        assert(xsl_store_open(path, XSL_DEVNET, &miner) == XSL_STORE_OK);
+        assert(xsl_store_connect_mined(miner, &good, good_wire, good_len, NULL, NULL, NULL)
+               == XSL_STORE_STALE);
+        assert(xsl_store_tip(miner, &best) && !memcmp(best.id, genesis.id, XSL_HASH_SIZE));
+        assert(xsl_store_has_block(miner, good.id) == 0);
+        xsl_store_close(miner);
+    }
     XslBlockStatus why;
     memcpy(other, bad_wire, bad_len);
     other[bad_len] = 0;

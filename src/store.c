@@ -981,19 +981,38 @@ static XslStoreStatus promote_body(XslStore *s, const XslIndexedHeader *h, XslSt
     return XSL_STORE_OK;
 }
 
-XslStoreStatus xsl_store_connect(XslStore *s, const XslIndexedHeader *h,
-                                 const uint8_t *data, size_t len, XslVerifySignature verify,
-                                 void *ctx, XslBlockStatus *body_status)
+static XslStoreStatus connect_block(XslStore *s, const XslIndexedHeader *h,
+                                    const uint8_t *data, size_t len, XslVerifySignature verify,
+                                    void *ctx, XslBlockStatus *body_status, int require_synced)
 {
     if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
     XslStoreStatus eligible = header_eligible(s, h);
     if (eligible != XSL_STORE_OK) return finish(s, eligible);
     XslIndexedHeader tip;
     if (!xsl_store_tip(s, &tip)) return finish(s, XSL_STORE_IO);
+    if (require_synced) {
+        XslIndexedHeader best;
+        if (!xsl_store_best_header(s, &best, NULL)) return finish(s, XSL_STORE_IO);
+        if (memcmp(tip.id, best.id, XSL_HASH_SIZE) != 0) return finish(s, XSL_STORE_STALE);
+    }
     if (memcmp(h->chain_work, tip.chain_work, 32) <= 0) return finish(s, XSL_STORE_STALE);
     int conclusive = 0;
     XslStoreStatus status = stage_extend(s, h, data, len, verify, ctx, body_status, &conclusive);
     return finish_body(s, h->id, promote_body(s, h, status), conclusive);
+}
+
+XslStoreStatus xsl_store_connect(XslStore *s, const XslIndexedHeader *h,
+                                 const uint8_t *data, size_t len, XslVerifySignature verify,
+                                 void *ctx, XslBlockStatus *body_status)
+{
+    return connect_block(s, h, data, len, verify, ctx, body_status, 0);
+}
+
+XslStoreStatus xsl_store_connect_mined(XslStore *s, const XslIndexedHeader *h,
+                                      const uint8_t *data, size_t len, XslVerifySignature verify,
+                                      void *ctx, XslBlockStatus *body_status)
+{
+    return connect_block(s, h, data, len, verify, ctx, body_status, 1);
 }
 
 XslStoreStatus xsl_store_disconnect(XslStore *s, const XslHash expected)
