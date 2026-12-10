@@ -141,20 +141,21 @@ serving limits apply. Header replies use one SQLite read snapshot, and
 block lookup searches active and side storage in one query, so a concurrent
 chain change cannot mix parts of two committed views within a reply.
 
-One background sync worker rotates between due peers using bounded rounds.
-It retries immediately on startup, after one second when more work remains,
-or after five seconds on a peer with no more work. Failed rounds back off
-for 30, 60, 120, 240, then 480 seconds, borrowing the failed-dial schedule
-from Rust v0.0.6. This is a polling implementation, not a port of Rust's
-long-lived outbound sessions, discovery, or bans. The same process
-keeps serving its last validated tip when all outbound peers are offline.
-Mining still runs separately; authenticated RPC and transaction relay remain
-unimplemented.
+Each configured endpoint has one persistent outbound session; it negotiates
+HELLO, requests headers, and downloads missing bodies on that same socket.
+After catch-up it stays connected and receives live block and transaction
+announcements while also answering peer requests. An idle connection uses
+Rust's 30-second PING interval and 30-second matching PONG deadline. Failed
+dials back off for 30, 60, 120, 240, then 480 seconds; successful negotiation
+resets that schedule. There is no periodic redial. The node still serves its
+last validated tip when all peers are offline. Automatic peer discovery,
+periodic repair polling, and bans remain separate work.
+Mining still runs separately; authenticated RPC remains unimplemented.
 
 ### Live block intake and relay
 
-After the inbound HELLO, the node accepts full block announcements from a
-loopback peer. One worker validates each candidate independently of periodic
+After negotiating HELLO, the node accepts full block announcements on
+either direction of a loopback peer connection. One worker validates each candidate independently of periodic
 outbound sync. It checks RandomX for new headers, verifies full body rules
 and signatures against the known parent body, and uses the same atomic fork
 choice and UTXO/index updates as sync. The `--txindex` option works for both
@@ -187,8 +188,8 @@ anchored to the last verified header. An empty, short, invalid, or no-progress
 page stops paging. Each episode is capped at 256 requests, spaced at least
 five seconds apart, with one outstanding reply or validation per session.
 
-When an inbound announcement becomes the active tip, the node notifies
-other inbound sessions **after commit**, provided the tip reaches the best
+When a peer's announcement becomes the active tip, the node notifies
+other negotiated sessions **after commit**, provided the tip reaches the best
 known header height. As in Rust, only handshaken peers
 whose recorded height is within 16 blocks of the new tip are eligible;
 the originating connection is excluded. Each session queues at most eight
@@ -205,5 +206,5 @@ three Rust-mined bodies in reverse order after a headers-only pull and checks
 that C reaches the same tip and UTXOs without polling or retransmission. It
 also starts from genesis and checks that an unknown tip makes C request,
 register, and use the missing headers on the announcing connection.
-Relay to outbound sockets and live broadcasting from sync or mining inside
-the daemon are not implemented.
+The same notifications reach eligible outbound sockets. Mining inside the
+daemon is not implemented.

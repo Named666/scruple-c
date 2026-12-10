@@ -51,7 +51,8 @@ typedef struct {
     char remote_ip[NI_MAXHOST];
 } PeerTask;
 
-static void serve_peer(const PeerTask *, XslStore *);
+static int run_session(int fd, XslNetwork, XslStore *, const char *external_addr,
+                       const char *outbound_host, const char *outbound_port);
 
 static pthread_mutex_t sessions_mutex = PTHREAD_MUTEX_INITIALIZER;
 static size_t inbound_sessions;
@@ -324,7 +325,7 @@ static void *peer_worker(void *opaque)
     int flags = fcntl(task->fd, F_GETFL);
     if (flags >= 0 && fcntl(task->fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
         xsl_store_open(task->database, task->network, &store) == XSL_STORE_OK) {
-        serve_peer(task, store);
+        (void)run_session(task->fd, task->network, store, task->external_addr, NULL, NULL);
         xsl_store_close(store);
     }
     close(task->fd);
@@ -347,8 +348,28 @@ typedef struct {
     size_t len;
     unsigned pages;
     int64_t expires, retry_after;
-    int validating, continuation;
+    int validating, continuation, has_target;
 } HeaderRequest;
+
+enum { PING_INTERVAL_MS = 30000, PING_TIMEOUT_MS = 30000 };
+typedef struct {
+    int64_t last_read, ping_expires;
+    uint8_t token[8];
+    int handshaken;
+} Heartbeat;
+
+static int keepalive(int fd, XslNetwork net, XslRelayPeer *peer, Heartbeat *hb, int64_t now)
+{
+    if (!hb->handshaken) return now - hb->last_read < IO_TIMEOUT_MS;
+    if (hb->ping_expires) return now < hb->ping_expires;
+    if (now - hb->last_read < PING_INTERVAL_MS) return 1;
+    uint64_t token = (uint64_t)now ^ xsl_relay_id(peer);
+    for (size_t i = 0; i < sizeof hb->token; ++i)
+        hb->token[i] = (uint8_t)(token >> (8 * i));
+    if (!send_frame(fd, net, XSL_P2P_MSG_PING, hb->token, sizeof hb->token)) return 0;
+    hb->ping_expires = now + PING_TIMEOUT_MS;
+    return 1;
+}
 
 /* Use the last verified page as the first locator entry even on a fork;
  * keep the existing best-path entries and genesis fallback. */
@@ -381,8 +402,8 @@ static int advance_headers(int fd, XslNetwork net, XslStore *store, HeaderReques
     if (!r->continuation || now < r->retry_after) return 1;
     r->continuation = 0;
     XslIndexedHeader known;
-    if (xsl_store_header(store, r->target, &known) ||
-        xsl_store_invalid_header(store, r->target) != 0) return 1;
+    if (r->has_target && (xsl_store_header(store, r->target, &known) ||
+                          xsl_store_invalid_header(store, r->target) != 0)) return 1;
     return send_header_request(fd, net, store, r, now, r->cursor);
 }
 
@@ -403,6 +424,7 @@ static int request_ancestry(int fd, XslNetwork net, XslStore *store, HeaderReque
     xsl_header_id(&raw, id);
     if (xsl_store_header(store, id, &known) || xsl_store_invalid_header(store, id) != 0) return 1;
     memcpy(pending->target, id, XSL_HASH_SIZE);
+    pending->has_target = 1;
     pending->pages = 0;
     return send_header_request(fd, net, store, pending, now, NULL);
 }
@@ -454,20 +476,20 @@ static int is_requested(const BodyRequest *pending, const uint8_t *payload, size
 }
 
 static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer,
-                       HeaderRequest *ancestry, BodyRequest *download, uint8_t *payload)
+                       HeaderRequest *ancestry, BodyRequest *download, Heartbeat *heartbeat,
+                       uint8_t *payload)
 {
-    int64_t started = clock_ms();
-    if (started < 0) return 0;
-    int64_t idle_deadline = started + IO_TIMEOUT_MS;
     for (;;) {
         struct pollfd events[] = {{fd, POLLIN, 0}, {xsl_relay_wake_fd(peer), POLLIN, 0}};
         int64_t now = clock_ms();
-        if (now < 0 || now >= idle_deadline ||
+        if (now < 0 || !keepalive(fd, net, peer, heartbeat, now) ||
             !advance_headers(fd, net, store, ancestry, now)) return 0;
         xsl_relay_tick();
         if (download->expires && now >= download->expires &&
             !download_body(fd, net, store, peer, download, now)) return 0;
-        int64_t deadline = idle_deadline;
+        int64_t deadline = heartbeat->ping_expires ? heartbeat->ping_expires :
+                           heartbeat->last_read +
+                               (heartbeat->handshaken ? PING_INTERVAL_MS : IO_TIMEOUT_MS);
         if (download->expires && download->expires < deadline) deadline = download->expires;
         if (ancestry->continuation && ancestry->retry_after < deadline)
             deadline = ancestry->retry_after;
@@ -513,26 +535,31 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
 }
 #endif
 
-static void serve_peer(const PeerTask *task, XslStore *store)
+static int run_session(int fd, XslNetwork net, XslStore *store, const char *external_addr,
+                       const char *outbound_host, const char *outbound_port)
 {
-    int fd = task->fd;
-    XslNetwork net = task->network;
-    const char *external_addr = task->external_addr;
+    int handshaken = 0;
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay = xsl_relay_open();
-    if (!relay) return;
+    if (!relay) return 0;
     HeaderRequest ancestry = {0};
     BodyRequest download = {0};
+    Heartbeat heartbeat = {0};
+    heartbeat.last_read = clock_ms();
+#else
+    (void)outbound_host;
+    (void)outbound_port;
 #endif
 
     uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
     if (!payload) goto done;
-    int handshaken = 0, ok = send_hello(fd, net, store, external_addr);
+    int ok = send_hello(fd, net, store, external_addr);
     RequestWindow window = {0};
     uint8_t header[XSL_P2P_FRAME_HEADER_SIZE];
     while (ok) {
 #ifdef XSL_FOLLOW_ENABLED
-        if (!relay_ready(fd, net, store, relay, &ancestry, &download, payload)) break;
+        if (heartbeat.last_read < 0 ||
+            !relay_ready(fd, net, store, relay, &ancestry, &download, &heartbeat, payload)) break;
 #endif
         XslP2pFrameHeader frame;
         if (!transfer(fd, header, sizeof header, 0) ||
@@ -540,15 +567,37 @@ static void serve_peer(const PeerTask *task, XslStore *store)
         if (frame.payload_len > XSL_P2P_MAX_FRAME_PAYLOAD ||
             (frame.kind == XSL_P2P_MSG_BLOCK && frame.payload_len > XSL_MAX_BLOCK_BYTES)) break;
         if (frame.payload_len && !transfer(fd, payload, frame.payload_len, 0)) break;
+#ifdef XSL_FOLLOW_ENABLED
+        heartbeat.last_read = clock_ms();
+        if (heartbeat.last_read < 0) break;
+#endif
         if (frame.kind == XSL_P2P_MSG_HELLO) {
             XslP2pHello peer;
             if (xsl_p2p_hello_decode(payload, frame.payload_len, &peer) != XSL_P2P_OK) break;
-            handshaken = 1;
 #ifdef XSL_FOLLOW_ENABLED
             xsl_relay_hello(relay, peer.height);
+            heartbeat.handshaken = 1;
+            if (!handshaken && outbound_host) {
+                fprintf(stderr, "Sync peer %s port %s connected.\n", outbound_host, outbound_port);
+                /* A resumed body fetch may get an empty HEADERS reply. Use
+                 * HELLO only to identify a locally verified header. */
+                XslIndexedHeader known;
+                if (peer.height && xsl_store_header(store, peer.tip, &known) &&
+                    known.height == peer.height)
+                    xsl_relay_download_from(relay, &known);
+                if (!send_header_request(fd, net, store, &ancestry, heartbeat.last_read, NULL))
+                    break;
+            }
 #endif
+            handshaken = 1;
         } else if (frame.kind == XSL_P2P_MSG_PING) {
             if (frame.payload_len != 8 || !send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
+#ifdef XSL_FOLLOW_ENABLED
+        } else if (frame.kind == XSL_P2P_MSG_PONG) {
+            if (frame.payload_len == sizeof heartbeat.token &&
+                !memcmp(payload, heartbeat.token, sizeof heartbeat.token))
+                heartbeat.ping_expires = 0;
+#endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_HEADERS) {
             if (frame.payload_len < 2) break;
             size_t n = (size_t)payload[0] | ((size_t)payload[1] << 8);
@@ -629,7 +678,25 @@ done:
 #ifdef XSL_FOLLOW_ENABLED
     xsl_relay_close(relay);
 #endif
+    return handshaken;
 }
+
+#ifdef XSL_FOLLOW_ENABLED
+typedef struct {
+    XslNetwork network;
+    const char *database, *external_addr;
+} OutboundContext;
+
+static int outbound_session(int fd, const char *host, const char *port, void *opaque)
+{
+    const OutboundContext *ctx = opaque;
+    XslStore *store = NULL;
+    if (xsl_store_open(ctx->database, ctx->network, &store) != XSL_STORE_OK) return 0;
+    int negotiated = run_session(fd, ctx->network, store, ctx->external_addr, host, port);
+    xsl_store_close(store);
+    return negotiated;
+}
+#endif
 
 static int listen_on(const char *host, const char *service)
 {
@@ -788,7 +855,9 @@ int main(int argc, char **argv)
         mempool = NULL;
         return 1;
     }
-    XslFollow *manager = upstream_count ? xsl_follow_start(net, argv[2], upstream, upstream_count) : NULL;
+    OutboundContext outbound = {net, argv[2], external_addr};
+    XslFollow *manager = upstream_count ?
+        xsl_follow_start(upstream, upstream_count, outbound_session, &outbound) : NULL;
     if (upstream_count && !manager) {
         xsl_peer_inbox_stop(inbox);
         fputs("Could not start outbound sync.\n", stderr);

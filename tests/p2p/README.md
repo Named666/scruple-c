@@ -31,3 +31,22 @@ reads Rust's HELLO, sends its own HELLO and a GET_HEADERS anchored at genesis,
 and checks that Rust's block-1 header response matches all 85 bytes returned by
 authenticated local RPC. The probe connects only to loopback. This verifies the
 wire codec in a live session, not production C P2P services.
+
+### Real 512-header page boundary (slow)
+
+Use the same pinned upstream checkout and native C node build as CI. Rust
+mines and persists 512 deterministic devnet blocks before starting the
+unmodified Rust node; the test mines block 513 and then starts C from
+genesis. It checks that the 512 + 1 headers and all bodies arrive through
+one C-initiated socket and compares the full UTXO set with Rust.
+
+```sh
+mkdir -p upstream/examples
+cp tests/p2p/rust_page_fixture.rs upstream/examples/c_header_page_fixture.rs
+cargo build --manifest-path upstream/Cargo.toml --locked --release -p scruple --example c_header_page_fixture
+python3 tests/p2p/full_header_pages.py upstream/target/release/scruple \
+  build/scruple-c-node upstream/target/release/examples/c_header_page_fixture
+```
+
+The smaller page probe runs in CI; the real wire-boundary test takes several
+minutes of RandomX work.

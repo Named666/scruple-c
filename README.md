@@ -33,17 +33,16 @@ have Rust interoperability tests. These are not a full peer session or wallet.
 
 An initial [`serve` command](docs/SYNC.md#inbound-header-and-block-serving)
 can serve locally retained headers and blocks to concurrent peers. The
-[loopback-only node](docs/SYNC.md#persistent-local-node) also keeps syncing
-in the background, validates inbound blocks, and relays newly committed tips
-to connected inbound peers. Loopback tests verify Rust-to-C-to-Rust relay
-and live catch-up from an announcing Rust peer, including signed spends.
-Peer discovery, long-lived outbound sessions, and transaction relay and
-policy are still missing.
+[loopback-only node](docs/SYNC.md#persistent-local-node) keeps explicit
+outbound connections open, validates announcements in either direction, and
+relays newly committed tips. Loopback tests verify Rust-to-C-to-Rust relay
+and live catch-up, including signed spends.
+Automatic discovery and full transaction-policy parity are still missing.
 
 The C implementation persists chain state and switches forks atomically.
 [Native SQIsign key generation and signing](docs/CRYPTO.md) work against Rust
 vectors; end-to-end wallet lifecycle and spend construction are still missing.
-The mempool and authenticated RPC also remain open.
+The mempool still needs full policy parity, and authenticated RPC remains open.
 
 The separate [`gui/` WebCross/BaseDOM project](gui/README.md) currently offers
 read-only node, peer, explorer and mempool views. It does not run the node.

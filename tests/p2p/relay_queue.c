@@ -66,7 +66,8 @@ int main(void)
     /* Consume the earlier progress wake before asserting tx-origin exclusion. */
     assert(xsl_relay_take(source, result, XSL_RELAY_QUEUE) == 0 && !awake(source));
     assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0 && !awake(ahead));
-    const uint8_t transaction[] = {0x01, 0x02, 0x03, 0x04};
+    /* Structurally valid body for the relay layer, which derives txids. */
+    uint8_t transaction[37] = {1, 1, 1, 1, [36] = 1};
     xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_FLUFF, transaction, sizeof transaction);
     assert(awake(ahead) && awake(behind) && !awake(source) && !awake(not_ready));
     XslRelayTx relayed[XSL_RELAY_TX_QUEUE];
@@ -82,6 +83,7 @@ int main(void)
     assert(!awake(ahead) && !awake(behind));
 
     /* Stem hops retain one randomly selected peer for the current epoch. */
+    transaction[1] = 2; /* A distinct transaction, not already fluffed. */
     xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction, sizeof transaction);
     size_t ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
     size_t behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);

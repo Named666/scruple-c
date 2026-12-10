@@ -3,6 +3,7 @@
 #endif
 
 #include "peer_relay.h"
+#include "peer_follow.h"
 #include "p2p_wire.h"
 #include "block.h"
 #include "wire_internal.h"
@@ -16,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { SESSION_MAX = 128, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192 };
+enum { SESSION_MAX = XSL_RELAY_INBOUND_MAX + XSL_FOLLOW_MAX, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192 };
 #define STEM_EMBARGO_SECONDS UINT64_C(20)
 
 typedef struct { XslHash txid; uint8_t *bytes; size_t len; uint64_t deadline; } StemEntry;
@@ -129,6 +130,21 @@ void xsl_relay_seen(XslRelayPeer *p, uint64_t height)
     pthread_mutex_unlock(&lock);
 }
 
+static void set_download_tip(XslRelayPeer *p, const XslIndexedHeader *tip)
+{
+    memcpy(p->batch_tip, tip->id, XSL_HASH_SIZE);
+    p->batch_height = tip->height;
+    if (p->height < tip->height) p->height = tip->height;
+    (void)wake_peer(p);
+}
+
+void xsl_relay_download_from(XslRelayPeer *p, const XslIndexedHeader *tip)
+{
+    pthread_mutex_lock(&lock);
+    set_download_tip(p, tip);
+    pthread_mutex_unlock(&lock);
+}
+
 void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *tip, size_t count, unsigned added)
 {
     pthread_mutex_lock(&lock);
@@ -140,12 +156,8 @@ void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *tip, size_t cou
             if (p && p->id == origin) {
                 p->header_ready = 1;
                 p->new_batch_size = tip && added ? count : 0;
-                if (tip) {
-                    memcpy(p->batch_tip, tip->id, XSL_HASH_SIZE);
-                    p->batch_height = tip->height;
-                    if (p->height < tip->height) p->height = tip->height;
-                }
-                (void)wake_peer(p);
+                if (tip) set_download_tip(p, tip);
+                else (void)wake_peer(p);
                 break;
             }
         }
@@ -269,15 +281,11 @@ static int relay_txid(const uint8_t *bytes, size_t len, XslHash txid)
     return 1;
 }
 
-static int id_in(const XslHash *ids, size_t count, const XslHash id)
-{
-    for (size_t i = 0; i < count; ++i) if (!memcmp(ids[i], id, 32)) return 1;
-    return 0;
-}
-
 static int is_fluffed(const XslHash id)
 {
-    return id_in(fluffed_txids, fluffed_count, id);
+    for (size_t i = 0; i < fluffed_count; ++i)
+        if (!memcmp(fluffed_txids[i], id, XSL_HASH_SIZE)) return 1;
+    return 0;
 }
 
 static void remember_fluffed(const XslHash id)

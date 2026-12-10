@@ -3,132 +3,115 @@
 #endif
 
 #include "peer_follow.h"
-#include "sqi_verify_ref.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
 typedef struct {
+    XslFollow *manager;
     XslFollowPeer address;
-    int64_t due;
-    unsigned failures;
-} Retry;
+    pthread_t worker;
+    int socket;
+} Connection;
 
 struct XslFollow {
-    Retry peers[XSL_FOLLOW_MAX];
-    size_t count;
-    XslNetwork network;
-    XslStore *store;
-    XslProof *proof;
-    pthread_t worker;
+    Connection peers[XSL_FOLLOW_MAX];
+    size_t started;
+    XslFollowSession session;
+    void *context;
     pthread_mutex_t lock;
-    int stop, socket;
+    pthread_cond_t changed;
+    int stop;
 };
 
-static int64_t seconds(void)
-{
-    struct timespec now;
-    return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ? (int64_t)now.tv_sec : -1;
-}
-
-static int stopped(XslFollow *loop)
-{
-    pthread_mutex_lock(&loop->lock);
-    int value = loop->stop;
-    pthread_mutex_unlock(&loop->lock);
-    return value;
-}
-
-static void round_peer(XslFollow *loop, Retry *peer)
-{
-    int fd = xsl_peer_connect(peer->address.host, peer->address.port);
-    XslSyncStatus status = XSL_SYNC_IO;
-    XslSyncProgress progress = {0};
-    if (fd >= 0) {
-        pthread_mutex_lock(&loop->lock);
-        if (!loop->stop) loop->socket = fd;
-        int run = !loop->stop;
-        pthread_mutex_unlock(&loop->lock);
-        if (run)
-            status = xsl_peer_sync(fd, loop->network, loop->store, loop->proof,
-                                   xsl_verify_signature_reference, NULL, XSL_SYNC_MAX_BODIES, &progress);
-        pthread_mutex_lock(&loop->lock);
-        loop->socket = -1;
-        close(fd);
-        pthread_mutex_unlock(&loop->lock);
-    }
-    int64_t now = seconds();
-    if (status == XSL_SYNC_MORE || status == XSL_SYNC_AT_PEER_END) {
-        peer->failures = 0;
-        peer->due = now + (status == XSL_SYNC_MORE ? 1 : 5);
-        if (progress.headers || progress.bodies)
-            fprintf(stderr, "Synced %u headers and %u blocks from %s port %s.\n",
-                    progress.headers, progress.bodies, peer->address.host, peer->address.port);
-    } else {
-        if (peer->failures < 5) ++peer->failures;
-        /* Same failed-dial schedule as the Rust v0.0.6 peer manager.
-         * This implementation keeps explicitly configured peers forever. */
-        int delay = 15 << peer->failures;
-        peer->due = now + delay;
-        if (peer->failures == 1 && !stopped(loop))
-            fprintf(stderr, "Sync peer %s port %s unavailable; retrying in %d seconds.\n",
-                    peer->address.host, peer->address.port, delay);
-    }
-}
-
+/* Only the connection thread closes its socket. Shutdown interrupts I/O
+ * without racing a later dial that could reuse the descriptor. */
 static void *follow(void *arg)
 {
-    XslFollow *loop = arg;
-    while (!stopped(loop)) {
-        int64_t now = seconds();
-        if (now < 0) break;
-        for (size_t i = 0; i < loop->count && !stopped(loop); ++i) {
-            if (loop->peers[i].due <= now) round_peer(loop, &loop->peers[i]);
+    Connection *p = arg;
+    XslFollow *m = p->manager;
+    const char *host = p->address.host, *port = p->address.port;
+    unsigned failures = 0;
+    pthread_mutex_lock(&m->lock);
+    while (!m->stop) {
+        pthread_mutex_unlock(&m->lock);
+        int fd = xsl_peer_connect(host, port);
+        pthread_mutex_lock(&m->lock);
+        if (m->stop) {
+            if (fd >= 0) close(fd);
+            break;
         }
-        const struct timespec delay = {0, 250000000};
-        (void)nanosleep(&delay, NULL);
+        p->socket = fd;
+        pthread_mutex_unlock(&m->lock);
+        int negotiated = fd >= 0 && m->session(fd, host, port, m->context);
+        pthread_mutex_lock(&m->lock);
+        p->socket = -1;
+        if (fd >= 0) close(fd);
+        if (m->stop) break;
+
+        if (negotiated) failures = 0;
+        if (failures < 5) ++failures;
+        int delay = 15 << failures; /* Scruple Rust failed-dial schedule: 30–480s. */
+        if (failures == 1)
+            fprintf(stderr, "Sync peer %s port %s %s; retrying in %d seconds.\n",
+                    host, port, negotiated ? "disconnected" : "unavailable", delay);
+        struct timespec until;
+        if (clock_gettime(CLOCK_MONOTONIC, &until) != 0) break;
+        until.tv_sec += delay;
+        while (!m->stop && pthread_cond_timedwait(&m->changed, &m->lock, &until) == 0) {}
     }
+    pthread_mutex_unlock(&m->lock);
     return NULL;
 }
 
-XslFollow *xsl_follow_start(XslNetwork net, const char *path, const XslFollowPeer *peers, size_t count)
+XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
+                           XslFollowSession session, void *context)
 {
-    if (count == 0 || count > XSL_FOLLOW_MAX) return NULL;
-    XslFollow *loop = calloc(1, sizeof *loop);
-    if (!loop) return NULL;
-    loop->socket = -1;
-    loop->network = net;
-    loop->count = count;
-    for (size_t i = 0; i < count; ++i) loop->peers[i].address = peers[i];
-    if (xsl_store_open(path, net, &loop->store) != XSL_STORE_OK) goto fail;
-    loop->proof = xsl_proof_create();
-    if (!loop->proof || pthread_mutex_init(&loop->lock, NULL)) goto fail;
-    if (pthread_create(&loop->worker, NULL, follow, loop) != 0) {
-        pthread_mutex_destroy(&loop->lock);
-        goto fail;
+    if (!session || count == 0 || count > XSL_FOLLOW_MAX) return NULL;
+    XslFollow *m = calloc(1, sizeof *m);
+    if (!m) return NULL;
+    m->session = session;
+    m->context = context;
+    if (pthread_mutex_init(&m->lock, NULL) != 0) goto fail;
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) goto mutex;
+    int cond_ready = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 &&
+                     pthread_cond_init(&m->changed, &attr) == 0;
+    pthread_condattr_destroy(&attr);
+    if (!cond_ready) goto mutex;
+    for (size_t i = 0; i < count; ++i) {
+        Connection *p = &m->peers[i];
+        p->manager = m;
+        p->address = peers[i];
+        p->socket = -1;
+        if (pthread_create(&p->worker, NULL, follow, p) != 0) {
+            xsl_follow_stop(m);
+            return NULL;
+        }
+        ++m->started;
     }
-    return loop;
+    return m;
+mutex:
+    pthread_mutex_destroy(&m->lock);
 fail:
-    xsl_proof_destroy(loop->proof);
-    xsl_store_close(loop->store);
-    free(loop);
+    free(m);
     return NULL;
 }
 
-void xsl_follow_stop(XslFollow *loop)
+void xsl_follow_stop(XslFollow *m)
 {
-    pthread_mutex_lock(&loop->lock);
-    loop->stop = 1;
-    if (loop->socket >= 0) (void)shutdown(loop->socket, SHUT_RDWR);
-    pthread_mutex_unlock(&loop->lock);
-    pthread_join(loop->worker, NULL);
-    pthread_mutex_destroy(&loop->lock);
-    xsl_proof_destroy(loop->proof);
-    xsl_store_close(loop->store);
-    free(loop);
+    pthread_mutex_lock(&m->lock);
+    m->stop = 1;
+    for (size_t i = 0; i < m->started; ++i)
+        if (m->peers[i].socket >= 0) (void)shutdown(m->peers[i].socket, SHUT_RDWR);
+    pthread_cond_broadcast(&m->changed);
+    pthread_mutex_unlock(&m->lock);
+    for (size_t i = 0; i < m->started; ++i) pthread_join(m->peers[i].worker, NULL);
+    pthread_cond_destroy(&m->changed);
+    pthread_mutex_destroy(&m->lock);
+    free(m);
 }

@@ -91,24 +91,66 @@ def main(rust, binary, sync):
                     assert blocks[-1]["tx_count"] == 2
                     wait_tip(db, blocks[-1])
                     assert disk_utxos(db) == rust_utxo_set(port, cookie, blocks)
+                    def sole_inbound():
+                        sessions = rpc(port, cookie, "peers")
+                        assert len(sessions) == 1 and sessions[0]["direction"] == "inbound"
+                        return sessions[0]["id"], sessions[0]["addr"]
+
+                    original = sole_inbound()
+                    time.sleep(6)  # Longer than the old five-second redial interval.
+                    assert sole_inbound() == original
+                    sink = work / "sink"
+                    sink.mkdir()
+                    with node(rust, sink, peer=f"127.0.0.1:{c_port}") as (sink_port, sink_cookie):
+                        wait_until(lambda: rpc(sink_port, sink_cookie, "info")["tip_hash"] ==
+                                   blocks[-1]["hash"])
+                        subprocess.run(
+                            [rust, "send", "--wallet", str(alice), "--to", payee,
+                             "--amount", "0.25", "--coin", "2:0:0", "--network", "devnet",
+                             "--rpc", f"127.0.0.1:{port}", "--data-dir", str(producer)],
+                            check=True, timeout=45, capture_output=True,
+                        )
+                        txs = rpc(port, cookie, "mempool")["txs"]
+                        assert len(txs) == 1
+                        txid = txs[0]["txid"]
+                        wait_until(lambda: any(tx["txid"] == txid for tx in
+                                               rpc(sink_port, sink_cookie, "mempool")["txs"]))
+                        assert sole_inbound() == original
+                        mine(port)
+                        blocks.append(rpc(port, cookie, "get_block", height=5, verbose=True))
+                        assert blocks[-1]["tx_count"] == 2
+                        wait_tip(db, blocks[-1])
+                        assert sole_inbound() == original
+                        assert disk_utxos(db) == rust_utxo_set(port, cookie, blocks)
+                    assert log.read_text().count(f"port {source_peer} connected.") == 1
                 # Upstream is down. A new C client still gets the full old tip.
                 replica = work / "replica.sqlite3"
                 result = subprocess.run([sync, "devnet", str(replica), "127.0.0.1", c_port],
                                         check=True, timeout=30, text=True, capture_output=True)
-                assert f"active 4 {blocks[-1]['hash']}" in result.stdout
+                assert f"active 5 {blocks[-1]['hash']}" in result.stdout
                 assert disk_utxos(replica) == disk_utxos(db)
                 with node(rust, producer, p2p=True, p2p_port=source_peer) as (port, cookie):
                     mine(port)
-                    blocks.append(rpc(port, cookie, "get_block", height=5, verbose=True))
+                    blocks.append(rpc(port, cookie, "get_block", height=6, verbose=True))
                     wait_tip(db, blocks[-1])
+                    assert log.read_text().count(f"port {source_peer} connected.") == 2
                     assert disk_utxos(db) == rust_utxo_set(port, cookie, blocks)
+                    staged_db = work / "headers-only.sqlite3"
+                    staged = subprocess.run([sync, "devnet", str(staged_db), "127.0.0.1",
+                                             str(source_peer), "0"], check=True,
+                                            capture_output=True, text=True, timeout=30)
+                    assert f"best 6 {blocks[-1]['hash']}" in staged.stdout
+                    assert not disk_utxos(staged_db)
+                    with following(binary, staged_db, [source_peer], work / "resumed.log"):
+                        wait_tip(staged_db, blocks[-1])
+                        assert disk_utxos(staged_db) == disk_utxos(db)
                 consumer = work / "consumer"
                 consumer.mkdir()
                 with node(rust, consumer, peer=f"127.0.0.1:{c_port}") as (port, cookie):
                     wait_until(lambda: rpc(port, cookie, "info")["tip_hash"] == blocks[-1]["hash"])
                     assert disk_utxos(db) == rust_utxo_set(port, cookie, blocks)
                 assert proc.poll() is None
-    print("Persistent C node: unavailable peer backoff, Rust producer restart, live sync, and exact C/Rust consumer UTXOs.")
+    print("Persistent C node: one outbound session for catch-up and signed live relay, Rust producer restart, headers-only resume, and exact C/Rust consumer UTXOs.")
 
 
 if __name__ == "__main__":

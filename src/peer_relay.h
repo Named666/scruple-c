@@ -22,7 +22,9 @@ void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *batch_tip,
  * Returns its size only if fully validated and containing new headers. */
 int xsl_relay_take_headers(XslRelayPeer *, size_t *new_batch_size);
 int xsl_relay_download_tip(XslRelayPeer *, XslHash, uint64_t *height);
-/* One live claim per hash across inbound sessions. */
+/* Qualify this peer to supply bodies through an already validated header. */
+void xsl_relay_download_from(XslRelayPeer *, const XslIndexedHeader *);
+/* One live claim per hash across all active sessions. */
 int xsl_relay_claim(XslRelayPeer *, const XslHash, int64_t now, int64_t expires);
 void xsl_relay_release(XslRelayPeer *);
 /* Drains the wake indicator and takes up to the requested number of IDs. */
@@ -31,7 +33,7 @@ size_t xsl_relay_take(XslRelayPeer *, XslHash *, size_t capacity);
  * when the tip is at most 16 blocks ahead, as in the Rust reference. */
 void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *);
 
-enum { XSL_RELAY_QUEUE = 8, XSL_RELAY_TX_QUEUE = 8 };
+enum { XSL_RELAY_INBOUND_MAX = 128, XSL_RELAY_QUEUE = 8, XSL_RELAY_TX_QUEUE = 8 };
 typedef struct { uint8_t kind; uint8_t *bytes; size_t len; } XslRelayTx;
 size_t xsl_relay_take_txs(XslRelayPeer *, XslRelayTx *, size_t capacity);
 void xsl_relay_tx_free(XslRelayTx *);

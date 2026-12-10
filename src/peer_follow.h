@@ -8,9 +8,10 @@ enum { XSL_FOLLOW_MAX = 8 };
 typedef struct { char host[INET6_ADDRSTRLEN]; char port[6]; } XslFollowPeer;
 typedef struct XslFollow XslFollow;
 
-/* Start one sync writer for explicit loopback peers; caller keeps the
- * database path valid until stop, which interrupts active socket I/O. */
-XslFollow *xsl_follow_start(XslNetwork, const char *db, const XslFollowPeer *, size_t);
+/* The manager owns each socket. A session callback returns nonzero if
+ * HELLO completed, and must not close the socket. Context lives until stop. */
+typedef int (*XslFollowSession)(int fd, const char *host, const char *port, void *context);
+XslFollow *xsl_follow_start(const XslFollowPeer *, size_t, XslFollowSession, void *context);
 void xsl_follow_stop(XslFollow *);
 
 #endif
