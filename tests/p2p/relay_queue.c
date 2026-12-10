@@ -68,7 +68,7 @@ int main(void)
     assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0 && !awake(ahead));
     /* Structurally valid body for the relay layer, which derives txids. */
     uint8_t transaction[37] = {1, 1, 1, 1, [36] = 1};
-    xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_FLUFF, transaction, sizeof transaction);
+    xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_FLUFF, transaction, sizeof transaction, 0);
     assert(awake(ahead) && awake(behind) && !awake(source) && !awake(not_ready));
     XslRelayTx relayed[XSL_RELAY_TX_QUEUE];
     size_t relayed_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
@@ -84,7 +84,7 @@ int main(void)
 
     /* Rust's 0.85 stem probability permits either a stem hop or immediate fluff. */
     transaction[1] = 2; /* A distinct transaction, not already fluffed. */
-    xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction, sizeof transaction);
+    xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction, sizeof transaction, 1);
     size_t ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
     size_t behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
     assert(ahead_count + behind_count <= 2);
@@ -104,7 +104,7 @@ int main(void)
         XslRelayPeer *other_origin = stem_peer == ahead ? behind : ahead;
         transaction[1] = 3;
         xsl_relay_tx(xsl_relay_id(other_origin), XSL_P2P_MSG_TX_STEM,
-                     transaction, sizeof transaction);
+                     transaction, sizeof transaction, 1);
         ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
         behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
         assert(ahead_count + behind_count == 1);
