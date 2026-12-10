@@ -429,22 +429,22 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, stop_server);
     signal(SIGTERM, stop_server);
-    XslStore *store = NULL;
-    if (xsl_store_open(argv[2], net, &store) != XSL_STORE_OK) {
+    XslStore *setup_store = NULL;
+    if (xsl_store_open(argv[2], net, &setup_store) != XSL_STORE_OK) {
         fputs("Could not open chain store.\n", stderr);
         return 1;
     }
     for (size_t i = 0; i < peer_count; ++i) {
-        if (xsl_store_peer_remember(store, peers[i]) < 0) {
+        if (xsl_store_peer_remember(setup_store, peers[i]) < 0) {
             fputs("Could not persist configured peer.\n", stderr);
-            xsl_store_close(store);
+            xsl_store_close(setup_store);
             return 1;
         }
     }
+    xsl_store_close(setup_store);
     int listener = listen_on(argv[3], argv[4]);
     if (listener < 0) {
         fputs("Could not bind P2P listener.\n", stderr);
-        xsl_store_close(store);
         return 1;
     }
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu peer hints.\n",
@@ -496,7 +496,6 @@ int main(int argc, char **argv)
         }
     }
     close(listener);
-    xsl_store_close(store);
     return 0;
 }
 
