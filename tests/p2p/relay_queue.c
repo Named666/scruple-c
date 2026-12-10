@@ -36,6 +36,28 @@ int main(void)
     assert(awake(behind) && awake(ahead));
     assert(xsl_relay_take(behind, result, XSL_RELAY_QUEUE) == 1);
     assert(memcmp(result[0], tip.id, sizeof tip.id) == 0);
+    /* The same pipe carries validation progress, without queuing fake blocks. */
+    assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 1);
+    xsl_relay_progress(xsl_relay_id(source), &tip);
+    assert(awake(source) && !awake(ahead));
+    assert(xsl_relay_take(source, result, XSL_RELAY_QUEUE) == 0 && !awake(source));
+    XslHash end;
+    uint64_t height;
+    assert(xsl_relay_download_tip(source, end, &height) && height == tip.height);
+    assert(!memcmp(end, tip.id, sizeof end));
+    assert(!xsl_relay_download_tip(ahead, end, &height));
+
+    /* One claim per hash, with release and expiry allowing a different owner. */
+    xsl_relay_progress(xsl_relay_id(ahead), &tip);
+    assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0);
+    assert(xsl_relay_claim(source, tip.id, 10, 25));
+    assert(!xsl_relay_claim(ahead, tip.id, 24, 39));
+    xsl_relay_release(source);
+    assert(awake(ahead) && xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0);
+    assert(xsl_relay_claim(ahead, tip.id, 24, 39));
+    assert(xsl_relay_claim(source, tip.id, 39, 54));
+    xsl_relay_progress(xsl_relay_id(source), NULL);
+    assert(awake(source) && awake(ahead) && !awake(not_ready));
     xsl_relay_close(source);
     xsl_relay_close(ahead);
     xsl_relay_close(behind);

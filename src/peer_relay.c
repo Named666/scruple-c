@@ -18,11 +18,28 @@ struct XslRelayPeer {
     int pipefd[2], hello;
     XslHash queued[XSL_RELAY_QUEUE];
     size_t count;
+    XslHash batch_tip, requested;
+    uint64_t batch_height;
+    int64_t claim_expires;
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static XslRelayPeer *peers[SESSION_MAX];
 static uint64_t last_id;
+
+static int wake_peer(XslRelayPeer *p)
+{
+    const uint8_t wake = 1;
+    ssize_t sent;
+    do { sent = write(p->pipefd[1], &wake, 1); } while (sent < 0 && errno == EINTR);
+    return sent == 1 || (sent < 0 && errno == EAGAIN);
+}
+
+static void wake_downloaders(const XslRelayPeer *except)
+{
+    for (size_t i = 0; i < SESSION_MAX; ++i)
+        if (peers[i] && peers[i] != except && peers[i]->batch_height) (void)wake_peer(peers[i]);
+}
 
 static int nonblocking_pipe(int fds[2])
 {
@@ -66,6 +83,7 @@ void xsl_relay_close(XslRelayPeer *p)
     for (size_t i = 0; i < SESSION_MAX; ++i) {
         if (peers[i] == p) {
             peers[i] = NULL;
+            if (p->claim_expires) wake_downloaders(p);
             break;
         }
     }
@@ -93,6 +111,60 @@ void xsl_relay_seen(XslRelayPeer *p, uint64_t height)
     pthread_mutex_unlock(&lock);
 }
 
+void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *tip)
+{
+    pthread_mutex_lock(&lock);
+    if (!tip) {
+        wake_downloaders(NULL);
+    } else {
+        for (size_t i = 0; i < SESSION_MAX; ++i) {
+            XslRelayPeer *p = peers[i];
+            if (p && p->id == origin) {
+                memcpy(p->batch_tip, tip->id, XSL_HASH_SIZE);
+                p->batch_height = tip->height;
+                if (p->height < tip->height) p->height = tip->height;
+                (void)wake_peer(p);
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+int xsl_relay_download_tip(XslRelayPeer *p, XslHash tip, uint64_t *height)
+{
+    pthread_mutex_lock(&lock);
+    *height = p->batch_height;
+    memcpy(tip, p->batch_tip, XSL_HASH_SIZE);
+    pthread_mutex_unlock(&lock);
+    return *height != 0;
+}
+
+int xsl_relay_claim(XslRelayPeer *p, const XslHash id, int64_t now, int64_t expires)
+{
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < SESSION_MAX; ++i) {
+        const XslRelayPeer *other = peers[i];
+        if (other && other != p && other->claim_expires > now &&
+            !memcmp(other->requested, id, XSL_HASH_SIZE)) {
+            pthread_mutex_unlock(&lock);
+            return 0;
+        }
+    }
+    memcpy(p->requested, id, XSL_HASH_SIZE);
+    p->claim_expires = expires;
+    pthread_mutex_unlock(&lock);
+    return 1;
+}
+
+void xsl_relay_release(XslRelayPeer *p)
+{
+    pthread_mutex_lock(&lock);
+    p->claim_expires = 0;
+    wake_downloaders(p);
+    pthread_mutex_unlock(&lock);
+}
+
 size_t xsl_relay_take(XslRelayPeer *p, XslHash *out, size_t capacity)
 {
     pthread_mutex_lock(&lock);
@@ -102,9 +174,9 @@ size_t xsl_relay_take(XslRelayPeer *p, XslHash *out, size_t capacity)
     if (p->count)
         memmove(p->queued, p->queued + n, p->count * sizeof *out);
     else {
-        uint8_t wake[XSL_RELAY_QUEUE];
+        uint8_t wake[256];
         ssize_t got;
-        do { got = read(p->pipefd[0], wake, sizeof wake); } while (got < 0 && errno == EINTR);
+        do { got = read(p->pipefd[0], wake, sizeof wake); } while (got > 0 || (got < 0 && errno == EINTR));
     }
     pthread_mutex_unlock(&lock);
     return n;
@@ -122,12 +194,7 @@ void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *tip)
         }
         if (p->count == XSL_RELAY_QUEUE ||
             (tip->height > p->height && tip->height - p->height > MAX_BEHIND)) continue;
-        if (p->count == 0) {
-            uint8_t wake = 1;
-            ssize_t sent;
-            do { sent = write(p->pipefd[1], &wake, 1); } while (sent < 0 && errno == EINTR);
-            if (sent != 1 && !(sent < 0 && errno == EAGAIN)) continue;
-        }
+        if (p->count == 0 && !wake_peer(p)) continue;
         memcpy(p->queued[p->count++], tip->id, XSL_HASH_SIZE);
     }
     pthread_mutex_unlock(&lock);

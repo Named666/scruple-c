@@ -13,6 +13,12 @@ uint64_t xsl_relay_id(const XslRelayPeer *);
 int xsl_relay_wake_fd(const XslRelayPeer *);
 void xsl_relay_hello(XslRelayPeer *, uint64_t height);
 void xsl_relay_seen(XslRelayPeer *, uint64_t height);
+/* Wake the batch's source or all eligible downloaders after a body commit. */
+void xsl_relay_progress(uint64_t origin, const XslIndexedHeader *batch_tip);
+int xsl_relay_download_tip(XslRelayPeer *, XslHash, uint64_t *height);
+/* One live claim per hash across inbound sessions. */
+int xsl_relay_claim(XslRelayPeer *, const XslHash, int64_t now, int64_t expires);
+void xsl_relay_release(XslRelayPeer *);
 /* Drains the wake indicator and takes up to the requested number of IDs. */
 size_t xsl_relay_take(XslRelayPeer *, XslHash *, size_t capacity);
 /* Callback after durable commit. A peer is eligible only after HELLO and

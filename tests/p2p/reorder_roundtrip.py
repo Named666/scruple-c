@@ -11,7 +11,8 @@ from follow_roundtrip import following, wait_tip, wait_until
 from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wallet, wait_peer
 
 
-def request_headers(native, work, genesis, blocks, expected_utxos):
+def request_headers(native, work, genesis_block, blocks, expected_utxos):
+    genesis = genesis_block["hash"]
     db, log = work / "requested.sqlite3", work / "requested.log"
     headers = struct.pack("<H", len(blocks)) + b"".join(
         bytes.fromhex(block["raw_hex"][:170]) for block in blocks
@@ -33,7 +34,13 @@ def request_headers(native, work, genesis, blocks, expected_utxos):
                 hashes = [row[0].hex() for row in conn.execute("SELECT id FROM best_height ORDER BY h")]
                 assert hashes == [genesis, *[block["hash"] for block in blocks]]
                 assert conn.execute("SELECT count(*) FROM active").fetchone() == (1,)
-            publisher.sendall(b"".join(reversed(bodies)))
+            for i, block in enumerate(blocks):
+                assert receive(responses) == (4, bytes.fromhex(block["hash"]))
+                if i == 0:
+                    # A different valid BLOCK is not the GET_BLOCK response.
+                    publisher.sendall(frame(5, bytes.fromhex(genesis_block["raw_hex"])))
+                    ping_pong(publisher, responses)
+                publisher.sendall(bodies[i])
             wait_tip(db, blocks[-1])
             expect_block(witness, blocks[-1])
             assert disk_utxos(db) == expected_utxos
@@ -56,7 +63,8 @@ def main(rust, native, sync):
                                 "--rpc", f"127.0.0.1:{port}", "--data-dir", str(source)],
                                capture_output=True, check=True, timeout=45)
 
-            genesis = rpc(port, cookie, "get_block", height=0)["hash"]
+            genesis_block = rpc(port, cookie, "get_block", height=0, verbose=True)
+            genesis = genesis_block["hash"]
             rust_cli("mine", "--blocks", "2", "--to", own)
             rust_cli("send", "--wallet", str(alice), "--to", payee, "--amount", "0.25",
                      "--coin", "1:0:0")
@@ -94,7 +102,7 @@ def main(rust, native, sync):
                     assert conn.execute("SELECT count(*) FROM pending_header").fetchone() == (0,)
                 assert disk_utxos(database) == expected_utxos
 
-        request_headers(native, work, genesis, blocks, expected_utxos)
+        request_headers(native, work, genesis_block, blocks, expected_utxos)
 
         # Run the same exchange against the official Rust socket handler,
         # not just a wire fixture. Rust already has height three; when it
@@ -106,11 +114,10 @@ def main(rust, native, sync):
                 rust_cli("mine", "--blocks", "1", "--to", own)
                 fourth = rpc(port, cookie, "get_block", height=4, verbose=True)
                 wait_until(lambda: "Registered 4 requested live headers." in live_log.read_text())
+                wait_tip(live_db, fourth)
                 with sqlite3.connect(live_db) as conn:
-                    assert conn.execute("SELECT id FROM best_height ORDER BY h DESC LIMIT 1").fetchone() == (
-                        bytes.fromhex(fourth["hash"]),
-                    )
-                    assert conn.execute("SELECT count(*) FROM active").fetchone() == (1,)
+                    assert conn.execute("SELECT count(*) FROM pending_header").fetchone() == (0,)
+                assert disk_utxos(live_db) == rust_utxo_set(port, cookie, [*blocks, fourth])
                 assert "Synced " not in live_log.read_text()
 
     print("Live headers-first recovery and reverse-order delivery matched the Rust tip and signed-spend UTXOs.")

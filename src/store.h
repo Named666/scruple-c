@@ -54,6 +54,8 @@ int xsl_store_tx_location(XslStore *, const XslHash txid,
                           uint64_t *height, uint32_t *tx_index);
 /* Missing bodies along the best header path, earliest first. Writes at most
  * capacity IDs, with count zero if the query fails. */
+/* Oldest missing body on the best path through tip, or 0 if none. */
+int xsl_store_next_body_through(XslStore *, uint64_t height, const XslHash tip, XslHash id);
 int xsl_store_missing_bodies(XslStore *, XslHash *ids, size_t capacity, size_t *count);
 /* Persist a contextually verified header without a body. Equal work retains
  * the incumbent; the full-block path handles promotion after validation. */

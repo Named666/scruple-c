@@ -161,7 +161,7 @@ choice and UTXO/index updates as sync. The `--txindex` option works for both
 serve and node modes. Change index settings only while other processes using
 the database are stopped.
 
-Each session can enqueue at most 16 announcements per 10-second window. The
+Each session can enqueue at most 16 unsolicited announcements per 10-second window. The
 global intake FIFO holds at most eight full blocks, plus one under validation.
 If the parent body is missing but the candidate header is already verified,
 the worker checks the wire shape, the exact header and dual Merkle root,
@@ -175,8 +175,14 @@ known ancestry, C sends `GET_HEADERS` on that same connection. It allows one
 request at a time, a 15-second reply window, and at least five seconds between
 requests. It registers only a reply anchored to the sent locator, using
 the same PoW and ancestry checks as outbound sync. An unsolicited header
-batch is ignored. The initial unknown-header body is not retained; fetching
-newly missing bodies on this connection is still pending.
+batch is ignored. Once the batch is verified, the same socket requests missing
+bodies in height order on the best path through the batch tip. C keeps one
+requested body per session (Rust allows 16), deduplicates that hash across
+inbound sessions, and advances only when the exact body is committed. An
+unrelated announcement cannot satisfy the request. A 15-second timeout
+releases the claim and pauses that batch on that peer; another eligible peer
+can take over. The node does not yet automatically request subsequent header
+batches on this inbound socket when a gap exceeds one header reply.
 
 When an inbound announcement becomes the active tip, the node notifies
 other inbound sessions **after commit**, provided the tip reaches the best

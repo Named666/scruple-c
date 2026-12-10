@@ -538,6 +538,23 @@ int xsl_store_tx_location(XslStore *s, const XslHash txid,
     return result;
 }
 
+int xsl_store_next_body_through(XslStore *s, uint64_t height, const XslHash tip, XslHash id)
+{
+    uint8_t key[HEIGHT];
+    encode_be(key, HEIGHT, height);
+    const Bytes args[] = {{key, HEIGHT}, {tip, XSL_HASH_SIZE}};
+    sqlite3_stmt *q = query(s, "SELECT p.id FROM pending_header p"
+                               " JOIN best_height b ON b.h=p.h AND b.id=p.id"
+                               " WHERE p.h<=?1 AND EXISTS"
+                               " (SELECT 1 FROM best_height t WHERE t.h=?1 AND t.id=?2)"
+                               " ORDER BY p.h LIMIT 1", args, 2);
+    int step = q ? sqlite3_step(q) : SQLITE_ERROR;
+    int result = step == SQLITE_DONE ? 0 :
+                 step == SQLITE_ROW && blob(q, 0, id, XSL_HASH_SIZE) ? 1 : -1;
+    sqlite3_finalize(q);
+    return result;
+}
+
 int xsl_store_missing_bodies(XslStore *s, XslHash *ids, size_t capacity, size_t *count)
 {
     *count = 0;

@@ -41,6 +41,7 @@ struct XslPeerInbox {
     XslStore *store;
     XslProof *proof;
     XslCommittedTip on_tip;
+    XslInboxProgress on_progress;
 };
 
 static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHeader *checked)
@@ -49,6 +50,8 @@ static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHea
     XslStoreStatus status = xsl_store_submit(inbox->store, checked, candidate.bytes,
                                             candidate.len, xsl_verify_signature_reference,
                                             NULL, NULL, &became_tip);
+    if (status == XSL_STORE_OK && inbox->on_progress)
+        inbox->on_progress(candidate.origin, NULL);
     if (status == XSL_STORE_OK && became_tip) {
         fprintf(stderr, "Accepted announced block at height %" PRIu64 ".\n", checked->height);
         XslIndexedHeader head;
@@ -165,8 +168,20 @@ static void *consume(void *opaque)
         pthread_mutex_unlock(&inbox->lock);
         if (next.bytes && next.headers) {
             unsigned accepted;
-            (void)xsl_peer_accept_headers(inbox->network, inbox->store, inbox->proof,
-                                          next.bytes, next.len, &accepted);
+            XslSyncStatus status = xsl_peer_accept_headers(inbox->network, inbox->store,
+                                                          inbox->proof, next.bytes, next.len,
+                                                          &accepted);
+            if (status == XSL_SYNC_AT_PEER_END && inbox->on_progress) {
+                XslHeader raw;
+                XslHash id;
+                XslIndexedHeader tip;
+                if (xsl_header_decode(next.bytes + next.len - XSL_HEADER_SIZE,
+                                      XSL_HEADER_SIZE, &raw) == XSL_WIRE_OK) {
+                    xsl_header_id(&raw, id);
+                    if (xsl_store_header(inbox->store, id, &tip))
+                        inbox->on_progress(next.origin, &tip);
+                }
+            }
             if (accepted)
                 fprintf(stderr, "Registered %u requested live headers.\n", accepted);
             free(next.bytes);
@@ -180,12 +195,14 @@ static void *consume(void *opaque)
     return NULL;
 }
 
-XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslCommittedTip on_tip)
+XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslCommittedTip on_tip,
+                                   XslInboxProgress on_progress)
 {
     XslPeerInbox *inbox = calloc(1, sizeof *inbox);
     if (!inbox) return NULL;
     inbox->network = net;
     inbox->on_tip = on_tip;
+    inbox->on_progress = on_progress;
     if (xsl_store_open(database, net, &inbox->store) != XSL_STORE_OK) goto fail;
     inbox->proof = xsl_proof_create();
     if (!inbox->proof || pthread_mutex_init(&inbox->lock, NULL) != 0) goto fail;
@@ -201,8 +218,9 @@ fail:
     return NULL;
 }
 
-static void offer(XslPeerInbox *inbox, uint64_t origin, const uint8_t *bytes, size_t length, int headers)
+static int offer(XslPeerInbox *inbox, uint64_t origin, const uint8_t *bytes, size_t length, int headers)
 {
+    int queued = 0;
     pthread_mutex_lock(&inbox->lock);
     if (!inbox->stop && inbox->count < CAPACITY) {
         uint8_t *copy = malloc(length);
@@ -211,22 +229,24 @@ static void offer(XslPeerInbox *inbox, uint64_t origin, const uint8_t *bytes, si
             size_t pos = (inbox->first + inbox->count) % CAPACITY;
             inbox->queue[pos] = (Candidate){copy, length, origin, headers};
             ++inbox->count;
+            queued = 1;
             pthread_cond_signal(&inbox->ready);
         }
     }
     pthread_mutex_unlock(&inbox->lock);
+    return queued;
 }
 
-void xsl_peer_inbox_offer(XslPeerInbox *inbox, uint64_t origin, const uint8_t *bytes, size_t length)
+int xsl_peer_inbox_offer(XslPeerInbox *inbox, uint64_t origin, const uint8_t *bytes, size_t length)
 {
-    if (length > XSL_HEADER_SIZE && length <= XSL_MAX_BLOCK_BYTES)
-        offer(inbox, origin, bytes, length, 0);
+    return length > XSL_HEADER_SIZE && length <= XSL_MAX_BLOCK_BYTES &&
+           offer(inbox, origin, bytes, length, 0);
 }
 
-void xsl_peer_inbox_headers(XslPeerInbox *inbox, const uint8_t *headers, size_t length)
+void xsl_peer_inbox_headers(XslPeerInbox *inbox, uint64_t origin, const uint8_t *headers, size_t length)
 {
     if (length > 2 && length <= XSL_HEADERS_BYTES)
-        offer(inbox, 0, headers, length, 1);
+        offer(inbox, origin, headers, length, 1);
 }
 
 void xsl_peer_inbox_stop(XslPeerInbox *inbox)

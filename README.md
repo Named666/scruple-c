@@ -35,9 +35,10 @@ An initial [`serve` command](docs/SYNC.md#inbound-header-and-block-serving)
 can serve locally retained headers and blocks to concurrent peers. The
 [loopback-only node](docs/SYNC.md#persistent-local-node) also keeps syncing
 in the background, validates inbound blocks, and relays newly committed tips
-to connected inbound peers. Rust-to-C-to-Rust relay is tested on loopback.
-Peer discovery, long-lived outbound sessions, automatic body downloads after
-live header recovery, and transaction relay and policy are still missing.
+to connected inbound peers. Loopback tests verify Rust-to-C-to-Rust relay
+and live catch-up from an announcing Rust peer, including signed spends.
+Peer discovery, long-lived outbound sessions, and transaction relay and
+policy are still missing.
 
 The C implementation persists chain state and switches forks atomically.
 [Native SQIsign key generation and signing](docs/CRYPTO.md) work against Rust
