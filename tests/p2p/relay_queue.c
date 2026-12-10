@@ -81,20 +81,27 @@ int main(void)
     xsl_relay_tx_free(&relayed[0]);
     assert(!awake(ahead) && !awake(behind));
 
-    /* A stem hop reaches exactly one ready peer and retains TX_STEM framing. */
+    /* Stem hops retain one randomly selected peer for the current epoch. */
     xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction, sizeof transaction);
-    size_t stem_count = 0;
-    stem_count += xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
-    if (stem_count) {
-        assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
-        xsl_relay_tx_free(&relayed[0]);
-    } else {
-        stem_count += xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
-        assert(stem_count == 1 && relayed[0].kind == XSL_P2P_MSG_TX_STEM);
-        xsl_relay_tx_free(&relayed[0]);
-    }
-    assert(xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE) == 0);
-    assert(xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE) == 0);
+    size_t ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
+    size_t behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
+    assert(ahead_count + behind_count == 1);
+    XslRelayPeer *stem_peer = ahead_count ? ahead : behind;
+    assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
+    xsl_relay_tx_free(&relayed[0]);
+    if (ahead_count) assert(behind_count == 0);
+    else assert(ahead_count == 0);
+    assert(!awake(ahead) && !awake(behind));
+
+    XslRelayPeer *other_origin = stem_peer == ahead ? behind : ahead;
+    xsl_relay_tx(xsl_relay_id(other_origin), XSL_P2P_MSG_TX_STEM,
+                 transaction, sizeof transaction);
+    ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
+    behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
+    assert(ahead_count + behind_count == 1);
+    assert((ahead_count ? ahead : behind) == stem_peer);
+    assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
+    xsl_relay_tx_free(&relayed[0]);
     assert(!awake(ahead) && !awake(behind));
     xsl_relay_close(source);
     xsl_relay_close(ahead);
