@@ -483,7 +483,7 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
             XslRelayTx txs[XSL_RELAY_TX_QUEUE];
             size_t tx_count = xsl_relay_take_txs(peer, txs, XSL_RELAY_TX_QUEUE);
             for (size_t i = 0; i < tx_count; ++i) {
-                int sent = send_frame(fd, net, XSL_P2P_MSG_TX_FLUFF, txs[i].bytes, txs[i].len);
+                int sent = send_frame(fd, net, txs[i].kind, txs[i].bytes, txs[i].len);
                 xsl_relay_tx_free(&txs[i]);
                 if (!sent) {
                     for (size_t j = i + 1; j < tx_count; ++j) xsl_relay_tx_free(&txs[j]);
