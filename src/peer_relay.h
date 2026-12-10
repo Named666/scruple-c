@@ -32,7 +32,7 @@ size_t xsl_relay_take(XslRelayPeer *, XslHash *, size_t capacity);
 void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *);
 
 enum { XSL_RELAY_QUEUE = 8, XSL_RELAY_TX_QUEUE = 8 };
-typedef struct { uint8_t *bytes; size_t len; } XslRelayTx;
+typedef struct { uint8_t kind; uint8_t *bytes; size_t len; } XslRelayTx;
 size_t xsl_relay_take_txs(XslRelayPeer *, XslRelayTx *, size_t capacity);
 void xsl_relay_tx_free(XslRelayTx *);
 void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *, size_t);
