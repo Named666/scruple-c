@@ -93,7 +93,7 @@ int xsl_sqi_keypair_from_seed(const uint8_t seed[static 32],
                               uint8_t public_key[XSL_SQISIGN_KEY_BYTES],
                               uint8_t secret_key[XSL_SQISIGN_SECRET_KEY_BYTES])
 {
-    if (!seed || !public_key || !secret_key) return 0;
+    if (!public_key || !secret_key) return 0;
     uint8_t root_seed[48];
     chacha20_seed_root(seed, root_seed);
     const int ok = scruple_sqisign_keypair_from_root_seed(public_key, secret_key, root_seed) == 0;
