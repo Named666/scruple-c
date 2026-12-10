@@ -71,7 +71,7 @@ static void *follow(void *arg)
 XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
                            XslFollowSession session, void *context)
 {
-    if (!session || count == 0 || count > XSL_FOLLOW_MAX) return NULL;
+    if (!session || count > XSL_FOLLOW_MAX || (count && !peers)) return NULL;
     XslFollow *m = calloc(1, sizeof *m);
     if (!m) return NULL;
     m->session = session;
