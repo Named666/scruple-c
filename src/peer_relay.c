@@ -221,7 +221,7 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
         uint8_t *copy = malloc(len);
         if (!copy) continue;
         memcpy(copy, bytes, len);
-        if (!p->count && !p->tx_count && !wake_peer(p)) { free(copy); continue; }
+        if (!p->tx_count && !wake_peer(p)) { free(copy); continue; }
         p->tx_queued[p->tx_count++] = (XslRelayTx){copy, len};
     }
     pthread_mutex_unlock(&lock);
