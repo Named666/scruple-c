@@ -24,9 +24,11 @@ static unsigned bit_at(const uint8_t *bits, unsigned bit)
 int xsl_bip39_entropy_to_mnemonic(const uint8_t *entropy, char *phrase, size_t capacity)
 {
     if (!entropy || !phrase || capacity == 0) return 0;
-    uint8_t bits[33];
+    uint8_t bits[33], digest[SHA256_DIGEST_LENGTH];
     memcpy(bits, entropy, 32);
-    if (!SHA256(entropy, 32, bits + 32)) return 0;
+    if (!SHA256(entropy, 32, digest)) return 0;
+    bits[32] = digest[0];
+    memset(digest, 0, sizeof digest);
     size_t used = 0;
     for (unsigned word = 0; word < 24; ++word) {
         unsigned index = 0;
