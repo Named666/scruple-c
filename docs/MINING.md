@@ -63,3 +63,25 @@ when given the storage probe. C constructs and mines block 1 using testnet
 genesis and testnet RandomX difficulty, then persists it before Rust starts.
 An isolated Rust node with networking disabled accepts the exact block. This
 does not sync a public peer or mine on the public testnet chain.
+
+## Verify standalone C RPC mining on isolated testnet
+
+The standalone C daemon also handles the stock Rust CLI's default `mine`
+RPC. The CLI sends the request; C constructs, hashes, validates and commits
+the block. Starting from the real testnet genesis, this optional roundtrip
+checks the unmodified `0x1f0fffff` target, a testnet Bech32m v2 payout,
+acceptance and exact UTXOs on two independent Rust nodes over P2P, and
+C's persisted tip after restart.
+
+After building `./nob node` and the pinned Rust CLI:
+
+```sh
+python3 tests/p2p/sync_mining_testnet_roundtrip.py \
+  upstream/target/release/scruple build/scruple-c-node
+```
+
+The fixture is explicitly loopback-only, with DNS seeds disabled on all
+three nodes. It uses full-memory RandomX (allow roughly 2.5 GB for the
+miner and extra memory for the validators). Mining time varies with luck
+and hardware. This proves the local testnet consensus and relay path, not
+access to or mining on the public chain.
