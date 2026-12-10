@@ -62,24 +62,25 @@ int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy)
     uint8_t *normalized = nfkd(phrase, &normalized_len);
     if (!normalized) return 0;
     const char *p = (const char *)normalized;
+    uint8_t checksum[SHA256_DIGEST_LENGTH] = {0};
+    int valid = 0;
     for (unsigned word = 0; word < 24; ++word) {
         while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-        if (!*p) return 0;
+        if (!*p) goto cleanup;
         const char *start = p;
         while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') ++p;
         unsigned index;
-        if (!word_index(start, (size_t)(p - start), &index)) return 0;
+        if (!word_index(start, (size_t)(p - start), &index)) goto cleanup;
         for (unsigned j = 0; j < 11; ++j) {
             if ((index >> (10u - j)) & 1u)
                 bits[(word * 11 + j) / 8] |= (uint8_t)(1u << (7u - ((word * 11 + j) % 8)));
         }
     }
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-    if (*p) return 0;
-    uint8_t checksum[SHA256_DIGEST_LENGTH];
-    if (!SHA256(bits, 32, checksum)) return 0;
-    int valid = bits[32] == checksum[0];
+    if (*p || !SHA256(bits, 32, checksum)) goto cleanup;
+    valid = bits[32] == checksum[0];
     if (valid) memcpy(entropy, bits, 32);
+cleanup:
     memset(bits, 0, sizeof bits);
     memset(checksum, 0, sizeof checksum);
     wipe(normalized, (size_t)normalized_len);
