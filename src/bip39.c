@@ -115,7 +115,7 @@ int xsl_bip39_mnemonic_to_seed(const char *phrase, const char *passphrase,
     uint8_t *normalized_phrase = NULL, *normalized_pass = NULL;
     uint8_t *salt = NULL;
     int ok = 0;
-    if (!phrase || !seed) return 0;
+    if (!phrase) return 0;
     if (!passphrase) passphrase = "";
     if (!xsl_bip39_mnemonic_to_entropy(phrase, entropy) ||
         !xsl_bip39_entropy_to_mnemonic(entropy, canonical, sizeof canonical))
