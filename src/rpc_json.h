@@ -7,7 +7,8 @@
 typedef enum { XSL_RPC_JSON_INVALID, XSL_RPC_JSON_PARAMS, XSL_RPC_JSON_INFO,
                XSL_RPC_JSON_GET_BLOCK, XSL_RPC_JSON_GET_TX, XSL_RPC_JSON_SUBMIT_TX,
                XSL_RPC_JSON_GET_HEADERS, XSL_RPC_JSON_MEMPOOL, XSL_RPC_JSON_SUBMIT_BLOCK,
-               XSL_RPC_JSON_GET_BLOCK_TEMPLATE, XSL_RPC_JSON_UNKNOWN } XslRpcJson;
+               XSL_RPC_JSON_GET_BLOCK_TEMPLATE, XSL_RPC_JSON_SEEN_ADDRESSES,
+               XSL_RPC_JSON_UTXOS, XSL_RPC_JSON_UNKNOWN } XslRpcJson;
 typedef enum { XSL_RPC_ABSENT, XSL_RPC_VALID, XSL_RPC_WRONG_TYPE } XslRpcField;
 
 typedef struct { const unsigned char *start, *end; } XslRpcText;
@@ -25,9 +26,13 @@ typedef struct {
     XslRpcField fast_fluff_type;
     int fast_fluff;
     /* Quoted span borrows the request bytes until the caller frees them. */
-    XslRpcText tx_hex, block_hex, address;
+    XslRpcText tx_hex, block_hex, address, addr_hashes;
+    XslRpcField addr_hashes_type;
 } XslRpcParams;
 
+/* For a validated array, count all elements and save string spans up to cap.
+ * A non-string element gets an empty span. The total can exceed cap. */
+int xsl_rpc_json_string_array(const XslRpcText *, XslRpcText *, size_t cap, size_t *total);
 int xsl_rpc_json_text(const XslRpcText *, char *, size_t, size_t *);
 XslRpcJson xsl_rpc_json_request(const unsigned char *, size_t, XslRpcParams *);
 

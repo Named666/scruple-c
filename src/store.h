@@ -67,9 +67,15 @@ int xsl_store_has_block(XslStore *, const XslHash id);
 int xsl_store_peer_remember(XslStore *, const char *address);
 /* Copy remembered peers, newest first. `out` has `capacity` rows of 129 bytes. */
 int xsl_store_peers(XslStore *, char (*out)[129], size_t capacity, size_t *count);
-/* Returns 1 if this address hash has appeared in an active-chain output, 0 if
- * unseen, and -1 on storage or decode failure. */
+/* Returns 1 if this hash has ever appeared in a confirmed output on an
+ * active chain, including since-spent or detached outputs; 0 if unseen,
+ * and -1 on storage failure. */
 int xsl_store_seen_address(XslStore *, const XslHash address_hash);
+/* Scan indexed outputs in outpoint-key order. The visitor returns 0
+ * to abort, cannot mutate this handle, and receives a borrowed row. */
+typedef int (*XslUtxoVisitor)(void *, const XslUtxo *);
+int xsl_store_visit_address_utxos(XslStore *, const XslHash, XslUtxoVisitor, void *);
+
 /* Copy unspent outputs for an address hash. `count` is the number copied;
  * returns 1 on success and 0 on storage/format failure. */
 int xsl_store_address_utxos(XslStore *, const XslHash address_hash,

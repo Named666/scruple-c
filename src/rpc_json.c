@@ -215,6 +215,10 @@ static int params_object(Json *j, XslRpcParams *params)
             }
         } else if (!strcmp(key, "tx_hex")) {
             params->tx_hex = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
+        } else if (!strcmp(key, "addr_hashes")) {
+            params->addr_hashes_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
+                                       type == ARRAY ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            params->addr_hashes = (XslRpcText){start, j->p};
         } else if (!strcmp(key, "address")) {
             params->address = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
         } else if (!strcmp(key, "block_hex")) {
@@ -231,6 +235,26 @@ static int params_object(Json *j, XslRpcParams *params)
         ws(j);
     } while (take(j, ','));
     return take(j, '}');
+}
+
+int xsl_rpc_json_string_array(const XslRpcText *array, XslRpcText *out, size_t cap, size_t *total)
+{
+    Json j = {array->start, array->end};
+    *total = 0;
+    if (!take(&j, '[')) return 0;
+    ws(&j);
+    if (take(&j, ']')) return j.p == j.end;
+    do {
+        ws(&j);
+        const unsigned char *start = j.p;
+        enum Type type;
+        if (!value(&j, DEPTH_MAX - 3, &type)) return 0;
+        if (*total < cap)
+            out[*total] = type == STRING ? (XslRpcText){start, j.p} : (XslRpcText){0};
+        ++*total;
+        ws(&j);
+    } while (take(&j, ','));
+    return take(&j, ']') && j.p == j.end;
 }
 
 int xsl_rpc_json_text(const XslRpcText *text, char *out, size_t cap, size_t *len)
@@ -284,5 +308,7 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "mempool")) return XSL_RPC_JSON_MEMPOOL;
     if (!strcmp(method, "submit_block")) return XSL_RPC_JSON_SUBMIT_BLOCK;
     if (!strcmp(method, "get_block_template")) return XSL_RPC_JSON_GET_BLOCK_TEMPLATE;
+    if (!strcmp(method, "seen_addresses")) return XSL_RPC_JSON_SEEN_ADDRESSES;
+    if (!strcmp(method, "utxos")) return XSL_RPC_JSON_UTXOS;
     return XSL_RPC_JSON_UNKNOWN;
 }
