@@ -456,21 +456,27 @@ static int is_requested(const BodyRequest *pending, const uint8_t *payload, size
 static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer,
                        HeaderRequest *ancestry, BodyRequest *download, uint8_t *payload)
 {
+    int64_t started = clock_ms();
+    if (started < 0) return 0;
+    int64_t idle_deadline = started + IO_TIMEOUT_MS;
     for (;;) {
         struct pollfd events[] = {{fd, POLLIN, 0}, {xsl_relay_wake_fd(peer), POLLIN, 0}};
         int64_t now = clock_ms();
-        if (now < 0 || !advance_headers(fd, net, store, ancestry, now)) return 0;
+        if (now < 0 || now >= idle_deadline ||
+            !advance_headers(fd, net, store, ancestry, now)) return 0;
+        xsl_relay_tick();
         if (download->expires && now >= download->expires &&
             !download_body(fd, net, store, peer, download, now)) return 0;
-        int64_t deadline = now + IO_TIMEOUT_MS;
+        int64_t deadline = idle_deadline;
         if (download->expires && download->expires < deadline) deadline = download->expires;
         if (ancestry->continuation && ancestry->retry_after < deadline)
             deadline = ancestry->retry_after;
-        int deadline_wait = deadline < now + IO_TIMEOUT_MS;
-        int ready = poll(events, 2, (int)(deadline - now));
+        int wait_ms = (int)(deadline - now);
+        if (wait_ms > 200) wait_ms = 200; /* Dandelion embargo maintenance cadence. */
+        int ready = poll(events, 2, wait_ms);
         if (ready < 0 && errno == EINTR) continue;
-        if (ready == 0 && deadline_wait) continue;
-        if (ready <= 0) return 0;
+        if (ready == 0) continue;
+        if (ready < 0) return 0;
         if (events[1].revents & POLLIN) {
             XslHash ids[XSL_RELAY_QUEUE];
             size_t n = xsl_relay_take(peer, ids, XSL_RELAY_QUEUE);
@@ -490,7 +496,6 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
                     return 0;
                 }
             }
-            /* Sample progress after both takes have had a chance to drain the pipe. */
             size_t new_batch;
             if (xsl_relay_take_headers(peer, &new_batch)) {
                 uint64_t height;
