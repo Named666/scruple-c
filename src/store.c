@@ -6,7 +6,7 @@
 #include <string.h>
 #include <time.h>
 
-struct XslStore { sqlite3 *db; XslNetwork network; int lookup_failed; };
+struct XslStore { sqlite3 *db; XslNetwork network; int lookup_failed; int txindex_enabled; };
 
 enum { HEIGHT = 8, KEY = 16, VALUE = 74, STORED_HEADER = 117 };
 enum { ACTIVE_HEADERS, SIDE_HEADERS, PENDING_HEADERS };
@@ -64,6 +64,8 @@ static int exec_sql(XslStore *s, const char *sql)
 {
     return sqlite3_exec(s->db, sql, NULL, NULL, NULL) == SQLITE_OK;
 }
+
+static int blob(sqlite3_stmt *q, int col, void *out, int n);
 
 typedef struct {
     sqlite3_stmt *insert;
@@ -125,6 +127,65 @@ static int backfill_seen_addresses(XslStore *s)
         const uint8_t *body = sqlite3_column_blob(blocks, 0);
         int length = sqlite3_column_bytes(blocks, 0);
         if (!body || length <= 0 || !seen_scan_block(insert, body, (size_t)length)) ok = 0;
+    }
+    if (ok && step != SQLITE_DONE) ok = 0;
+    sqlite3_finalize(blocks);
+    sqlite3_finalize(insert);
+    return ok;
+}
+
+typedef struct { sqlite3_stmt *insert; uint64_t height; uint32_t tx_index; int failed; } TxScan;
+
+static void tx_scan_visit(void *opaque, const uint8_t *data, size_t body_len, size_t len)
+{
+    TxScan *scan = opaque;
+    (void)len;
+    if (scan->failed) return;
+    XslHash txid;
+    uint8_t location[12];
+    xsl_wire_txid(data, body_len, txid);
+    encode_be(location, 8, scan->height);
+    encode_be(location + 8, 4, scan->tx_index);
+    sqlite3_reset(scan->insert);
+    sqlite3_clear_bindings(scan->insert);
+    if (sqlite3_bind_blob(scan->insert, 1, txid, sizeof txid, SQLITE_TRANSIENT) != SQLITE_OK ||
+        sqlite3_bind_blob(scan->insert, 2, location, sizeof location, SQLITE_TRANSIENT) != SQLITE_OK ||
+        sqlite3_step(scan->insert) != SQLITE_DONE) scan->failed = 1;
+    if (scan->tx_index == UINT32_MAX) scan->failed = 1;
+    else ++scan->tx_index;
+}
+
+static int index_block(XslStore *s, uint64_t height, const uint8_t *body, size_t length)
+{
+    sqlite3_stmt *insert = NULL;
+    if (sqlite3_prepare_v2(s->db, "INSERT INTO tx_index(txid,loc) VALUES(?1,?2)",
+                           -1, &insert, NULL) != SQLITE_OK) return 0;
+    TxScan scan = {insert, height, 0, 0};
+    XslBlockWire block;
+    int ok = xsl_scan_block(body, length, &block, tx_scan_visit, &scan) == XSL_WIRE_OK &&
+             !scan.failed;
+    sqlite3_finalize(insert);
+    return ok;
+}
+
+static int rebuild_txindex(XslStore *s)
+{
+    sqlite3_stmt *insert = NULL, *blocks = NULL;
+    int ok = exec_sql(s, "DELETE FROM tx_index") &&
+        sqlite3_prepare_v2(s->db, "INSERT INTO tx_index(txid,loc) VALUES(?1,?2)",
+                           -1, &insert, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(s->db, "SELECT h,body FROM active ORDER BY h", -1,
+                           &blocks, NULL) == SQLITE_OK;
+    int step = SQLITE_DONE;
+    while (ok && (step = sqlite3_step(blocks)) == SQLITE_ROW) {
+        uint8_t height_key[HEIGHT];
+        const uint8_t *body = sqlite3_column_blob(blocks, 1);
+        int length = sqlite3_column_bytes(blocks, 1);
+        if (!blob(blocks, 0, height_key, HEIGHT) || !body || length <= 0) { ok = 0; break; }
+        TxScan scan = {insert, decode_be(height_key, HEIGHT), 0, 0};
+        XslBlockWire block;
+        if (xsl_scan_block(body, (size_t)length, &block, tx_scan_visit, &scan) != XSL_WIRE_OK ||
+            scan.failed) ok = 0;
     }
     if (ok && step != SQLITE_DONE) ok = 0;
     sqlite3_finalize(blocks);
@@ -376,6 +437,43 @@ int xsl_store_address_utxos(XslStore *s, const XslHash address_hash,
     return ok;
 }
 
+int xsl_store_txindex_enable(XslStore *s, int enabled)
+{
+    if (!s || (enabled != 0 && enabled != 1)) return 0;
+    if (s->txindex_enabled == enabled) return 1;
+    if (!exec_sql(s, "BEGIN IMMEDIATE")) return 0;
+    int ok = enabled ? rebuild_txindex(s) : exec_sql(s, "DELETE FROM tx_index");
+    if (ok) ok = exec_sql(s, enabled ?
+        "UPDATE store_config SET value=1 WHERE key='txindex_enabled'" :
+        "UPDATE store_config SET value=0 WHERE key='txindex_enabled'");
+    if (ok && exec_sql(s, "COMMIT")) {
+        s->txindex_enabled = enabled;
+        return 1;
+    }
+    (void)exec_sql(s, "ROLLBACK");
+    return 0;
+}
+
+int xsl_store_tx_location(XslStore *s, const XslHash txid,
+                          uint64_t *height, uint32_t *tx_index)
+{
+    if (!s || !txid || !height || !tx_index) return -1;
+    if (!s->txindex_enabled) return -2;
+    const Bytes key = {txid, XSL_HASH_SIZE};
+    sqlite3_stmt *q = query(s, "SELECT loc FROM tx_index WHERE txid=?1", &key, 1);
+    if (!q) return -1;
+    int step = sqlite3_step(q), result = -1;
+    uint8_t location[12];
+    if (step == SQLITE_DONE) result = 0;
+    else if (step == SQLITE_ROW && blob(q, 0, location, sizeof location)) {
+        *height = decode_be(location, 8);
+        *tx_index = (uint32_t)decode_be(location + 8, 4);
+        result = 1;
+    }
+    sqlite3_finalize(q);
+    return result;
+}
+
 int xsl_store_missing_bodies(XslStore *s, XslHash *ids, size_t capacity, size_t *count)
 {
     *count = 0;
@@ -505,7 +603,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
             "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7) {
+    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7 && version != 8) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -561,6 +659,16 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
         "CREATE TABLE addr_utxo(k BLOB PRIMARY KEY NOT NULL CHECK(length(k)=48)) WITHOUT ROWID;"
         "INSERT INTO addr_utxo SELECT CAST(substr(v,35,32)||k AS BLOB) FROM utxo;"
         "PRAGMA user_version=7")) goto fail;
+    if (version <= 7 && !exec_sql(s,
+        "CREATE TABLE tx_index(txid BLOB PRIMARY KEY NOT NULL CHECK(length(txid)=32),"
+          "loc BLOB NOT NULL CHECK(length(loc)=12)) WITHOUT ROWID;"
+        "CREATE TABLE store_config(key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);"
+        "INSERT INTO store_config(key,value) VALUES('txindex_enabled',0);"
+        "PRAGMA user_version=8")) goto fail;
+    q = query(s, "SELECT value FROM store_config WHERE key='txindex_enabled'", NULL, 0);
+    if (!q || sqlite3_step(q) != SQLITE_ROW) { sqlite3_finalize(q); goto fail; }
+    s->txindex_enabled = sqlite3_column_int(q, 0) != 0;
+    sqlite3_finalize(q);
     XslIndexedHeader best;
     if (!xsl_store_best_header(s, &best, NULL)) { status = XSL_STORE_FORMAT; goto fail; }
     status = finish(s, XSL_STORE_OK);
@@ -702,6 +810,7 @@ static XslStoreStatus stage_extend(XslStore *s, const XslIndexedHeader *h,
     const Bytes id_arg = {h->id, 32};
     int ok = block_insert(s, h, data, len, 0) &&
              insert(s, "DELETE FROM side WHERE id=?1", &id_arg, 1);
+    if (ok && s->txindex_enabled) ok = index_block(s, h->height, data, len);
     for (size_t i = 0; ok && i < spent_count; ++i) ok = apply_coin(s, height, spent + i, 1);
     for (size_t i = 0; ok && i < created_count; ++i) {
         ok = apply_coin(s, height, created + i, 0);
@@ -733,6 +842,7 @@ static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
     if (n == 0) return XSL_STORE_FORMAT;
     int ok = insert(s, "INSERT INTO side SELECT h,id,header,body FROM active WHERE h=?1", &height, 1) &&
              sqlite3_changes(s->db) == 1 &&
+             (!s->txindex_enabled || insert(s, "DELETE FROM tx_index WHERE substr(loc,1,8)=?1", &height, 1)) &&
              insert(s, "DELETE FROM addr_utxo WHERE substr(k,33,16) IN"
                        " (SELECT k FROM undo WHERE h=?1 AND v IS NULL)", &height, 1) &&
              insert(s, "DELETE FROM utxo WHERE k IN(SELECT k FROM undo WHERE h=?1 AND v IS NULL)",
