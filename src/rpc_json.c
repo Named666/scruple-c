@@ -274,5 +274,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "get_tx")) return XSL_RPC_JSON_GET_TX;
     if (!strcmp(method, "submit_tx")) return XSL_RPC_JSON_SUBMIT_TX;
     if (!strcmp(method, "get_headers")) return XSL_RPC_JSON_GET_HEADERS;
+    if (!strcmp(method, "mempool")) return XSL_RPC_JSON_MEMPOOL;
     return XSL_RPC_JSON_UNKNOWN;
 }

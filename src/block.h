@@ -62,6 +62,10 @@ XslBlockStatus xsl_validate_block_body_checked(XslNetwork, const uint8_t *, size
                                                XslVerifySignature, void *, XslBlockDelta **,
                                                int *conclusive_failure);
 
+/* Recheck exact signed previous outputs and coinbase maturity in a stable
+ * active UTXO view. Returns 1 valid, 0 missing/changed/immature, -1 on I/O. */
+int xsl_spent_inputs_current(const XslUtxo *, size_t, uint64_t next_height, uint8_t maturity,
+                             XslUtxoLookup, void *);
 const XslUtxo *xsl_block_spent(const XslBlockDelta *, size_t *count);
 const XslUtxo *xsl_block_created(const XslBlockDelta *, size_t *count);
 uint64_t xsl_block_fees(const XslBlockDelta *);

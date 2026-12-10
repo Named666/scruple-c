@@ -86,6 +86,7 @@ def main(rust, binary, sync):
 
                 deliver(port)
                 assert compare("get_tx", txid=txid.upper())["result"] == pending_tx
+                assert compare("mempool")["result"]["count"] == 1
                 for args in ({}, {"txid": None}, {"txid": 12}, {"txid": ["x"]},
                              {"txid": ""}, {"txid": "a"}, {"txid": "zz"},
                              {"txid": "aa"}, {"txid": "AA"*32}):
@@ -152,6 +153,7 @@ def main(rust, binary, sync):
                 for side in old[2:]:
                     assert matches(hash=side["hash"])["result"] == side
                     assert matches(height=side["height"])["result"]["hash"] != side["hash"]
+                assert compare("mempool")["result"] == {"count": 0, "bytes": 0, "txs": []}
                 for stale in (txid, old[4]["txids"][0]):
                     assert compare("get_tx", txid=stale)["ok"] is False
                 assert compare("get_tx", txid=fork[-1]["txids"][0])["result"]["confirmations"] == 1

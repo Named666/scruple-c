@@ -67,7 +67,20 @@ typedef struct {
     size_t spent_count;
     uint64_t fee;
 } XslMempoolSnapshot;
-int xsl_mempool_snapshot(const XslMempool *, const XslHash, XslMempoolSnapshot *);
+int xsl_mempool_snapshot(const XslMempool *, const XslHash, uint64_t now,
+                         XslMempoolSnapshot *);
 void xsl_mempool_snapshot_clear(XslMempoolSnapshot *);
 
+typedef struct {
+    XslHash txid;
+    uint64_t fee;
+    size_t bytes, inputs, outputs;
+} XslMempoolSummary;
+
+/* Recheck exact admitted inputs and expiry; optionally copy one owned array
+ * containing only response metadata. No pool-owned pointers leave this call.
+ * Caller supplies a stable active view and protects the pool during lookup. */
+int xsl_mempool_summarize(const XslMempool *, uint64_t now, uint64_t next_height,
+                          XslUtxoLookup, void *, XslMempoolSummary **rows,
+                          size_t *count, size_t *bytes);
 #endif

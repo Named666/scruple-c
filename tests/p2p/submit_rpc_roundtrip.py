@@ -67,11 +67,28 @@ def main(rust, binary, sync):
                 # With no peers, default local submission must arm its
                 # embargo rather than cache the tx as already broadcast.
                 assert query(port, token, "info")[1]["result"]["connected_peers"] == 0
+                assert rpc(port, token, "mempool") == {"count": 0, "bytes": 0, "txs": []}
+                assert query(port, None, "mempool")[0] == 401
                 deferred = {"tx_hex": stem["raw_hex"]}
                 result = submit(port, token, **deferred)
                 assert result == submit(signer_port, signer_auth, **deferred)
                 assert result[1]["result"]["fast_fluff"] is False
                 assert query(port, token, "get_tx", txid=stem["txid"])[1]["result"] == stem
+                def listed(nport, auth):
+                    live = rpc(nport, auth, "mempool")
+                    live["txs"].sort(key=lambda tx: tx["txid"])
+                    return live
+
+                def compare_pool(expected, rport, rauth):
+                    native = listed(port, token)
+                    assert native == listed(rport, rauth)
+                    assert native["count"] == len(expected)
+                    assert native["bytes"] == sum(tx["bytes"] for tx in expected)
+                    assert {row["txid"] for row in native["txs"]} == {tx["txid"] for tx in expected}
+                    counters = rpc(port, token, "info")
+                    assert counters["mempool_len"] == native["count"]
+                    assert counters["mempool_bytes"] == native["bytes"]
+
                 with node(rust, receiver, peer=f"127.0.0.1:{peer}") as (rport, rauth):
                     wait_until(lambda: rpc(rport, rauth, "info")["tip_hash"] == tip)
                     def lookup(txid):
@@ -111,10 +128,12 @@ def main(rust, binary, sync):
                         ids = {tx["txid"] for tx in rpc(rport, rauth, "mempool")["txs"]}
                         return ids == {fast["txid"], stem["txid"]}
                     wait_until(relayed, timeout=38)
+                    compare_pool((fast, stem), rport, rauth)
                     cli(rport, receiver, "mine", "--blocks", "1", "--to", bob)
                     mined = rpc(rport, rauth, "get_block", height=4)
                     assert set(mined["txids"][1:]) == {fast["txid"], stem["txid"]}
                     wait_tip(db, mined)
+                    compare_pool((), rport, rauth)
                     for tx in (fast, stem):
                         confirmed = lookup(tx["txid"])
                         assert confirmed["status"] == "confirmed"
