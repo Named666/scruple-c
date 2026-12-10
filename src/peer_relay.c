@@ -466,6 +466,18 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
     pthread_mutex_unlock(&lock);
 }
 
+void xsl_relay_requeued(const XslHash id, const uint8_t *bytes, size_t len)
+{
+    if (!bytes || !len || len > XSL_MAX_TRANSACTION_BYTES) return;
+    pthread_mutex_lock(&lock);
+    size_t pending = stem_find(id);
+    if (pending != SIZE_MAX) stem_remove(pending);
+    remember_fluffed(id);
+    /* Deliberately bypass old dedup once for the verified re-admission. */
+    (void)queue_tx_locked(0, XSL_P2P_MSG_TX_FLUFF, bytes, len, SIZE_MAX);
+    pthread_mutex_unlock(&lock);
+}
+
 void xsl_relay_tick(void)
 {
     uint64_t now = monotonic_seconds();

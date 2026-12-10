@@ -13,6 +13,7 @@
 #include "peer_sync.h"
 #include "node_miner.h"
 #include "node_rpc.h"
+#include "wire_internal.h"
 #endif
 
 #include <arpa/inet.h>
@@ -611,6 +612,65 @@ static XslMempoolStatus admit_current_tx(XslNetwork net, XslStore *store,
     }
     xsl_mempool_preflight_free(candidate);
     return status;
+}
+
+enum { REORG_BODY_BUDGET = 4096, REORG_TX_BUDGET = 4096 };
+
+typedef struct {
+    XslNetwork net;
+    XslStore *store;
+    size_t visited, restored;
+    int unavailable;
+} Requeue;
+
+static void requeue_spend(void *opaque, const uint8_t *bytes, size_t body_len, size_t size)
+{
+    (void)body_len;
+    Requeue *job = opaque;
+    if (stopping || job->unavailable || job->visited == REORG_TX_BUDGET ||
+        !size || bytes[0] != 0) return; /* Skip the validated coinbase. */
+    ++job->visited;
+    XslHash id;
+    uint64_t fee;
+    XslBlockStatus validation;
+    int stale;
+    XslMempoolStatus status = admit_current_tx(job->net, job->store, bytes, size, id, &fee,
+                                               &validation, &stale);
+    if (status == XSL_MEMPOOL_ACCEPTED) {
+        ++job->restored;
+        xsl_relay_requeued(id, bytes, size);
+    } else if (status == XSL_MEMPOOL_BACKEND) job->unavailable = 1;
+}
+
+static void requeue_detached(XslNetwork net, XslStore *store, const XslDisconnectedBranch *detached)
+{
+    uint8_t *buffer = malloc(XSL_MAX_BLOCK_BYTES);
+    if (!buffer) return;
+    Requeue job = {.net = net, .store = store};
+    XslIndexedHeader at = detached->previous_tip;
+    size_t bodies = 0;
+    /* Rust visits the old tip first, walking down to the fork point, with
+     * normal wire order inside a block. Bodies are retained by immutable
+     * hash; admission independently guards the currently active snapshot. */
+    while (at.height > detached->fork_height && !stopping && !job.unavailable &&
+           bodies < REORG_BODY_BUDGET && job.visited < REORG_TX_BUDGET) {
+        size_t length;
+        XslBlockWire block;
+        if (xsl_store_block(store, at.id, buffer, XSL_MAX_BLOCK_BYTES, &length) != 1 ||
+            xsl_scan_block(buffer, length, &block, requeue_spend, &job) != XSL_WIRE_OK)
+            break;
+        ++bodies;
+        if (at.height - 1 == detached->fork_height) break;
+        XslIndexedHeader parent;
+        if (!xsl_store_header(store, at.header.prev_hash, &parent) ||
+            parent.height != at.height - 1) break;
+        at = parent;
+    }
+    free(buffer);
+    if (job.restored)
+        fprintf(stderr, "Readmitted %zu detached mempool transactions.\n", job.restored);
+    if (bodies == REORG_BODY_BUDGET || job.visited == REORG_TX_BUDGET)
+        fputs("Detached mempool readmission reached its work limit.\n", stderr);
 }
 
 static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer,
@@ -1304,7 +1364,8 @@ int main(int argc, char **argv)
         xsl_mempool_free(mempool);
         return 2;
     }
-    inbox = xsl_peer_inbox_start(net, argv[2], xsl_relay_tip, xsl_relay_progress, prune_after_tip);
+    inbox = xsl_peer_inbox_start(net, argv[2], xsl_relay_tip, xsl_relay_progress,
+                                 prune_after_tip, requeue_detached);
     if (!inbox) {
         fputs("Could not start inbound block validation.\n", stderr);
         close(listener);
