@@ -524,12 +524,10 @@ int xsl_store_seen_address(XslStore *s, const XslHash address_hash)
     return step == SQLITE_ROW ? 1 : step == SQLITE_DONE ? 0 : -1;
 }
 
-int xsl_store_address_utxos(XslStore *s, const XslHash address_hash,
-                            XslUtxo *out, size_t capacity, size_t *count)
+static int address_utxos(XslStore *s, const XslHash address_hash, sqlite3_int64 limit,
+                         XslUtxoVisitor visit, void *context)
 {
-    if (!s || !address_hash || !count || (capacity && !out) || capacity > INT64_MAX) return 0;
-    *count = 0;
-    if (!capacity) return 1;
+    if (!s || !address_hash || !visit) return 0;
     uint8_t first[48] = {0}, last[48];
     memcpy(first, address_hash, XSL_HASH_SIZE);
     memcpy(last, address_hash, XSL_HASH_SIZE);
@@ -541,21 +539,46 @@ int xsl_store_address_utxos(XslStore *s, const XslHash address_hash,
         return 0;
     int ok = sqlite3_bind_blob(q, 1, first, sizeof first, SQLITE_TRANSIENT) == SQLITE_OK &&
              sqlite3_bind_blob(q, 2, last, sizeof last, SQLITE_TRANSIENT) == SQLITE_OK &&
-             sqlite3_bind_int64(q, 3, (sqlite3_int64)capacity) == SQLITE_OK;
-    size_t n = 0;
+             sqlite3_bind_int64(q, 3, limit) == SQLITE_OK;
     int step = SQLITE_DONE;
     while (ok && (step = sqlite3_step(q)) == SQLITE_ROW) {
         uint8_t key[KEY], value[VALUE];
         XslOutPoint point;
         if (!blob(q, 0, key, KEY) || !blob(q, 1, value, VALUE)) { ok = 0; break; }
         decode_key(key, &point);
-        if (!decode_value(value, &point, &out[n])) { ok = 0; break; }
-        ++n;
+        XslUtxo coin;
+        if (!decode_value(value, &point, &coin) || !visit(context, &coin)) { ok = 0; break; }
     }
     if (ok && step != SQLITE_DONE) ok = 0;
     sqlite3_finalize(q);
-    if (ok) *count = n;
     return ok;
+}
+
+int xsl_store_visit_address_utxos(XslStore *s, const XslHash address_hash,
+                                  XslUtxoVisitor visit, void *context)
+{
+    return address_utxos(s, address_hash, -1, visit, context);
+}
+
+typedef struct { XslUtxo *out; size_t count; } UtxoCopy;
+
+static int copy_address_utxo(void *opaque, const XslUtxo *coin)
+{
+    UtxoCopy *dest = opaque;
+    dest->out[dest->count++] = *coin;
+    return 1;
+}
+
+int xsl_store_address_utxos(XslStore *s, const XslHash address_hash,
+                            XslUtxo *out, size_t capacity, size_t *count)
+{
+    if (!s || !address_hash || !count || (capacity && !out) || capacity > INT64_MAX) return 0;
+    *count = 0;
+    UtxoCopy dest = {.out = out};
+    if (!address_utxos(s, address_hash, (sqlite3_int64)capacity, copy_address_utxo, &dest))
+        return 0;
+    *count = dest.count;
+    return 1;
 }
 
 int xsl_store_txindex_enable(XslStore *s, int enabled)

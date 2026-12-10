@@ -82,6 +82,11 @@ typedef struct {
     size_t bytes, inputs, outputs;
 } XslMempoolSummary;
 
+typedef void (*XslMempoolOutputVisitor)(void *, const XslHash);
+/* Visit outputs of current, unexpired entries under the same lock/view as
+ * summarize. The visitor must not mutate the pool or hold borrowed data. */
+int xsl_mempool_visit_outputs(const XslMempool *, uint64_t now, uint64_t next_height,
+                              XslUtxoLookup, void *view, XslMempoolOutputVisitor, void *);
 /* Recheck exact admitted inputs and expiry; optionally copy one owned array
  * containing only response metadata. No pool-owned pointers leave this call.
  * Caller supplies a stable active view and protects the pool during lookup. */

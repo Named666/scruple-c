@@ -35,6 +35,27 @@ in this slice. A new local connection is closed after each bounded request.
 The worker serializes local RPC requests and never holds the chain snapshot or
 pool lock while writing a response.
 
+### Query wallet addresses
+
+Send `{"method":"seen_addresses","params":{"addr_hashes":["<64 hex characters>"]}}`
+to find addresses that have appeared in confirmed outputs or in the current
+mempool. Previously confirmed outputs remain seen after spending or a reorg.
+The result is a list of distinct lowercase hashes in first-request order.
+
+Send the same `addr_hashes` parameter to `utxos` for confirmed unspent
+outputs, with exact outpoints, original transaction IDs, amount, address
+version, and next-block coinbase maturity. Pending spends don't hide
+confirmed outputs; wallet software tracks those separately. The index
+follows the active chain, not retained side branches. Both methods require
+an explicit list of up to 1,000 address hashes; `[]` returns `[]`.
+C reports a read error rather than return a partial wallet result if it
+cannot assemble the full response within its memory limit.
+
+The pinned Rust CLI can use a wallet rather than an explicit payout address
+by replacing `--to '<devnet payout address>'` with `--wallet ./wallet.json`
+in the mining command below. The client rotates payouts to unused wallet
+addresses. Its `balance` command also works against the C RPC.
+
 ### Read a block
 
 Send `{"method":"get_block","params":{"height":0}}` to read genesis, or

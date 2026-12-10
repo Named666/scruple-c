@@ -653,6 +653,35 @@ XslMempoolStatus xsl_mempool_commit(XslMempool *pool, XslMempoolPreflight *p,
     return insert_verified(pool, &p->ids, p->bytes, p->size, inputs, count, delta, now, out_fee);
 }
 
+static int current_entry(const XslMempool *pool, const Entry *entry, uint64_t now,
+                         uint64_t next_height, uint8_t maturity, XslUtxoLookup lookup, void *view,
+                         size_t *spent_count)
+{
+    if (expired(pool, entry, now)) return 0;
+    const XslUtxo *spent = xsl_block_spent(entry->delta, spent_count);
+    return xsl_spent_inputs_current(spent, *spent_count, next_height, maturity, lookup, view);
+}
+
+int xsl_mempool_visit_outputs(const XslMempool *pool, uint64_t now, uint64_t next_height,
+                              XslUtxoLookup lookup, void *view,
+                              XslMempoolOutputVisitor visit, void *context)
+{
+    const XslNetworkParams *params = xsl_network_params(pool->network);
+    if (!params) return 0;
+    for (size_t i = 0; i < pool->len; ++i) {
+        const Entry *entry = &pool->entries[i];
+        size_t spent_count;
+        int valid = current_entry(pool, entry, now, next_height, params->coinbase_maturity,
+                                  lookup, view, &spent_count);
+        if (valid < 0) return 0;
+        if (!valid) continue;
+        size_t count;
+        const XslUtxo *outputs = xsl_block_created(entry->delta, &count);
+        for (size_t j = 0; j < count; ++j) visit(context, outputs[j].output.address_hash);
+    }
+    return 1;
+}
+
 int xsl_mempool_summarize(const XslMempool *pool, uint64_t now, uint64_t next_height,
                           XslUtxoLookup lookup, void *view, XslMempoolSummary **rows,
                           size_t *count, size_t *bytes)
@@ -670,11 +699,9 @@ int xsl_mempool_summarize(const XslMempool *pool, uint64_t now, uint64_t next_he
     size_t n = 0, total = 0;
     for (size_t i = 0; i < pool->len; ++i) {
         const Entry *e = &pool->entries[i];
-        if (expired(pool, e, now)) continue;
         size_t spent_count;
-        const XslUtxo *spent = xsl_block_spent(e->delta, &spent_count);
-        int valid = xsl_spent_inputs_current(spent, spent_count, next_height,
-                                             params->coinbase_maturity, lookup, view);
+        int valid = current_entry(pool, e, now, next_height, params->coinbase_maturity,
+                                  lookup, view, &spent_count);
         if (valid < 0) { free(summaries); return 0; }
         if (!valid) continue;
         if (summaries) {

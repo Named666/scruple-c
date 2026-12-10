@@ -1073,6 +1073,50 @@ static int rpc_read_pool(XslStore *store, uint64_t next_height, XslMempoolSummar
     return ok;
 }
 
+typedef struct { XslHash hash; XslRpcAddress *requested; } PendingAddress;
+typedef struct { PendingAddress *rows; size_t count; } PendingAddressFilter;
+
+static int pending_address_cmp(const void *left, const void *right)
+{
+    const PendingAddress *a = left, *b = right;
+    return memcmp(a->hash, b->hash, XSL_HASH_SIZE);
+}
+
+static void mark_pending_address(void *opaque, const XslHash hash)
+{
+    PendingAddressFilter *filter = opaque;
+    PendingAddress key;
+    memcpy(key.hash, hash, XSL_HASH_SIZE);
+    PendingAddress *match = bsearch(&key, filter->rows, filter->count, sizeof key,
+                                    pending_address_cmp);
+    if (match) match->requested->seen = 1;
+}
+
+static int rpc_seen_pool(XslStore *store, uint64_t next_height, XslRpcAddress *rows, size_t count)
+{
+    size_t pending = 0;
+    for (size_t i = 0; i < count; ++i) if (!rows[i].seen) ++pending;
+    if (!pending) return 1;
+    int64_t now = clock_ms();
+    if (now < 0 || pending > SIZE_MAX / sizeof(PendingAddress)) return 0;
+    PendingAddress *keys = malloc(pending * sizeof *keys);
+    if (!keys) return 0;
+    size_t at = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (rows[i].seen) continue;
+        memcpy(keys[at].hash, rows[i].hash, XSL_HASH_SIZE);
+        keys[at++].requested = &rows[i];
+    }
+    qsort(keys, at, sizeof *keys, pending_address_cmp);
+    PendingAddressFilter filter = {keys, at};
+    pthread_mutex_lock(&mempool_mutex);
+    int ok = xsl_mempool_visit_outputs(mempool, (uint64_t)(now / 1000), next_height,
+                                       xsl_store_utxo, store, mark_pending_address, &filter);
+    pthread_mutex_unlock(&mempool_mutex);
+    free(keys);
+    return ok;
+}
+
 static int parse_miner_peer(const char *text, XslNumericPeer *out)
 {
     char host[64], port[6];
@@ -1484,7 +1528,7 @@ int main(int argc, char **argv)
     if (rpc_host && !stopping) {
         char bound[6];
         rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx,
-                            rpc_submit_block, prepare_mining_template_to, bound);
+                            rpc_submit_block, prepare_mining_template_to, rpc_seen_pool, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;

@@ -42,6 +42,7 @@ struct XslRpc {
     XslRpcSubmitTx submit_tx;
     XslRpcSubmitBlock submit_block;
     XslRpcTemplate prepare_template;
+    XslRpcSeenPool seen_pool;
     XslProof *block_proof;
     char token[TOKEN_LEN + 1];
 };
@@ -61,8 +62,8 @@ typedef struct { size_t length; int cookie, basic; } Headers;
 
 typedef struct { char *p; size_t left; int ok; char *allocation; } Output;
 
-/* Dynamic buffers are only used for trusted block rendering, with a hard
- * bound on the worst-case verbose JSON expansion. */
+/* Render trusted chain data within a hard memory bound. Do not send a
+ * partial result if a block or wallet response exceeds that bound. */
 static int reserve(Output *out, size_t need)
 {
     if (!out->ok) return 0;
@@ -1024,6 +1025,157 @@ static void get_block_template(Exchange *x, const XslRpcParams *params)
     if (failure) error_reply(x, "200 OK", "", failure);
 }
 
+enum { ADDR_FILTER_MAX = 1000 };
+
+static const char *wallet_filter(const XslRpcParams *params, XslRpcAddress *rows,
+                                 size_t *count, char error[192])
+{
+    if (params->addr_hashes_type == XSL_RPC_ABSENT)
+        return "missing required 'addr_hashes' array (pass an explicit list of 64-char hex address hashes)";
+    if (params->addr_hashes_type != XSL_RPC_VALID)
+        return "'addr_hashes' must be an array of 64-char hex strings";
+    XslRpcText strings[ADDR_FILTER_MAX];
+    size_t n;
+    if (!xsl_rpc_json_string_array(&params->addr_hashes, strings, ADDR_FILTER_MAX, &n))
+        return "'addr_hashes' must be an array of 64-char hex strings";
+    if (n > ADDR_FILTER_MAX) {
+        (void)snprintf(error, 192, "'addr_hashes' exceeds maximum length (%zu > %d)", n, ADDR_FILTER_MAX);
+        return error;
+    }
+    *count = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (!strings[i].start) return "'addr_hashes' entries must be hex strings";
+        char small[2 * XSL_HASH_SIZE + 1];
+        char *text = small;
+        size_t len;
+        if (!xsl_rpc_json_text(&strings[i], small, sizeof small, &len))
+            return "'addr_hashes' entries must be hex strings";
+        if (len % 2) return "invalid hex in 'addr_hashes': Odd number of digits";
+        if (len >= sizeof small) {
+            text = malloc(len + 1);
+            if (!text) return "RPC resource unavailable";
+            if (!xsl_rpc_json_text(&strings[i], text, len + 1, &len)) {
+                free(text);
+                return "'addr_hashes' entries must be hex strings";
+            }
+        }
+        XslHash hash;
+        size_t pos;
+        for (pos = 0; pos < len; pos += 2) {
+            int hi = hex_value((unsigned char)text[pos]);
+            int lo = hex_value((unsigned char)text[pos + 1]);
+            if (hi < 0 || lo < 0) {
+                size_t bad = pos + (hi >= 0);
+                (void)snprintf(error, 192, "invalid hex in 'addr_hashes': Invalid character '%c' at position %zu",
+                               text[bad], bad);
+                break;
+            }
+            if (len == 2 * XSL_HASH_SIZE) hash[pos / 2] = (uint8_t)(hi * 16 + lo);
+        }
+        if (text != small) free(text);
+        if (pos < len) return error;
+        if (len != 2 * XSL_HASH_SIZE) return "'addr_hashes' entries must be 32 bytes (64 hex chars)";
+        size_t at = 0;
+        for (; at < *count; ++at) if (!memcmp(rows[at].hash, hash, XSL_HASH_SIZE)) break;
+        if (at == *count) {
+            memcpy(rows[at].hash, hash, XSL_HASH_SIZE);
+            rows[at].seen = 0;
+            ++*count;
+        }
+    }
+    return NULL;
+}
+
+typedef struct { Output *out; uint64_t next_height; uint8_t maturity; int comma; } WalletUtxos;
+
+static void json_hash_bytes(Output *out, const XslHash hash)
+{
+    print(out, "[");
+    for (size_t i = 0; i < XSL_HASH_SIZE; ++i)
+        print(out, "%s%u", i ? "," : "", (unsigned)hash[i]);
+    print(out, "]");
+}
+
+static int wallet_coin(void *opaque, const XslUtxo *coin)
+{
+    WalletUtxos *wallet = opaque;
+    Output *out = wallet->out;
+    int mature = !coin->coinbase ||
+                  wallet->next_height >= add_saturating(coin->point.height, wallet->maturity);
+    print(out, "%s{\"outpoint\":{\"height\":%" PRIu64 ",\"tx_index\":%" PRIu32
+               ",\"out_index\":%" PRIu32 "},\"utxo\":{\"txid\":", wallet->comma ? "," : "",
+               coin->point.height, coin->point.tx_index, coin->point.out_index);
+    json_hash_bytes(out, coin->output.creating_txid);
+    print(out, ",\"output\":{\"addr_version\":%u,\"addr_hash\":", (unsigned)coin->output.address_version);
+    json_hash_bytes(out, coin->output.address_hash);
+    print(out, ",\"amount\":%" PRIu64 "},\"is_coinbase\":%s},\"mature\":%s}",
+               coin->output.amount, coin->coinbase ? "true" : "false", mature ? "true" : "false");
+    wallet->comma = 1;
+    return out->ok;
+}
+
+static int read_seen_addresses(XslRpc *rpc, XslRpcAddress *rows, size_t count)
+{
+    if (!rpc->seen_pool) return 0;
+    /* A writer may commit and prune the pool while this read snapshot is
+     * open. Retry rather than return a false negative between the two views. */
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (!xsl_store_read_begin(rpc->store)) return 0;
+        XslIndexedHeader tip, latest;
+        int ok = xsl_store_tip(rpc->store, &tip);
+        for (size_t i = 0; ok && i < count; ++i) {
+            rows[i].seen = xsl_store_seen_address(rpc->store, rows[i].hash);
+            if (rows[i].seen < 0) ok = 0;
+        }
+        if (ok) ok = rpc->seen_pool(rpc->store, add_saturating(tip.height, 1), rows, count);
+        if (!xsl_store_read_end(rpc->store) || !ok || !xsl_store_tip(rpc->store, &latest)) return 0;
+        if (!memcmp(tip.id, latest.id, XSL_HASH_SIZE)) return 1;
+    }
+    return 0;
+}
+
+static void wallet_addresses(Exchange *x, const XslRpcParams *params, int seen_only)
+{
+    XslRpcAddress rows[ADDR_FILTER_MAX];
+    char error[192];
+    size_t count;
+    const char *failure = wallet_filter(params, rows, &count, error);
+    if (failure) { error_reply(x, "200 OK", "", failure); return; }
+    if (!count) { reply(x, "200 OK", "", "{\"ok\":true,\"result\":[]}"); return; }
+
+    XslRpc *rpc = x->server;
+    const XslNetworkParams *network = xsl_network_params(rpc->net);
+    char *buffer = malloc(4096);
+    Output out = {.p = buffer, .left = 4096, .ok = buffer != NULL, .allocation = buffer};
+    print(&out, "{\"ok\":true,\"result\":[");
+    int ok = out.ok && network;
+    if (ok && seen_only) ok = read_seen_addresses(rpc, rows, count);
+    else if (ok && (ok = xsl_store_read_begin(rpc->store))) {
+        XslIndexedHeader tip;
+        ok = xsl_store_tip(rpc->store, &tip);
+        if (ok) {
+            WalletUtxos wallet = {&out, add_saturating(tip.height, 1), network->coinbase_maturity, 0};
+            for (size_t i = 0; ok && i < count; ++i)
+                ok = xsl_store_visit_address_utxos(rpc->store, rows[i].hash, wallet_coin, &wallet);
+        }
+        if (!xsl_store_read_end(rpc->store)) ok = 0;
+    }
+    if (ok && seen_only) {
+        int comma = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (!rows[i].seen) continue;
+            char hash[65];
+            hexstr(rows[i].hash, XSL_HASH_SIZE, hash);
+            print(&out, "%s\"%s\"", comma ? "," : "", hash);
+            comma = 1;
+        }
+    }
+    print(&out, "]}");
+    if (ok && out.ok) reply(x, "200 OK", "", out.allocation);
+    else error_reply(x, "200 OK", "", seen_only ? "Could not read seen addresses" : "Could not read address UTXOs");
+    free(out.allocation);
+}
+
 static void header_result(Output *out, const XslActiveHeader *row, int comma)
 {
     const XslIndexedHeader *h = &row->indexed;
@@ -1157,10 +1309,12 @@ static void handle(XslRpc *rpc, int fd)
     XslRpcParams params;
     XslRpcJson method = err == OK ? xsl_rpc_json_request(body, request.length, &params) : XSL_RPC_JSON_INVALID;
     if (method == XSL_RPC_JSON_SUBMIT_TX || method == XSL_RPC_JSON_SUBMIT_BLOCK ||
-        method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE) {
+        method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE ||
+        method == XSL_RPC_JSON_SEEN_ADDRESSES || method == XSL_RPC_JSON_UTXOS) {
         if (method == XSL_RPC_JSON_SUBMIT_TX) submit_tx(&x, &params);
         else if (method == XSL_RPC_JSON_SUBMIT_BLOCK) submit_block(&x, &params);
-        else get_block_template(&x, &params);
+        else if (method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE) get_block_template(&x, &params);
+        else wallet_addresses(&x, &params, method == XSL_RPC_JSON_SEEN_ADDRESSES);
         free(body);
         return;
     }
@@ -1318,7 +1472,7 @@ static char *cookie_path(const char *database)
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
                       XslRpcPeerCount peer_count, XslRpcReadPool read_pool, XslRpcReadTx read_tx,
                       XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block,
-                      XslRpcTemplate prepare_template, char bound[6])
+                      XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -1331,6 +1485,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->submit_tx = submit_tx;
     rpc->submit_block = submit_block;
     rpc->prepare_template = prepare_template;
+    rpc->seen_pool = seen_pool;
     char *path = cookie_path(database);
     int started = path && rpc->listener >= 0 && pipe(rpc->wake) == 0 &&
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&
