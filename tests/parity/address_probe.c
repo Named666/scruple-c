@@ -39,11 +39,13 @@ int main(void)
                 return 1;
             printf("%s %s\n", bech, legacy);
         } else if (line[0] == 'P') {
-            char address[XSL_ADDRESS_TEXT_MAX], extra;
             int net;
             uint8_t ver, hash[32];
-            if (sscanf(line, "P %95s %c", address, &extra) != 1) return 2;
-            if (!xsl_address_parse(address, &net, &ver, hash)) {
+            size_t line_len = strlen(line);
+            while (line_len && (line[line_len - 1] == '\n' || line[line_len - 1] == '\r'))
+                line[--line_len] = '\0';
+            if (line_len < 3 || line[1] != ' ') return 2;
+            if (!xsl_address_parse(line + 2, &net, &ver, hash)) {
                 puts("invalid");
             } else {
                 printf("%d %u ", net, (unsigned)ver);
