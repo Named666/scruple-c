@@ -100,7 +100,7 @@ def main(rust, sync):
                 assert p.returncode == 0, p.stderr
 
             def native(limit):
-                p = subprocess.run([sync, "devnet", str(db), "127.0.0.1", peer_port, str(limit)],
+                p = subprocess.run([sync, "devnet", str(db), "localhost", peer_port, str(limit)],
                                    text=True, capture_output=True, timeout=90)
                 assert p.returncode == 0, p.stderr
                 return p.stdout.splitlines()
