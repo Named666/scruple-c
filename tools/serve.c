@@ -10,6 +10,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,10 +20,32 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { HEADER_BATCH = 512, LOCATOR_MAX = 64, IO_TIMEOUT_MS = 30000 };
+enum { HEADER_BATCH = 512, LOCATOR_MAX = 64, IO_TIMEOUT_MS = 30000,
+       INBOUND_MAX = 128, INBOUND_PER_IP_MAX = 4 };
 enum { RATE_WINDOW_SECONDS = 10, GET_HEADERS_LIMIT = 32, GET_BLOCK_LIMIT = 512,
        GET_PEERS_LIMIT = 8, PEERS_MAX = 64, PEER_ADDRESS_MAX = 128 };
+#ifndef NI_MAXHOST
+#define NI_MAXHOST 1025
+#endif
 static volatile sig_atomic_t stopping;
+static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *external_addr);
+
+typedef struct {
+    char ip[NI_MAXHOST];
+    unsigned count;
+} IpSessions;
+
+typedef struct {
+    int fd;
+    XslNetwork network;
+    char *database;
+    char *external_addr;
+    char remote_ip[NI_MAXHOST];
+} PeerTask;
+
+static pthread_mutex_t sessions_mutex = PTHREAD_MUTEX_INITIALIZER;
+static size_t inbound_sessions;
+static IpSessions sessions_by_ip[INBOUND_MAX];
 
 typedef struct {
     time_t start;
@@ -239,6 +262,63 @@ static int remember_peer_message(XslStore *store, const uint8_t *payload, size_t
     return offset == length;
 }
 
+static int claim_session(const char *ip)
+{
+    int free_slot = -1, found_slot = -1, allowed = 0;
+    pthread_mutex_lock(&sessions_mutex);
+    if (inbound_sessions >= INBOUND_MAX) goto done;
+    for (size_t i = 0; i < INBOUND_MAX; ++i) {
+        if (!sessions_by_ip[i].count) {
+            if (free_slot < 0) free_slot = (int)i;
+        } else if (!strcmp(sessions_by_ip[i].ip, ip)) {
+            found_slot = (int)i;
+            break;
+        }
+    }
+    if (found_slot >= 0) {
+        if (sessions_by_ip[found_slot].count >= INBOUND_PER_IP_MAX) goto done;
+        ++sessions_by_ip[found_slot].count;
+    } else {
+        if (free_slot < 0) goto done;
+        snprintf(sessions_by_ip[free_slot].ip, sizeof sessions_by_ip[free_slot].ip, "%s", ip);
+        sessions_by_ip[free_slot].count = 1;
+    }
+    ++inbound_sessions;
+    allowed = 1;
+done:
+    pthread_mutex_unlock(&sessions_mutex);
+    return allowed;
+}
+
+static void release_session(const char *ip)
+{
+    pthread_mutex_lock(&sessions_mutex);
+    for (size_t i = 0; i < INBOUND_MAX; ++i) {
+        if (sessions_by_ip[i].count && !strcmp(sessions_by_ip[i].ip, ip)) {
+            if (--sessions_by_ip[i].count == 0) sessions_by_ip[i].ip[0] = '\0';
+            if (inbound_sessions) --inbound_sessions;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&sessions_mutex);
+}
+
+static void *peer_worker(void *opaque)
+{
+    PeerTask *task = opaque;
+    XslStore *store = NULL;
+    if (xsl_store_open(task->database, task->network, &store) == XSL_STORE_OK) {
+        (void)serve_peer(task->fd, task->network, store, task->external_addr);
+        xsl_store_close(store);
+    }
+    close(task->fd);
+    release_session(task->remote_ip);
+    free(task->database);
+    free(task->external_addr);
+    free(task);
+    return NULL;
+}
+
 static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *external_addr)
 {
     uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
@@ -367,17 +447,53 @@ int main(int argc, char **argv)
         xsl_store_close(store);
         return 1;
     }
-    fprintf(stderr, "Serving stored headers and blocks on %s:%s; one peer at a time; %zu peer hints.\n",
-            argv[3], argv[4], peer_count);
+    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu peer hints.\n",
+            argv[3], argv[4], INBOUND_MAX, INBOUND_PER_IP_MAX, peer_count);
     while (!stopping) {
         struct pollfd p = {listener, POLLIN, 0};
         int ready = poll(&p, 1, 500);
         if (ready < 0 && errno == EINTR) continue;
         if (ready <= 0 || !(p.revents & POLLIN)) continue;
-        int peer = accept(listener, NULL, NULL);
+        struct sockaddr_storage remote;
+        socklen_t remote_len = sizeof remote;
+        int peer = accept(listener, (struct sockaddr *)&remote, &remote_len);
         if (peer < 0) { if (errno == EINTR) continue; break; }
-        (void)serve_peer(peer, net, store, external_addr);
-        close(peer);
+        PeerTask *task = calloc(1, sizeof *task);
+        if (!task || getnameinfo((struct sockaddr *)&remote, remote_len,
+                                 task ? task->remote_ip : NULL,
+                                 task ? sizeof task->remote_ip : 0,
+                                 NULL, 0, NI_NUMERICHOST) != 0 ||
+            !claim_session(task->remote_ip)) {
+            free(task);
+            close(peer);
+            continue;
+        }
+        task->fd = peer;
+        task->network = net;
+        task->database = strdup(argv[2]);
+        task->external_addr = external_addr ? strdup(external_addr) : NULL;
+        if (!task->database || (external_addr && !task->external_addr)) {
+            release_session(task->remote_ip);
+            free(task->database);
+            free(task->external_addr);
+            free(task);
+            close(peer);
+            continue;
+        }
+        pthread_attr_t attr;
+        pthread_t thread;
+        int attr_ready = pthread_attr_init(&attr) == 0;
+        int created = attr_ready &&
+                      pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) == 0 &&
+                      pthread_create(&thread, &attr, peer_worker, task) == 0;
+        if (attr_ready) (void)pthread_attr_destroy(&attr);
+        if (!created) {
+            release_session(task->remote_ip);
+            free(task->database);
+            free(task->external_addr);
+            free(task);
+            close(peer);
+        }
     }
     close(listener);
     xsl_store_close(store);
