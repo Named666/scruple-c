@@ -1,0 +1,247 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "peer_sync.h"
+#include "p2p_wire.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+enum {
+    LOCATOR_MAX = 64, HEADER_MAX = 512, HEADERS_BYTES_MAX = 2 + HEADER_MAX * XSL_HEADER_SIZE,
+    WAIT_MS = 15000, SESSION_MS = 240000, SKIP_FRAMES_MAX = 64, SKIP_BYTES_MAX = 2 * XSL_P2P_MAX_FRAME_PAYLOAD,
+    REQUESTS_MAX = 24
+};
+
+static int64_t now_ms(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int64_t exchange_end(int64_t session_end)
+{
+    int64_t now = now_ms();
+    if (now < 0 || now >= session_end) return -1;
+    return now + WAIT_MS < session_end ? now + WAIT_MS : session_end;
+}
+
+static int transfer(int fd, uint8_t *in, const uint8_t *out, size_t n, int64_t deadline)
+{
+    while (n) {
+        int64_t now = now_ms();
+        if (now < 0 || now >= deadline) return 0;
+        struct pollfd pollfd = {fd, in ? POLLIN : POLLOUT, 0};
+        int result = poll(&pollfd, 1, (int)(deadline - now));
+        if (result < 0 && errno == EINTR) continue;
+        if (result <= 0 || !(pollfd.revents & pollfd.events)) return 0;
+        ssize_t done = in ? recv(fd, in, n, 0) : send(fd, out, n, 0);
+        if (done < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (done <= 0) return 0;
+        if (in) in += done;
+        else out += done;
+        n -= (size_t)done;
+    }
+    return 1;
+}
+
+static int send_frame(int fd, XslNetwork net, uint8_t kind, const uint8_t *payload, size_t len,
+                      int64_t deadline)
+{
+    uint8_t prefix[XSL_P2P_FRAME_HEADER_SIZE];
+    return xsl_p2p_frame_header_encode(net, kind, len, prefix, sizeof prefix) == XSL_P2P_OK &&
+           transfer(fd, NULL, prefix, sizeof prefix, deadline) &&
+           transfer(fd, NULL, payload, len, deadline);
+}
+
+static XslSyncStatus receive_kind(int fd, XslNetwork net, uint8_t expected,
+                                  uint8_t *data, size_t *len, int64_t deadline)
+{
+    size_t skipped_bytes = 0;
+    for (unsigned skipped = 0; skipped <= SKIP_FRAMES_MAX; ++skipped) {
+        uint8_t prefix[XSL_P2P_FRAME_HEADER_SIZE];
+        XslP2pFrameHeader frame;
+        if (!transfer(fd, prefix, NULL, sizeof prefix, deadline)) return XSL_SYNC_IO;
+        if (xsl_p2p_frame_header_decode(net, prefix, sizeof prefix, &frame) != XSL_P2P_OK)
+            return XSL_SYNC_PROTOCOL;
+        if (frame.kind == XSL_P2P_MSG_BLOCK && frame.payload_len > XSL_MAX_BLOCK_BYTES)
+            return XSL_SYNC_PROTOCOL;
+        if (frame.kind == XSL_P2P_MSG_HEADERS && frame.payload_len > HEADERS_BYTES_MAX)
+            return XSL_SYNC_PROTOCOL;
+        if (frame.kind == XSL_P2P_MSG_HELLO &&
+            frame.payload_len > XSL_P2P_HELLO_FIXED_SIZE + XSL_P2P_MAX_ADVERTISED_ADDR)
+            return XSL_SYNC_PROTOCOL;
+        if (expected == XSL_P2P_MSG_HELLO &&
+            frame.kind != expected && frame.kind != XSL_P2P_MSG_PING && frame.kind != XSL_P2P_MSG_PONG)
+            return XSL_SYNC_PROTOCOL;
+        if (frame.kind != expected) {
+            if (frame.payload_len > SKIP_BYTES_MAX - skipped_bytes) return XSL_SYNC_PROTOCOL;
+            skipped_bytes += frame.payload_len;
+        }
+        if (!transfer(fd, data, NULL, frame.payload_len, deadline)) return XSL_SYNC_IO;
+        if (frame.kind == expected) {
+            *len = frame.payload_len;
+            return XSL_SYNC_AT_PEER_END;
+        }
+        if (frame.kind == XSL_P2P_MSG_PING || frame.kind == XSL_P2P_MSG_PONG) {
+            if (frame.payload_len != 8) return XSL_SYNC_PROTOCOL;
+            if (frame.kind == XSL_P2P_MSG_PING &&
+                !send_frame(fd, net, XSL_P2P_MSG_PONG, data, frame.payload_len, deadline))
+                return XSL_SYNC_IO;
+        }
+        /* This is an outbound sync round, not a relay. Unsolicited messages
+         * are bounded and discarded, never treated as replies or dial hints. */
+    }
+    return XSL_SYNC_PROTOCOL;
+}
+
+static int locator(XslStore *store, uint8_t out[2 + LOCATOR_MAX * 32], size_t *len)
+{
+    XslIndexedHeader best;
+    if (!xsl_store_best_header(store, &best, NULL)) return 0;
+    uint64_t h = best.height, step = 1;
+    size_t n = 0;
+    do {
+        if (xsl_store_best_hash_at(store, h, out + 2 + 32 * n) != 1) return 0;
+        ++n;
+        if (h == 0) break;
+        if (n >= 10) step = step > UINT64_MAX / 2 ? UINT64_MAX : step * 2;
+        h = h > step ? h - step : 0;
+    } while (n < LOCATOR_MAX);
+    /* Very tall chains can exhaust 64 slots. Keep genesis as the fallback. */
+    if (n == LOCATOR_MAX && xsl_store_best_hash_at(store, 0, out + 2 + 32 * (n - 1)) != 1)
+        return 0;
+    out[0] = (uint8_t)n;
+    out[1] = 0;
+    *len = 2 + 32 * n;
+    return 1;
+}
+
+static XslSyncStatus fetch_headers(int fd, XslNetwork net, XslStore *store, XslProof *proof,
+                                   uint8_t *buf, size_t *batch, XslSyncProgress *progress,
+                                   int64_t session_end)
+{
+    uint8_t request[2 + 32 * LOCATOR_MAX];
+    size_t len;
+    if (!locator(store, request, &len)) return XSL_SYNC_STORE;
+    int64_t deadline = exchange_end(session_end);
+    if (deadline < 0 || !send_frame(fd, net, XSL_P2P_MSG_GET_HEADERS, request, len, deadline))
+        return XSL_SYNC_IO;
+    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_HEADERS, buf, &len, deadline);
+    if (status != XSL_SYNC_AT_PEER_END) return status;
+    if (len < 2) return XSL_SYNC_PROTOCOL;
+    size_t count = (size_t)buf[0] | ((size_t)buf[1] << 8);
+    if (count > HEADER_MAX || len != 2 + count * XSL_HEADER_SIZE) return XSL_SYNC_PROTOCOL;
+    XslHash previous;
+    time_t wall = time(NULL);
+    if (wall < 0) return XSL_SYNC_IO;
+    for (size_t i = 0; i < count; ++i) {
+        if (exchange_end(session_end) < 0) return XSL_SYNC_MORE;
+        XslHeader raw;
+        XslHash id;
+        XslIndexedHeader accepted;
+        if (xsl_header_decode(buf + 2 + i * XSL_HEADER_SIZE, XSL_HEADER_SIZE, &raw) != XSL_WIRE_OK)
+            return XSL_SYNC_HEADER;
+        if (i && memcmp(previous, raw.prev_hash, 32)) return XSL_SYNC_PROTOCOL;
+        xsl_header_id(&raw, id);
+        memcpy(previous, id, 32);
+        if (xsl_store_header(store, id, &accepted)) continue;
+        if (xsl_verify_header(proof, net, &raw, (uint64_t)wall, xsl_store_header, store, &accepted)
+            != XSL_HEADER_OK) return XSL_SYNC_HEADER;
+        XslStoreStatus saved = xsl_store_add_header(store, &accepted, NULL);
+        if (saved != XSL_STORE_OK && saved != XSL_STORE_DUPLICATE) return XSL_SYNC_STORE;
+        if (saved == XSL_STORE_OK) ++progress->headers;
+    }
+    *batch = count;
+    return XSL_SYNC_AT_PEER_END;
+}
+
+static XslSyncStatus fetch_body(int fd, XslNetwork net, XslStore *store, const XslHash id,
+                                XslVerifySignature verify, void *ctx, uint8_t *buf,
+                                int64_t session_end)
+{
+    XslIndexedHeader accepted;
+    if (!xsl_store_header(store, id, &accepted)) return XSL_SYNC_STORE;
+    int64_t deadline = exchange_end(session_end);
+    if (deadline < 0 || !send_frame(fd, net, XSL_P2P_MSG_GET_BLOCK, id, 32, deadline))
+        return XSL_SYNC_IO;
+    size_t len = 0;
+    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_BLOCK, buf, &len, deadline);
+    if (status != XSL_SYNC_AT_PEER_END) return status;
+    XslHeader raw;
+    XslHash actual;
+    if (len < XSL_HEADER_SIZE ||
+        xsl_header_decode(buf, XSL_HEADER_SIZE, &raw) != XSL_WIRE_OK) return XSL_SYNC_BLOCK;
+    xsl_header_id(&raw, actual);
+    if (memcmp(actual, id, 32) != 0) return XSL_SYNC_PROTOCOL;
+    XslStoreStatus saved = xsl_store_submit(store, &accepted, buf, len, verify, ctx, NULL, NULL);
+    if (saved == XSL_STORE_OK) return XSL_SYNC_AT_PEER_END;
+    return saved == XSL_STORE_BODY ? XSL_SYNC_BLOCK : XSL_SYNC_STORE;
+}
+
+XslSyncStatus xsl_peer_sync(int fd, XslNetwork net, XslStore *store, XslProof *proof,
+                            XslVerifySignature verify, void *verify_ctx, unsigned body_limit,
+                            XslSyncProgress *progress)
+{
+    *progress = (XslSyncProgress){0};
+    if (body_limit > XSL_SYNC_MAX_BODIES) return XSL_SYNC_PROTOCOL;
+    XslIndexedHeader tip;
+    if (!xsl_store_tip(store, &tip)) return XSL_SYNC_STORE;
+    XslP2pHello local = {0}, remote;
+    local.height = tip.height;
+    memcpy(local.tip, tip.id, 32);
+    uint8_t hello[XSL_P2P_HELLO_FIXED_SIZE];
+    size_t len;
+    if (xsl_p2p_hello_encode(&local, hello, sizeof hello, &len) != XSL_P2P_OK)
+        return XSL_SYNC_PROTOCOL;
+    int64_t start = now_ms();
+    if (start < 0 || !send_frame(fd, net, XSL_P2P_MSG_HELLO, hello, len, start + WAIT_MS))
+        return XSL_SYNC_IO;
+    uint8_t *buf = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
+    if (!buf) return XSL_SYNC_IO;
+    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_HELLO, buf, &len, start + WAIT_MS);
+    if (status != XSL_SYNC_AT_PEER_END) goto done;
+    if (xsl_p2p_hello_decode(buf, len, &remote) != XSL_P2P_OK) { status = XSL_SYNC_PROTOCOL; goto done; }
+    /* HELLO height and hashes are claims; only locally validated data drives sync. */
+    for (unsigned round = 0; round < REQUESTS_MAX; ++round) {
+        size_t batch = 0;
+        unsigned old_headers = progress->headers;
+        status = fetch_headers(fd, net, store, proof, buf, &batch, progress, start + SESSION_MS);
+        if (status != XSL_SYNC_AT_PEER_END) goto done;
+        for (;;) {
+            XslHash missing[32];
+            size_t count;
+            if (!xsl_store_missing_bodies(store, missing, 32, &count)) {
+                status = XSL_SYNC_STORE;
+                goto done;
+            }
+            if (!count) break;
+            for (size_t i = 0; i < count; ++i) {
+                if (progress->bodies == body_limit || exchange_end(start + SESSION_MS) < 0) {
+                    status = XSL_SYNC_MORE;
+                    goto done;
+                }
+                status = fetch_body(fd, net, store, missing[i], verify, verify_ctx, buf,
+                                    start + SESSION_MS);
+                if (status != XSL_SYNC_AT_PEER_END) goto done;
+                ++progress->bodies;
+            }
+        }
+        if (batch < HEADER_MAX) goto done;
+        if (old_headers == progress->headers || progress->bodies == body_limit) {
+            status = XSL_SYNC_MORE;
+            goto done;
+        }
+    }
+    status = XSL_SYNC_MORE;
+done:
+    free(buf);
+    return status;
+}

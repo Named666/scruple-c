@@ -1,0 +1,23 @@
+#ifndef SCRUPLE_PEER_SYNC_H
+#define SCRUPLE_PEER_SYNC_H
+
+#include "proof.h"
+#include "store.h"
+
+typedef enum {
+    XSL_SYNC_AT_PEER_END, XSL_SYNC_MORE, XSL_SYNC_IO, XSL_SYNC_PROTOCOL,
+    XSL_SYNC_HEADER, XSL_SYNC_BLOCK, XSL_SYNC_STORE
+} XslSyncStatus;
+
+enum { XSL_SYNC_MAX_BODIES = 512 };
+typedef struct { unsigned headers, bodies; } XslSyncProgress;
+
+/* One outbound transport round on a connected nonblocking TCP stream. The
+ * caller owns fd and must arrange SIGPIPE suppression when the OS needs it.
+ * A peer's short headers response is not evidence of global chain sync.
+ * No unrequested candidate is written. The store must have one writer. */
+XslSyncStatus xsl_peer_sync(int fd, XslNetwork, XslStore *, XslProof *,
+                            XslVerifySignature, void *, unsigned body_limit,
+                            XslSyncProgress *);
+
+#endif

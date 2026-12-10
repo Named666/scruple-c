@@ -67,8 +67,10 @@ jobs:
           cc -O2 -c sqlite-amalgamation-3530200/sqlite3.c -o sqlite.o
           ar rcs libsqlite3.a sqlite.o
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob store-probe
+          SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob sync
           python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe build/body-probe upstream/target/release/examples/c_parity_oracle build/solo-probe build/body-native-probe build/store-probe
           python3 tests/p2p/loopback.py upstream/target/release/scruple
+          python3 tests/p2p/sync_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
   gui:
     runs-on: ubuntu-latest
     defaults:

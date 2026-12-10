@@ -1,0 +1,31 @@
+# Native outbound peer sync
+
+`scruple-c-sync` is an outbound sync command for devnet or testnet, not a
+persistent network daemon. It reads the [official Rust P2P protocol source](https://github.com/scruple-money/scruple/blob/153f59f5d04aca57f52b8c549892c8d08be22210/src/p2p.rs)
+as the wire reference, together with the [spec](https://scruple.money/spec/).
+There is no Rust RPC or Rust code in the C process.
+
+With the RandomX, native SQIsign and SQLite build inputs from [MINING.md](MINING.md),
+[CRYPTO.md](CRYPTO.md) and [STORAGE.md](STORAGE.md):
+
+```sh
+./nob sync
+build/scruple-c-sync devnet chain.sqlite3 127.0.0.1 18333
+python3 tests/p2p/sync_roundtrip.py /path/to/pinned-rust/scruple build/scruple-c-sync
+```
+
+Use a numeric IPv4 or IPv6 peer address. The command sends HELLO, requests
+headers with the stored locator, answers PING, verifies each new header
+against its recorded ancestry and PoW, and downloads missing bodies in
+height order. Requested body IDs, full body validation and native SQIsign
+checks precede durable state changes. Only one body request is in flight;
+an optional final argument limits bodies per invocation (0 for headers only,
+maximum 512). `more` means another round may be needed. `peer-end` means this
+peer returned a short header batch and the local best header path has no
+missing bodies. It does **not** establish the global network tip.
+
+The loopback integration test fetches five Rust blocks including a signed
+spend, exits and resumes from disk between batches, and compares the full
+UTXO set with Rust. The command does not listen, discover peers, serve blocks,
+relay transactions or blocks, manage persistent peer pools, or implement Rust
+invalid-header/ban policy. Public testnet sync and block relay are unverified.
