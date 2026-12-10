@@ -28,17 +28,24 @@ static unsigned bit_at(const uint8_t *bits, unsigned bit)
     return (bits[bit / 8] >> (7u - (bit % 8))) & 1u;
 }
 
-int xsl_bip39_entropy_to_mnemonic(const uint8_t *entropy, char *phrase, size_t capacity)
+int xsl_bip39_entropy_to_mnemonic_n(const uint8_t *entropy, size_t entropy_length,
+                                    char *phrase, size_t capacity)
 {
-    if (!entropy || !phrase || capacity == 0) return 0;
-    uint8_t bits[33], digest[SHA256_DIGEST_LENGTH];
-    memcpy(bits, entropy, 32);
-    if (!SHA256(entropy, 32, digest)) return 0;
-    bits[32] = digest[0];
-    memset(digest, 0, sizeof digest);
+    if (!entropy || !phrase || capacity == 0 ||
+        (entropy_length != 16 && entropy_length != 20 && entropy_length != 24 &&
+         entropy_length != 28 && entropy_length != 32)) return 0;
+    uint8_t bits[33] = {0}, digest[SHA256_DIGEST_LENGTH];
+    memcpy(bits, entropy, entropy_length);
+    if (!SHA256(entropy, entropy_length, digest)) return 0;
+    const unsigned entropy_bits = (unsigned)(entropy_length * 8);
+    const unsigned checksum_bits = (unsigned)(entropy_length / 4);
+    for (unsigned i = 0; i < checksum_bits; ++i)
+        if (bit_at(digest, i))
+            bits[(entropy_bits + i) / 8] |= (uint8_t)(1u << (7u - ((entropy_bits + i) % 8)));
+    const unsigned word_count = (entropy_bits + checksum_bits) / 11;
     size_t used = 0;
     int ok = 0;
-    for (unsigned word = 0; word < 24; ++word) {
+    for (unsigned word = 0; word < word_count; ++word) {
         unsigned index = 0;
         for (unsigned j = 0; j < 11; ++j)
             index = (index << 1) | bit_at(bits, word * 11 + j);
@@ -53,43 +60,68 @@ int xsl_bip39_entropy_to_mnemonic(const uint8_t *entropy, char *phrase, size_t c
     phrase[used] = '\0';
     ok = 1;
 cleanup:
-    memset(bits, 0, sizeof bits);
+    wipe(bits, sizeof bits);
+    wipe(digest, sizeof digest);
     if (!ok) phrase[0] = '\0';
     return ok;
 }
 
-int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy)
+int xsl_bip39_entropy_to_mnemonic(const uint8_t *entropy, char *phrase, size_t capacity)
 {
-    if (!phrase || !entropy) return 0;
-    uint8_t bits[33] = {0};
+    return xsl_bip39_entropy_to_mnemonic_n(entropy, 32, phrase, capacity);
+}
+
+int xsl_bip39_mnemonic_to_entropy_n(const char *phrase, uint8_t entropy[static 32],
+                                    size_t *entropy_length)
+{
+    if (!phrase || !entropy_length) return 0;
+    uint8_t bits[33] = {0}, checksum[SHA256_DIGEST_LENGTH] = {0};
     utf8proc_ssize_t normalized_len = 0;
     uint8_t *normalized = nfkd(phrase, &normalized_len);
     if (!normalized) return 0;
     const char *p = (const char *)normalized;
-    uint8_t checksum[SHA256_DIGEST_LENGTH] = {0};
+    unsigned word_count = 0;
     int valid = 0;
-    for (unsigned word = 0; word < 24; ++word) {
+    while (1) {
         while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-        if (!*p) goto cleanup;
+        if (!*p) break;
+        if (word_count == 24) goto cleanup;
         const char *start = p;
         while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') ++p;
         unsigned index;
         if (!word_index(start, (size_t)(p - start), &index)) goto cleanup;
-        for (unsigned j = 0; j < 11; ++j) {
+        for (unsigned j = 0; j < 11; ++j)
             if ((index >> (10u - j)) & 1u)
-                bits[(word * 11 + j) / 8] |= (uint8_t)(1u << (7u - ((word * 11 + j) % 8)));
-        }
+                bits[(word_count * 11 + j) / 8] |=
+                    (uint8_t)(1u << (7u - ((word_count * 11 + j) % 8)));
+        ++word_count;
     }
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-    if (*p || !SHA256(bits, 32, checksum)) goto cleanup;
-    valid = bits[32] == checksum[0];
-    if (valid) memcpy(entropy, bits, 32);
+    if (word_count != 12 && word_count != 15 && word_count != 18 &&
+        word_count != 21 && word_count != 24) goto cleanup;
+    const unsigned total_bits = word_count * 11;
+    const unsigned entropy_bits = total_bits * 32 / 33;
+    const unsigned checksum_bits = total_bits - entropy_bits;
+    const size_t entropy_bytes = entropy_bits / 8;
+    if (!SHA256(bits, entropy_bytes, checksum)) goto cleanup;
+    for (unsigned i = 0; i < checksum_bits; ++i)
+        if (bit_at(bits, entropy_bits + i) != bit_at(checksum, i)) goto cleanup;
+    memset(entropy, 0, 32);
+    memcpy(entropy, bits, entropy_bytes);
+    *entropy_length = entropy_bytes;
+    valid = 1;
 cleanup:
-    memset(bits, 0, sizeof bits);
-    memset(checksum, 0, sizeof checksum);
+    wipe(bits, sizeof bits);
+    wipe(checksum, sizeof checksum);
     wipe(normalized, (size_t)normalized_len);
     free(normalized);
     return valid;
+}
+
+int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy)
+{
+    if (!entropy) return 0;
+    size_t entropy_length;
+    return xsl_bip39_mnemonic_to_entropy_n(phrase, entropy, &entropy_length);
 }
 
 static void wipe(void *memory, size_t length)
@@ -114,6 +146,7 @@ int xsl_bip39_mnemonic_to_seed(const char *phrase, const char *passphrase,
                                uint8_t seed[static 64])
 {
     uint8_t entropy[32];
+    size_t entropy_length = 0;
     char canonical[XSL_BIP39_PHRASE_MAX];
     utf8proc_ssize_t phrase_len = 0, pass_len = 0;
     uint8_t *normalized_phrase = NULL, *normalized_pass = NULL;
@@ -121,8 +154,9 @@ int xsl_bip39_mnemonic_to_seed(const char *phrase, const char *passphrase,
     int ok = 0;
     if (!phrase) return 0;
     if (!passphrase) passphrase = "";
-    if (!xsl_bip39_mnemonic_to_entropy(phrase, entropy) ||
-        !xsl_bip39_entropy_to_mnemonic(entropy, canonical, sizeof canonical))
+    if (!xsl_bip39_mnemonic_to_entropy_n(phrase, entropy, &entropy_length) ||
+        !xsl_bip39_entropy_to_mnemonic_n(entropy, entropy_length,
+                                         canonical, sizeof canonical))
         goto done;
     normalized_phrase = nfkd(canonical, &phrase_len);
     normalized_pass = nfkd(passphrase, &pass_len);
