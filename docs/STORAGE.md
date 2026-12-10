@@ -39,6 +39,15 @@ messages, deduplicates them, and retains the 256 most recently supplied
 addresses. This is bootstrap-hint persistence only; peer health, failure
 counts, DNS seed exclusion, bans, and connected-peer priority remain pending.
 
+Schema v6 adds the `seen_addr` index (32-byte address hashes). It is populated
+from every output in successfully validated active-chain blocks, including
+outputs later spent; a reorg does not erase that historical observation. On
+upgrade, the store backfills from retained active-chain bodies, excluding the
+unspendable genesis burn. `xsl_store_seen_address` exposes membership lookup
+for wallet recovery. This is the durable seen-address primitive from Rust's
+`SEEN_ADDRS_TABLE`; the C wallet recovery workflow and recovery parity remain
+unimplemented, and a future pruning implementation must preserve the index.
+
 Heights and amounts are encoded as blobs, not restricted to the SQLite signed integer range.
 
 ## Reproduce
@@ -82,6 +91,6 @@ selection keeps its separate tie rules.
 The unit fixture tests a committed invalid body and a healthy competing path
 through reopen. Devnet interop tests that a verifier outage leaves the signed
 block eligible for retry. This slice does not implement peer bans, pruning,
-transaction and address indexes, seen-address wallet recovery, or the legacy
-Rust `blocks.dat` migration. This is a store and
+transaction indexing, address-to-UTXO queries, seen-address wallet recovery,
+or the legacy Rust `blocks.dat` migration. This is a store and
 integration probe, not a standalone node daemon.
