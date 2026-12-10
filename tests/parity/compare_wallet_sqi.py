@@ -35,18 +35,19 @@ def main():
 
     # The integrated wallet path must apply BIP39, HD derivation, seeded
     # C keygen, and v1 address hashing exactly as Rust does.
-    if len(c_lines) != 2:
-        raise RuntimeError("C wallet probe omitted the mnemonic-derived key")
-    derived_pk, derived_address = c_lines[1].split()
-    phrase = ("abandon " * 23) + "art"
-    rust_derived = run(rust, [f"wallet_mnemonic_key {phrase}||0"])[0].split()
-    if [derived_pk, derived_address] != rust_derived:
-        raise RuntimeError(
-            f"C mnemonic wallet key/address differ from Rust: "
-            f"C={c_lines[1]}, Rust={' '.join(rust_derived)}"
-        )
+    if len(c_lines) != 3:
+        raise RuntimeError("C wallet probe omitted mnemonic-derived key vectors")
+    phrases = [("abandon " * 23) + "art",
+               ("abandon " * 11) + "about"]
+    for phrase, c_row in zip(phrases, c_lines[1:]):
+        rust_derived = run(rust, [f"wallet_mnemonic_key {phrase}||0"])[0].split()
+        if c_row.split() != rust_derived:
+            raise RuntimeError(
+                f"C mnemonic wallet key/address differ from Rust: "
+                f"C={c_row}, Rust={' '.join(rust_derived)}"
+            )
 
-    print("C and Rust SQIsign wallet signing and mnemonic-to-address derivation match.")
+    print("C and Rust SQIsign signing and 12/24-word mnemonic wallet derivation match.")
 
 
 if __name__ == "__main__":
