@@ -393,7 +393,7 @@ int main(int argc, char **argv)
 {
     if (argc < 5) {
         fprintf(stderr, "Usage: %s mainnet|testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
-                        " [--external-addr IP:PORT] [--peer IP:PORT ...]\n", argv[0]);
+                        " [--external-addr IP:PORT] [--peer IP:PORT ...] [--txindex]\n", argv[0]);
         return 2;
     }
     XslNetwork net;
@@ -402,6 +402,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "devnet")) net = XSL_DEVNET;
     else return 2;
     const char *external_addr = NULL;
+    int txindex = 0;
     const char *peers[PEERS_MAX];
     size_t peer_count = 0;
     for (int i = 5; i < argc; ++i) {
@@ -411,6 +412,8 @@ int main(int argc, char **argv)
                 fputs("External address must be a numeric IP:port or [IPv6]:port.\n", stderr);
                 return 2;
             }
+        } else if (!strcmp(argv[i], "--txindex") && !txindex) {
+            txindex = 1;
         } else if (!strcmp(argv[i], "--peer") && i + 1 < argc && peer_count < PEERS_MAX) {
             const char *peer = argv[++i];
             if (strlen(peer) > PEER_ADDRESS_MAX || !numeric_peer_address(peer)) {
@@ -440,6 +443,11 @@ int main(int argc, char **argv)
             xsl_store_close(setup_store);
             return 1;
         }
+    }
+    if (!xsl_store_txindex_enable(setup_store, txindex)) {
+        fputs("Could not configure transaction index.\n", stderr);
+        xsl_store_close(setup_store);
+        return 1;
     }
     xsl_store_close(setup_store);
     int listener = listen_on(argv[3], argv[4]);
