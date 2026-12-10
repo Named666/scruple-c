@@ -1,4 +1,5 @@
 #include "store.h"
+#include "wire_internal.h"
 
 #include <sqlite3.h>
 #include <stdlib.h>
@@ -41,6 +42,73 @@ static void encode_value(uint8_t p[VALUE], const XslUtxo *u)
 static int exec_sql(XslStore *s, const char *sql)
 {
     return sqlite3_exec(s->db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+
+typedef struct {
+    sqlite3_stmt *insert;
+    XslOutPoint *inputs;
+    XslOutput *outputs;
+    XslWireAuth *authors;
+    int failed;
+} SeenScan;
+
+static void seen_scan_tx(void *opaque, const uint8_t *data, size_t body_len, size_t len)
+{
+    SeenScan *scan = opaque;
+    (void)body_len;
+    if (scan->failed) return;
+    XslTxFields fields = {scan->inputs, scan->outputs, scan->authors};
+    XslTxWire tx;
+    if (xsl_read_tx_fields(data, len, &fields, &tx) != XSL_WIRE_OK) {
+        scan->failed = 1;
+        return;
+    }
+    for (size_t i = 0; i < tx.output_count; ++i) {
+        sqlite3_reset(scan->insert);
+        sqlite3_clear_bindings(scan->insert);
+        if (sqlite3_bind_blob(scan->insert, 1, scan->outputs[i].address,
+                              XSL_HASH_SIZE, SQLITE_TRANSIENT) != SQLITE_OK ||
+            sqlite3_step(scan->insert) != SQLITE_DONE) {
+            scan->failed = 1;
+            return;
+        }
+    }
+}
+
+static int seen_scan_block(sqlite3_stmt *insert, const uint8_t *body, size_t length)
+{
+    SeenScan scan = {0};
+    scan.insert = insert;
+    scan.inputs = malloc(XSL_MAX_TX_IO * sizeof *scan.inputs);
+    scan.outputs = malloc(XSL_MAX_TX_IO * sizeof *scan.outputs);
+    scan.authors = malloc(XSL_MAX_TX_IO * sizeof *scan.authors);
+    if (!scan.inputs || !scan.outputs || !scan.authors) scan.failed = 1;
+    XslBlockWire block;
+    int ok = !scan.failed && xsl_scan_block(body, length, &block, seen_scan_tx, &scan) == XSL_WIRE_OK &&
+             !scan.failed;
+    free(scan.inputs);
+    free(scan.outputs);
+    free(scan.authors);
+    return ok;
+}
+
+static int backfill_seen_addresses(XslStore *s)
+{
+    sqlite3_stmt *insert = NULL, *blocks = NULL;
+    int ok = sqlite3_prepare_v2(s->db,
+        "INSERT OR IGNORE INTO seen_addr(hash) VALUES(?1)", -1, &insert, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(s->db,
+        "SELECT body FROM active WHERE h>x'0000000000000000' ORDER BY h", -1, &blocks, NULL) == SQLITE_OK;
+    int step = SQLITE_DONE;
+    while (ok && (step = sqlite3_step(blocks)) == SQLITE_ROW) {
+        const uint8_t *body = sqlite3_column_blob(blocks, 0);
+        int length = sqlite3_column_bytes(blocks, 0);
+        if (!body || length <= 0 || !seen_scan_block(insert, body, (size_t)length)) ok = 0;
+    }
+    if (ok && step != SQLITE_DONE) ok = 0;
+    sqlite3_finalize(blocks);
+    sqlite3_finalize(insert);
+    return ok;
 }
 
 static int blob(sqlite3_stmt *q, int col, void *out, int n)
@@ -156,64 +224,34 @@ int xsl_store_best_hash_at(XslStore *s, uint64_t height, XslHash out)
     return result;
 }
 
-int xsl_store_headers_after(XslStore *s, const uint8_t *locator, size_t count,
-                            uint8_t *out, size_t capacity, size_t *written)
-{
-    *written = 0;
-    if (!exec_sql(s, "BEGIN")) return 0;
-    uint64_t common = 0;
-    XslIndexedHeader known;
-    XslHash best;
-    for (size_t i = 0; i < count; ++i) {
-        const uint8_t *id = locator + 32 * i;
-        int found = any_header(s, id, &known);
-        if (found < 0) goto fail;
-        if (!found) continue;
-        found = xsl_store_best_hash_at(s, known.height, best);
-        if (found < 0) goto fail;
-        if (found && memcmp(best, id, 32) == 0) {
-            common = known.height;
-            break;
-        }
-    }
-
-    size_t n = 0;
-    for (; n < capacity && common < UINT64_MAX; ++n) {
-        int found = xsl_store_best_hash_at(s, ++common, best);
-        if (found < 0) goto fail;
-        if (!found) break;
-        if (any_header(s, best, &known) != 1 || known.height != common) goto fail;
-        xsl_header_encode(&known.header, out + n * XSL_HEADER_SIZE);
-    }
-    if (!exec_sql(s, "COMMIT")) goto fail;
-    *written = n;
-    return 1;
-fail:
-    exec_sql(s, "ROLLBACK");
-    return 0;
-}
-
 int xsl_store_block(XslStore *s, const XslHash id, uint8_t *out, size_t capacity,
                     size_t *written)
 {
     if (!s || !id || !out || !written) return -1;
     *written = 0;
     const Bytes key = {id, 32};
-    sqlite3_stmt *q = query(s, "SELECT body FROM active WHERE id=?1"
-                               " UNION ALL SELECT body FROM side WHERE id=?1 LIMIT 1", &key, 1);
-    if (!q) return -1;
-    int step = sqlite3_step(q), result = -1;
-    if (step == SQLITE_DONE) result = 0;
-    else if (step == SQLITE_ROW && sqlite3_column_type(q, 0) == SQLITE_BLOB) {
-        int n = sqlite3_column_bytes(q, 0);
-        if (n > 0 && (size_t)n > capacity) result = -2;
-        else if (n > 0 && blob(q, 0, out, n)) {
-            *written = (size_t)n;
-            result = 1;
+    const char *sql[] = {"SELECT body FROM active WHERE id=?1",
+                         "SELECT body FROM side WHERE id=?1"};
+    for (size_t i = 0; i < sizeof sql / sizeof sql[0]; ++i) {
+        sqlite3_stmt *q = query(s, sql[i], &key, 1);
+        if (!q) return -1;
+        int step = sqlite3_step(q), result = -1;
+        if (step == SQLITE_DONE) result = 0;
+        else if (step == SQLITE_ROW) {
+            int n = sqlite3_column_bytes(q, 0);
+            const void *body = sqlite3_column_blob(q, 0);
+            if (n <= 0 || !body) result = -1;
+            else if ((size_t)n > capacity) result = -2;
+            else {
+                memcpy(out, body, (size_t)n);
+                *written = (size_t)n;
+                result = 1;
+            }
         }
+        sqlite3_finalize(q);
+        if (result != 0) return result;
     }
-    sqlite3_finalize(q);
-    return result;
+    return 0;
 }
 
 int xsl_store_peer_remember(XslStore *s, const char *address)
@@ -270,6 +308,17 @@ int xsl_store_peers(XslStore *s, char (*out)[129], size_t capacity, size_t *coun
     if (step != SQLITE_DONE) return 0;
     *count = n;
     return 1;
+}
+
+int xsl_store_seen_address(XslStore *s, const XslHash address_hash)
+{
+    if (!s || !address_hash) return -1;
+    const Bytes key = {address_hash, XSL_HASH_SIZE};
+    sqlite3_stmt *q = query(s, "SELECT 1 FROM seen_addr WHERE hash=?1", &key, 1);
+    if (!q) return -1;
+    int step = sqlite3_step(q);
+    sqlite3_finalize(q);
+    return step == SQLITE_ROW ? 1 : step == SQLITE_DONE ? 0 : -1;
 }
 
 int xsl_store_missing_bodies(XslStore *s, XslHash *ids, size_t capacity, size_t *count)
@@ -401,7 +450,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
             "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5) {
+    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -450,6 +499,9 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
           "seen INTEGER NOT NULL) WITHOUT ROWID;"
         "CREATE INDEX peer_by_seen ON peer(seen DESC,addr ASC);"
         "PRAGMA user_version=5")) goto fail;
+    if (version <= 5 && (!exec_sql(s,
+        "CREATE TABLE seen_addr(hash BLOB PRIMARY KEY NOT NULL CHECK(length(hash)=32)) WITHOUT ROWID;"
+        "PRAGMA user_version=6") || !backfill_seen_addresses(s))) goto fail;
     XslIndexedHeader best;
     if (!xsl_store_best_header(s, &best, NULL)) { status = XSL_STORE_FORMAT; goto fail; }
     status = finish(s, XSL_STORE_OK);
@@ -587,7 +639,13 @@ static XslStoreStatus stage_extend(XslStore *s, const XslIndexedHeader *h,
     int ok = block_insert(s, h, data, len, 0) &&
              insert(s, "DELETE FROM side WHERE id=?1", &id_arg, 1);
     for (size_t i = 0; ok && i < spent_count; ++i) ok = apply_coin(s, height, spent + i, 1);
-    for (size_t i = 0; ok && i < created_count; ++i) ok = apply_coin(s, height, created + i, 0);
+    for (size_t i = 0; ok && i < created_count; ++i) {
+        ok = apply_coin(s, height, created + i, 0);
+        if (ok) {
+            const Bytes address = {created[i].output.address_hash, XSL_HASH_SIZE};
+            ok = insert(s, "INSERT OR IGNORE INTO seen_addr(hash) VALUES(?1)", &address, 1);
+        }
+    }
     xsl_block_delta_free(delta);
     return ok ? XSL_STORE_OK : XSL_STORE_IO;
 }
