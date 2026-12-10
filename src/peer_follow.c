@@ -102,6 +102,38 @@ fail:
     return NULL;
 }
 
+int xsl_follow_add(XslFollow *m, const XslFollowPeer *address)
+{
+    if (!m || !address || !address->host[0] || !address->port[0]) return 0;
+    pthread_mutex_lock(&m->lock);
+    if (m->stop) {
+        pthread_mutex_unlock(&m->lock);
+        return 0;
+    }
+    for (size_t i = 0; i < m->started; ++i) {
+        if (!strcmp(m->peers[i].address.host, address->host) &&
+            !strcmp(m->peers[i].address.port, address->port)) {
+            pthread_mutex_unlock(&m->lock);
+            return 1;
+        }
+    }
+    if (m->started >= XSL_FOLLOW_MAX) {
+        pthread_mutex_unlock(&m->lock);
+        return 0;
+    }
+    Connection *p = &m->peers[m->started];
+    p->manager = m;
+    p->address = *address;
+    p->socket = -1;
+    if (pthread_create(&p->worker, NULL, follow, p) != 0) {
+        pthread_mutex_unlock(&m->lock);
+        return 0;
+    }
+    ++m->started;
+    pthread_mutex_unlock(&m->lock);
+    return 1;
+}
+
 void xsl_follow_stop(XslFollow *m)
 {
     pthread_mutex_lock(&m->lock);
