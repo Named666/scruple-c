@@ -171,6 +171,16 @@ static XslWireStatus run(const char *mode, char *value)
         hex(expanded, sizeof expanded);
         return XSL_WIRE_OK;
     }
+    if (!strcmp(mode, "sqicosigner")) {
+        if (len != XSL_SQISIGN_KEY_BYTES) return XSL_WIRE_BOUNDS;
+        fputs(xsl_sqi_validate_public_curve(data) ? "yes" : "no", stdout);
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "sqihints")) {
+        if (len != XSL_SQISIGN_KEY_BYTES + XSL_SQISIGN_SIG_BYTES) return XSL_WIRE_BOUNDS;
+        fputs(xsl_sqi_mempool_hints(data, data + XSL_SQISIGN_KEY_BYTES) ? "yes" : "no", stdout);
+        return XSL_WIRE_OK;
+    }
     if (!strcmp(mode, "sqikey")) {
         XslSqiPublicKey key;
         if (!xsl_sqi_decode_key(data, len, &key)) return XSL_WIRE_BOUNDS;

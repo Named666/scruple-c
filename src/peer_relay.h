@@ -48,6 +48,9 @@ void xsl_relay_tx_free(XslRelayTx *);
 /* Forwarded stems use the Rust 0.85 continuation probability; locally originated
  * stems always enter the stem phase when a peer is available. */
 void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *, size_t, int forwarded);
+/* Forward only an accepted canonical TxBump, cancelling replaced stems. */
+void xsl_relay_bump(uint64_t origin, const XslHash id, XslHash *replaced, size_t replaced_count,
+                    const uint8_t *, size_t);
 /* Advance bounded Dandelion embargo and fluff timers from a session loop. */
 /* Re-announce only a transaction newly re-admitted after an actual reorg. */
 void xsl_relay_requeued(const XslHash, const uint8_t *, size_t);

@@ -5,7 +5,7 @@
 #include "peer_relay.h"
 #include "peer_follow.h"
 #include "p2p_wire.h"
-#include "block.h"
+#include "mempool.h"
 #include "wire_internal.h"
 
 #include <errno.h>
@@ -415,6 +415,22 @@ static size_t select_stem_peer(uint64_t sender, uint64_t now)
         stem_route_next = (stem_route_next + 1) % SESSION_MAX;
     }
     return selected;
+}
+
+void xsl_relay_bump(uint64_t origin, const XslHash id, XslHash *replaced, size_t count,
+                    const uint8_t *bytes, size_t len)
+{
+    if (!bytes || !len || len > XSL_MAX_TX_BUMP_BYTES) return;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < count; ++i) {
+        size_t pending = stem_find(replaced[i]);
+        if (pending != SIZE_MAX) stem_remove(pending);
+    }
+    if (!is_fluffed(id)) {
+        remember_fluffed(id);
+        (void)queue_tx_locked(origin, XSL_P2P_MSG_TX_BUMP, bytes, len, SIZE_MAX);
+    }
+    pthread_mutex_unlock(&lock);
 }
 
 void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t len, int forwarded)

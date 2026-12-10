@@ -20,6 +20,7 @@ def main():
     pairs = run(rust, [f"sqi_fixture {i}" for i in range(1, 7)])
     decoding, matrices, expected, expanded_checks, expanded_expected = [], [], [], [], []
     modulus = 2**196
+    policy = ["sqicosigner " + (bytes(82) + bytes([hint])).hex() for hint in (0, 1, 2)]
     for line in pairs:
         key, compressed, plain = map(bytes.fromhex, line.split())
         expanded_checks.append("sqiexpand " + (key + compressed).hex())
@@ -27,6 +28,16 @@ def main():
         for kind, value in (("sqikey", key), ("sqisig", compressed)):
             decoding.extend(f"{kind} {value[:i].hex()}" for i in range(len(value) + 1))
             decoding.append(f"{kind} {(value + bytes(1)).hex()}")
+        policy.append("sqicosigner " + key.hex())
+        for hint in (0, 1, key[-1] ^ 1, key[-1] ^ 2, 254, 255):
+            policy.append("sqicosigner " + (key[:-1] + bytes([hint])).hex())
+            policy.append("sqihints " + (key[:-1] + bytes([hint]) + compressed).hex())
+        for position in (-2, -1):
+            for hint in (0, 1):
+                changed = bytearray(compressed)
+                changed[position] = hint
+                policy.append("sqihints " + (key + changed).hex())
+        policy.append("sqihints " + (key + compressed).hex())
         oracle_matrix = plain[82:182]
         m = [int.from_bytes(oracle_matrix[i:i+25], "little") for i in range(0, 100, 25)]
         determinant = (m[0] * m[3] - m[1] * m[2]) % modulus
@@ -60,6 +71,9 @@ def main():
     compare(run(c, decoding), run(rust, decoding))
     compare(run(c, matrices), expected)
     compare(run(c, expanded_checks), expanded_expected)
+    compare(run(c, policy), run(rust, policy))
+    print(f"SQIsign: {len(policy)} relay-only hint and cosigner curve cases matched Rust.")
+
     print(f"SQIsign: {len(expanded_checks)} real signatures expanded byte-for-byte;")
     print(f"SQIsign: {len(decoding)} canonical encoding and {len(matrices)} matrix cases matched.")
 

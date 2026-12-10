@@ -50,6 +50,25 @@ int xsl_sqi_decode_compressed(const uint8_t *bytes, size_t len, XslSqiCompressed
     return 1;
 }
 
+static int zero_coefficient(const uint8_t *bytes)
+{
+    unsigned bits = 0;
+    for (size_t i = 0; i < 2 * XSL_SQI_FIELD_BYTES; ++i) bits |= bytes[i];
+    return bits == 0;
+}
+
+int xsl_sqi_mempool_hints(const uint8_t key[static XSL_SQISIGN_KEY_BYTES],
+                          const uint8_t sig[static XSL_SQISIGN_SIG_BYTES])
+{
+    XslSqiPublicKey pk;
+    XslSqiCompressed signature;
+    return xsl_sqi_decode_key(key, XSL_SQISIGN_KEY_BYTES, &pk) &&
+           xsl_sqi_decode_compressed(sig, XSL_SQISIGN_SIG_BYTES, &signature) &&
+           (pk.hint >= 2 || zero_coefficient(pk.curve)) &&
+           (signature.auxiliary_hint >= 2 || zero_coefficient(signature.auxiliary_curve)) &&
+           signature.challenge_hint >= 2;
+}
+
 typedef struct { uint8_t b[XSL_SQI_RESPONSE_BYTES]; } Scalar;
 
 static Scalar mul(Scalar a, Scalar b)
