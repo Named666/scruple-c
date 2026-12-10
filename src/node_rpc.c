@@ -990,7 +990,20 @@ static void handle(XslRpc *rpc, int fd)
     Headers request = {0};
     Http err = headers(&x, &request);
     if (err != OK) { http_error(&x, err); return; }
-    if (!request.cookie && !request.basic) { http_error(&x, BAD_AUTH); return; }
+    if (!request.cookie && !request.basic) {
+        http_error(&x, BAD_AUTH);
+        /* Send the rejection without waiting for an unauthenticated body.
+         * Then drain a small declared body so closing a fragmented request
+         * does not reset TCP before the client consumes the response. */
+        (void)shutdown(x.fd, SHUT_WR);
+        int64_t rejected = millis();
+        if (rejected >= 0 && request.length && request.length <= sizeof x.buf) {
+            unsigned char discard[sizeof x.buf];
+            x.deadline = rejected + 150;
+            (void)body_read(&x, discard, request.length);
+        }
+        return;
+    }
 
     unsigned char *body = malloc(request.length ? request.length : 1);
     if (!body) { error_reply(&x, "500 Internal Server Error", "", "RPC resource unavailable"); return; }

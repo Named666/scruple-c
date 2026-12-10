@@ -73,15 +73,15 @@ def main(rust, binary, sync):
                 assert rust_info["height"] == 3 and rust_info["utxo_count"] == 3
 
                 for port, token in ((rport, rtoken), (cp, ctoken)):
-                    no_auth = request("127.0.0.1", port)
+                    no_auth = request("127.0.0.1", port, payload=b"")
                     assert no_auth[0] == 401 and no_auth[2]["WWW-Authenticate"] == 'Basic realm="scruple-rpc"'
                     assert no_auth[1]["error"] == "unauthorized: missing or invalid RPC cookie"
-                    assert request("127.0.0.1", port, token="0"*64)[0] == 401
+                    assert request("127.0.0.1", port, token="0"*64, payload=b"")[0] == 401
                     for raw in (token, "__cookie__:" + token):
                         auth = base64.b64encode(raw.encode()).decode()
                         response = request("127.0.0.1", port, extra={"Authorization": "Basic " + auth})
                         assert response[0] == 200 and response[1]["result"] == rust_info
-                    assert request("127.0.0.1", port, token=token, method="GET")[0] == 405
+                    assert request("127.0.0.1", port, token=token, method="GET", payload=b"")[0] == 405
                     params = request("127.0.0.1", port, token=token, payload=b'{"method":"info","params":[]}')
                     assert params[:2] == (200, {"ok": False, "error": "'params' must be a JSON object"})
                     assert raw_headers(port, b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n") == 400
@@ -93,6 +93,21 @@ def main(rust, binary, sync):
                                         payload=b'{"method":"info","params":{"x":01}}')
                     assert malformed[0] == 200 and malformed[1]["error"].startswith("invalid RPC JSON")
 
+                # C must deliver a complete rejection before waiting for the
+                # remainder of a small unauthenticated request.
+                with socket.create_connection(("127.0.0.1", int(cp)), timeout=2) as partial:
+                    partial.sendall(b"POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\na")
+                    with partial.makefile("rb") as incoming:
+                        assert b"401 Unauthorized" in incoming.readline()
+                        partial.sendall(b"bc")
+                        headers = {}
+                        while (line := incoming.readline()) != b"\r\n":
+                            key, val = line.split(b":", 1)
+                            headers[key.lower()] = val.strip()
+                        body = incoming.read(int(headers[b"content-length"]))
+                        assert "unauthorized" in json.loads(body)["error"]
+                        assert incoming.read() == b""
+
                 cli = subprocess.run([rust, "info", "--network", "devnet", "--data-dir", str(c),
                                       "--rpc", f"127.0.0.1:{cp}"],
                                      text=True, capture_output=True, check=True, timeout=15)
@@ -100,7 +115,7 @@ def main(rust, binary, sync):
             with following(binary, db, [], log, extra=("--rpc", "127.0.0.1:0", "--txindex")) as (proc, _):
                 cp = rpc_address(log)
                 new = cookie.read_text().strip()
-                assert new != ctoken and request("127.0.0.1", cp, token=ctoken)[0] == 401
+                assert new != ctoken and request("127.0.0.1", cp, token=ctoken, payload=b"")[0] == 401
                 assert request("127.0.0.1", cp, token=new)[1]["result"]["txindex"] is True
                 with socket.create_connection(("127.0.0.1", int(cp)), timeout=2) as partial:
                     partial.sendall(b"P")
