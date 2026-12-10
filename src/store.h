@@ -22,15 +22,10 @@ int xsl_store_tip(XslStore *, XslIndexedHeader *);
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);
 int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
-/* Serve the encoded headers after the first locator on the best header
- * path, or after genesis if none match. Capacity and written count headers,
- * not bytes. All lookups share one read snapshot. Returns 1 on success. */
-int xsl_store_headers_after(XslStore *, const uint8_t *locator, size_t count,
-                            uint8_t *out, size_t capacity, size_t *written);
-/* Read a validated active or side block. 1 = found, 0 = absent, -1 = error.
- * No body is returned for a headers-only entry. */
-int xsl_store_read_block(XslStore *, const XslHash id, uint8_t *out,
-                         size_t capacity, size_t *written);
+/* Copy a retained full block by ID. Returns 1 found, 0 absent, -1 database
+ * failure, and -2 if the caller's buffer is too small. */
+int xsl_store_block(XslStore *, const XslHash id, uint8_t *out, size_t capacity,
+                    size_t *written);
 /* Missing bodies along the best header path, earliest first. Writes at most
  * capacity IDs, with count zero if the query fails. */
 int xsl_store_missing_bodies(XslStore *, XslHash *ids, size_t capacity, size_t *count);
