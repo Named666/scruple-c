@@ -29,6 +29,19 @@ int main(void)
     if (snprintf(lockpath, sizeof lockpath, "%s.lock", path) < 0) return 6;
     xsl_wallet_lock_release(&third);
     unlink(lockpath);
-    char nested[] = "/tmp/scruple-lock-dir-XXXXXX";\n    if (!mkdtemp(nested)) return 7;\n    char nested_path[sizeof nested + 32];\n    if (snprintf(nested_path, sizeof nested_path, "%s/a/b/wallet.json", nested) < 0) return 8;\n    XslWalletLock nested_lock = { .fd = -1, .path = NULL };\n    if (xsl_wallet_lock_acquire(nested_path, &nested_lock) != XSL_WALLET_LOCK_OK) return 9;\n    xsl_wallet_lock_release(&nested_lock);\n    char cleanup[sizeof nested_path + 16];\n    (void)snprintf(cleanup, sizeof cleanup, "%s.lock", nested_path);\n    unlink(cleanup);\n    (void)snprintf(cleanup, sizeof cleanup, "%s/a/b", nested); rmdir(cleanup);\n    (void)snprintf(cleanup, sizeof cleanup, "%s/a", nested); rmdir(cleanup);\n    rmdir(nested);\n    puts("wallet lock: exclusion, release, 0600 sidecar, and parent creation passed");
+    char nested[] = "/tmp/scruple-lock-dir-XXXXXX";
+    if (!mkdtemp(nested)) return 7;
+    char nested_path[sizeof nested + 32];
+    if (snprintf(nested_path, sizeof nested_path, "%s/a/b/wallet.json", nested) < 0) return 8;
+    XslWalletLock nested_lock = { .fd = -1, .path = NULL };
+    if (xsl_wallet_lock_acquire(nested_path, &nested_lock) != XSL_WALLET_LOCK_OK) return 9;
+    xsl_wallet_lock_release(&nested_lock);
+    char cleanup[sizeof nested_path + 16];
+    (void)snprintf(cleanup, sizeof cleanup, "%s.lock", nested_path);
+    unlink(cleanup);
+    (void)snprintf(cleanup, sizeof cleanup, "%s/a/b", nested); rmdir(cleanup);
+    (void)snprintf(cleanup, sizeof cleanup, "%s/a", nested); rmdir(cleanup);
+    rmdir(nested);
+    puts("wallet lock: exclusion, release, 0600 sidecar, and parent creation passed");
     return 0;
 }
