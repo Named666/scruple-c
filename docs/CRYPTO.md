@@ -14,7 +14,7 @@ Scruple 176-byte wire format directly.
 
 ## Reproduce on Linux
 
-Build the pinned Rust test oracle as described in [PARITY.md](PARITY.md). Then:
+Build the pinned C SQIsign dependency and the Scruple C library:
 
 ```sh
 git clone https://github.com/SQISign/the-sqisign.git sqisign-ref
@@ -22,11 +22,12 @@ git -C sqisign-ref checkout --detach 6d017708db403bf83977fa70770fc4f7f9e9ff21
 cmake -S sqisign-ref -B sqisign-ref/build -DCMAKE_BUILD_TYPE=Release \
   -DSQISIGN_BUILD_TYPE=ref -DENABLE_TESTS=OFF -DENABLE_SIGN=ON -DBUILD_SHARED_LIBS=ON
 cmake --build sqisign-ref/build --target sqisign_p324_3
-./nob wallet-sqi
 
 export SQISIGN_INCLUDE_DIR="$PWD/sqisign-ref/include"
 export SQISIGN_LIBRARY="$PWD/sqisign-ref/build/src/libsqisign_p324_3.so"
 export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+./nob build
+./nob wallet-sqi
 ./nob signature-probe
 ./nob body-native-probe
 python3 tests/parity/compare_sqi_verify.py build/signature-probe \
@@ -42,9 +43,10 @@ readiness guarantee.
 
 `src/wallet_sqi.c` provides actual C Level 1 key generation and signing. It
 returns an 83-byte public key, a 270-byte compact secret key, and Scruple's
-176-byte compressed signature. Compression follows the protocol's matrix entry
-selection and bit-196 encoding. The private signing operation calls the pinned
-official C API and wipes temporary standard-signature bytes. Use
+176-byte compressed signature. `./nob wallet-sqi` builds the adapter and runs
+a generated-key sign/verify probe through the official C verifier. Compression
+follows the protocol's matrix entry selection and bit-196 encoding. The private
+signing operation wipes temporary standard-signature bytes. Call
 `xsl_sqi_secret_key_wipe` when a secret key is no longer needed.
 
 Wallet-v1 envelope encryption is independent of signing. See
