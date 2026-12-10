@@ -262,7 +262,7 @@ static int take_request(RequestWindow *window, uint8_t kind)
 static void follow_discovered_peer(const char *address)
 {
     XslFollowPeer peer;
-    if (!split_address(address, peer.host, peer.port)) return;
+    if (!split_address(address, peer.host, sizeof peer.host, peer.port)) return;
     pthread_mutex_lock(&follow_manager_mutex);
     if (follow_manager) (void)xsl_follow_add(follow_manager, &peer);
     pthread_mutex_unlock(&follow_manager_mutex);
@@ -297,7 +297,7 @@ static int remember_peer_message(XslStore *store, const uint8_t *payload, size_t
             int self = external_addr && !strcmp(address, external_addr);
             if (outbound_host && outbound_port) {
                 char peer_host[INET6_ADDRSTRLEN], peer_port[6];
-                self = self || (split_address(address, peer_host, peer_port) &&
+                self = self || (split_address(address, peer_host, sizeof peer_host, peer_port) &&
                                 !strcmp(peer_host, outbound_host) &&
                                 !strcmp(peer_port, outbound_port));
             }
@@ -945,11 +945,11 @@ int main(int argc, char **argv)
     }
     char external_host[INET6_ADDRSTRLEN], external_port[6];
     int has_external = external_addr &&
-                       split_address(external_addr, external_host, external_port);
+                       split_address(external_addr, external_host, sizeof external_host, external_port);
     for (size_t i = 0; i < saved_peer_count && upstream_count < XSL_FOLLOW_MAX; ++i) {
         XslFollowPeer peer;
         if (!numeric_peer_address(saved_peers[i]) ||
-            !split_address(saved_peers[i], peer.host, peer.port)) continue;
+            !split_address(saved_peers[i], peer.host, sizeof peer.host, peer.port)) continue;
         if (has_external && !strcmp(peer.host, external_host) &&
             strtoul(peer.port, NULL, 10) == strtoul(external_port, NULL, 10)) continue;
         int duplicate = 0;
