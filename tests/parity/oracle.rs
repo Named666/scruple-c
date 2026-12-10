@@ -62,7 +62,7 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         return Ok(hex::encode(out));
     }
     if mode == "wallet_bip39_encode" {
-        let entropy: [u8; 32] = hex::decode(input).unwrap().try_into().unwrap();
+        let entropy = hex::decode(input).unwrap();
         let mnemonic = bip39::Mnemonic::from_entropy(&entropy).unwrap();
         return Ok(mnemonic.to_string());
     }
