@@ -35,6 +35,8 @@ jobs:
           cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle
           cc -std=c99 -O2 nob.c -o nob
           ./nob parity-probe
+          ./nob wallet-hd
+          python3 tests/parity/compare_wallet_hd.py build/wallet-hd-probe upstream/target/release/examples/c_parity_oracle
           python3 tests/parity/compare.py build/parity-probe upstream/target/release/examples/c_parity_oracle
           python3 tests/parity/compare_sqi.py build/parity-probe upstream/target/release/examples/c_parity_oracle
           python3 tests/parity/compare_sqi_field.py build/parity-probe upstream/target/release/examples/c_parity_oracle
