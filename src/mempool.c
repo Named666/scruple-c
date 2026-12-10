@@ -5,7 +5,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
+#include <sys/random.h>\n#include <sys/types.h>
 
 enum { ALT_WITNESS_LIMIT = 2 };
 
@@ -147,36 +147,61 @@ static void rebuild_indexes(XslMempool *pool)
 
 static int reserve(XslMempool *pool, size_t entries, size_t inputs)
 {
-    if (entries > SIZE_MAX / 2 || inputs > SIZE_MAX / 2) return 0;
+    if (entries > (SIZE_MAX - 8) / 2 || inputs > (SIZE_MAX - 8) / 2) return 0;
     size_t tx_slots = next_power_two(entries * 2 + 8);
     size_t input_slots = next_power_two(inputs * 2 + 8);
     if (!tx_slots || !input_slots) return 0;
-    if (entries > pool->cap) {
-        size_t cap = pool->cap ? pool->cap : 16;
-        while (cap < entries) {
-            if (cap > SIZE_MAX / 2) return 0;
-            cap *= 2;
-        }
-        if (cap > SIZE_MAX / sizeof *pool->entries) return 0;
-        Entry *p = realloc(pool->entries, cap * sizeof *p);
-        if (!p) return 0;
-        pool->entries = p;
-        pool->cap = cap;
-    }
+    TxSlot *new_tx = NULL;
+    InputSlot *new_inputs = NULL;
     if (tx_slots != pool->tx_slots) {
-        if (tx_slots > SIZE_MAX / sizeof *pool->tx_index) return 0;
-        TxSlot *p = calloc(tx_slots, sizeof *p);
-        if (!p) return 0;
-        free(pool->tx_index);
-        pool->tx_index = p;
-        pool->tx_slots = tx_slots;
+        if (tx_slots > SIZE_MAX / sizeof *new_tx) return 0;
+        new_tx = calloc(tx_slots, sizeof *new_tx);
+        if (!new_tx) return 0;
     }
     if (input_slots != pool->input_slots) {
-        if (input_slots > SIZE_MAX / sizeof *pool->input_index) return 0;
-        InputSlot *p = calloc(input_slots, sizeof *p);
-        if (!p) return 0;
+        if (input_slots > SIZE_MAX / sizeof *new_inputs) {
+            free(new_tx);
+            return 0;
+        }
+        new_inputs = calloc(input_slots, sizeof *new_inputs);
+        if (!new_inputs) {
+            free(new_tx);
+            return 0;
+        }
+    }
+    Entry *new_entries = NULL;
+    size_t new_cap = pool->cap;
+    if (entries > pool->cap) {
+        new_cap = pool->cap ? pool->cap : 16;
+        while (new_cap < entries) {
+            if (new_cap > SIZE_MAX / 2) {
+                free(new_tx); free(new_inputs);
+                return 0;
+            }
+            new_cap *= 2;
+        }
+        if (new_cap > SIZE_MAX / sizeof *new_entries) {
+            free(new_tx); free(new_inputs);
+            return 0;
+        }
+        new_entries = realloc(pool->entries, new_cap * sizeof *new_entries);
+        if (!new_entries) {
+            free(new_tx); free(new_inputs);
+            return 0;
+        }
+    }
+    if (new_entries) {
+        pool->entries = new_entries;
+        pool->cap = new_cap;
+    }
+    if (new_tx) {
+        free(pool->tx_index);
+        pool->tx_index = new_tx;
+        pool->tx_slots = tx_slots;
+    }
+    if (new_inputs) {
         free(pool->input_index);
-        pool->input_index = p;
+        pool->input_index = new_inputs;
         pool->input_slots = input_slots;
     }
     return 1;
@@ -320,7 +345,7 @@ XslMempoolStatus xsl_mempool_add(XslMempool *pool, const uint8_t *bytes, size_t 
     }
 
     __extension__ typedef unsigned __int128 U128;
-    size_t need = pool->bytes > SIZE_MAX - len ? SIZE_MAX : pool->bytes + len;
+    if (len > SIZE_MAX - pool->bytes) {\n        xsl_block_delta_free(delta);\n        return XSL_MEMPOOL_FULL;\n    }\n    size_t need = pool->bytes + len;
     size_t excess = need > pool->max_bytes ? need - pool->max_bytes : 0;
     size_t *victims = NULL, victim_count = 0, freed = 0;
     uint8_t *selected = NULL;
@@ -375,21 +400,16 @@ XslMempoolStatus xsl_mempool_add(XslMempool *pool, const uint8_t *bytes, size_t 
     memcpy(copy, bytes, len);
     if (tx.input_count) memcpy(owned_inputs, inputs, tx.input_count * sizeof *owned_inputs);
 
-    for (size_t i = 0; i < victim_count; ++i) {
-        size_t index = victims[i];
-        if (selected[index]) {
-            remove_index(pool, index);
-            for (size_t j = i + 1; j < victim_count; ++j)
-                if (victims[j] > index) --victims[j];
-            for (size_t j = i + 1; j < pool->len; ++j) { (void)j; }
-            /* Swap-removal changes subsequent candidate indices; re-plan from txid below. */
-            if (victim_count > i + 1) {
-                free(copy); free(owned_inputs); free(victims); free(selected);
-                xsl_block_delta_free(delta);
-                return XSL_MEMPOOL_BACKEND;
-            }
+    for (size_t i = 1; i < victim_count; ++i) {
+        size_t value = victims[i], j = i;
+        while (j && victims[j - 1] < value) {
+            victims[j] = victims[j - 1];
+            --j;
         }
+        victims[j] = value;
     }
+    for (size_t i = 0; i < victim_count; ++i)
+        remove_index(pool, victims[i]);
     Entry *e = &pool->entries[pool->len];
     memset(e, 0, sizeof *e);
     memcpy(e->txid, ids.txid, 32); memcpy(e->wtxid, ids.wtxid, 32);
