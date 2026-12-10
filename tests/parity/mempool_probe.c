@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "block.h"
+#include "mempool.h"
 #include "sqi_verify_ref.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,10 +76,22 @@ int main(void)
         XslBlockDelta *delta = NULL;
         XslBlockStatus status = xsl_validate_mempool_tx(
             XSL_DEVNET, tx, len, 2, lookup, &f, xsl_verify_signature_reference, NULL, &delta);
-        if (status == XSL_BLOCK_OK)
-            printf("%s ok %llu\n", name, (unsigned long long)xsl_block_fees(delta));
-        else
-            printf("%s %s 0\n", name, status_name(status));
+        uint64_t fee = status == XSL_BLOCK_OK ? xsl_block_fees(delta) : 0;
+        XslMempool *pool = xsl_mempool_new(XSL_DEVNET, 50000000, 86400);
+        if (!pool) return 3;
+        XslBlockStatus pool_validation = XSL_BLOCK_BACKEND;
+        XslHash id;
+        uint64_t pool_fee = 0;
+        XslMempoolStatus first = xsl_mempool_add(pool, tx, len, 2, 100,
+            lookup, &f, xsl_verify_signature_reference, NULL, &pool_validation, id, &pool_fee);
+        XslMempoolStatus second = XSL_MEMPOOL_BACKEND;
+        if (first == XSL_MEMPOOL_ACCEPTED || first == XSL_MEMPOOL_ALREADY_KNOWN)
+            second = xsl_mempool_add(pool, tx, len, 2, 101,
+                lookup, &f, xsl_verify_signature_reference, NULL, &pool_validation, id, &pool_fee);
+        printf("%s %s %u %u %u %zu %llu\n", name, status_name(status),
+            (unsigned)first, (unsigned)second, (unsigned)xsl_mempool_count(pool),
+            xsl_mempool_bytes(pool), (unsigned long long)pool_fee);
+        xsl_mempool_free(pool);
         xsl_block_delta_free(delta);
     }
     return ferror(stdin) ? 1 : 0;
