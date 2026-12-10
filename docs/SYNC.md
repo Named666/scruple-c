@@ -102,8 +102,8 @@ not by asking whether it has the block body. Tip claims are not authenticated.
 two separate pinned Rust daemons and checks exact active-chain adoption and
 UTXOs via their local authenticated RPC. It also checks wrong-network,
 duplicate endpoint, forbidden override, and stale observer cases. Real public
-testnet sync and mining remain unverified. Continuous mining, mempool-selected
-templates, cancellation during work, and daemon mining controls are separate gaps.
+testnet sync and mining remain unverified. This one-shot command does not use
+the daemon’s mempool or continuous worker.
 
 ## Inbound header and block serving
 
@@ -206,8 +206,12 @@ build/scruple-c-node devnet devnet.sqlite3 127.0.0.1 18333 \
 ```
 
 Mining is off by default. The opt-in devnet worker waits for a P2P HELLO and
-a complete local best-header chain, then works on coinbase-only templates
-with its own store handle and RandomX cache. The count is 1–100 **committed**
+a complete local best-header chain, then builds templates from admitted mempool
+transactions. It uses one read snapshot to check each input against its recorded
+coin and maturity, orders transactions by exact fee per byte, and adds the fees
+to the coinbase. The pool lock and read snapshot are released before RandomX.
+C uses txid as a deterministic tie-breaker; Rust leaves equal rates in its
+randomized mempool map order. The worker owns its store handle and RandomX cache. The count is 1–100 **committed**
 blocks; after that, only the worker stops. Shutdown and local tip changes
 cancel work; the writer transaction checks the parent and best-header tip
 again before accepting the result. Relay happens only after commit, through
@@ -215,8 +219,10 @@ the existing session queues. No Rust RPC backs the worker.
 
 The differential test compares two live C announcements with the exact
 blocks and unspent outputs on a separate official Rust node's active chain.
-This private-devnet worker does not implement public/testnet daemon mining,
-mempool fee selection, parallel or full-memory mining, or pool support. Use
+Rust also confirms a signed P2P spend mined by the worker. A fixed-time
+comparison checks exact two-spend template bytes (excluding the starting
+nonce), stale-input exclusion, reward, and UTXOs. This devnet worker does not
+implement testnet daemon mining, parallel or full-memory mining, or pool support. Use
 `--mine-testnet-once` for the separately gated testnet command.
 
 ### Live block intake and relay

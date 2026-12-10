@@ -19,6 +19,7 @@ struct XslNodeMiner {
     XslHash payout;
     unsigned remaining;
     XslMinerReady ready;
+    XslMinerTemplate prepare;
     XslMinerCommitted committed;
     pthread_mutex_t lock;
     pthread_t thread;
@@ -61,16 +62,21 @@ static int cancel_work(void *opaque)
 static void *mine(void *opaque)
 {
     XslNodeMiner *miner = opaque;
+    uint8_t *bytes = malloc(XSL_MAX_BLOCK_BYTES);
+    if (!bytes) { fputs("Could not allocate the mining template.\n", stderr); return NULL; }
     uint64_t nonce = 0;
     while (miner->remaining && !should_stop(miner)) {
         XslIndexedHeader parent, found;
         XslHeaderContext context;
-        uint8_t bytes[XSL_COINBASE_TEMPLATE_MAX];
         time_t now = time(NULL);
         if (now < 0) break;
-        size_t length = miner->ready() && synced(miner->store, &parent) ?
-            xsl_prepare_coinbase_template(XSL_DEVNET, &parent, xsl_store_header, miner->store,
-                                           (uint64_t)now, 1, miner->payout, bytes, &context) : 0;
+        size_t length = 0;
+        if (miner->ready() && xsl_store_read_begin(miner->store)) {
+            if (synced(miner->store, &parent))
+                length = miner->prepare(miner->store, &parent, (uint64_t)now,
+                                        miner->payout, bytes, &context);
+            if (!xsl_store_read_end(miner->store)) length = 0;
+        }
         if (length) {
             context.entry.header.nonce = nonce;
             xsl_header_encode(&context.entry.header, bytes);
@@ -101,19 +107,22 @@ static void *mine(void *opaque)
         const struct timespec pause = {0, 200000000};
         (void)nanosleep(&pause, NULL);
     }
+    free(bytes);
     return NULL;
 }
 
 XslNodeMiner *xsl_node_miner_start(const char *database, const XslHash payout,
-                                   unsigned blocks, XslMinerReady ready, XslMinerCommitted committed)
+                                   unsigned blocks, XslMinerReady ready, XslMinerTemplate prepare,
+                                   XslMinerCommitted committed)
 {
-    if (!blocks || !ready || !committed) return NULL;
+    if (!blocks || !ready || !prepare || !committed) return NULL;
     XslNodeMiner *miner = calloc(1, sizeof *miner);
     if (!miner) return NULL;
     if (pthread_mutex_init(&miner->lock, NULL) != 0) { free(miner); return NULL; }
     memcpy(miner->payout, payout, XSL_HASH_SIZE);
     miner->remaining = blocks;
     miner->ready = ready;
+    miner->prepare = prepare;
     miner->committed = committed;
     miner->proof = xsl_proof_create();
     if (miner->proof && xsl_store_open(database, XSL_DEVNET, &miner->store) == XSL_STORE_OK &&

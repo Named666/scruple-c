@@ -648,6 +648,16 @@ static XslStoreStatus finish(XslStore *s, XslStoreStatus status)
     return status;
 }
 
+int xsl_store_read_begin(XslStore *s)
+{
+    return exec_sql(s, "BEGIN");
+}
+
+int xsl_store_read_end(XslStore *s)
+{
+    return finish(s, XSL_STORE_OK) == XSL_STORE_OK;
+}
+
 XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **out)
 {
     XslIndexedHeader gen;

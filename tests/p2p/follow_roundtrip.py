@@ -195,7 +195,7 @@ def main(rust, binary, sync):
     # Also exercise the native daemon's locally mined announcements through
     # its normal CLI and compare the resulting active chain with Rust.
     subprocess.run([sys.executable, str(Path(__file__).with_name("daemon_mining_roundtrip.py")),
-                    rust, binary], check=True, timeout=60)
+                    rust, binary, sync], check=True, timeout=90)
 
 
 

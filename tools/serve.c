@@ -776,6 +776,21 @@ static int read_mining_hash(const char *text, XslHash out)
     return 1;
 }
 
+static size_t prepare_mining_template(XslStore *store, const XslIndexedHeader *parent,
+                                      uint64_t now, const XslHash payout, uint8_t *bytes,
+                                      XslHeaderContext *context)
+{
+    int64_t mono = clock_ms();
+    if (mono < 0) return 0;
+    pthread_mutex_lock(&mempool_mutex);
+    (void)xsl_mempool_prune_expired(mempool, (uint64_t)(mono / 1000));
+    size_t length = xsl_prepare_mempool_template(XSL_DEVNET, parent, xsl_store_header,
+                                                xsl_store_utxo, store, now, 1, payout,
+                                                mempool, bytes, context);
+    pthread_mutex_unlock(&mempool_mutex);
+    return length;
+}
+
 static void relay_mined(const XslIndexedHeader *block)
 {
     char hash[2 * XSL_HASH_SIZE + 1];
@@ -1074,7 +1089,8 @@ int main(int argc, char **argv)
     follow_manager = manager;
     pthread_mutex_unlock(&follow_manager_mutex);
     XslNodeMiner *miner = mining_blocks ?
-        xsl_node_miner_start(argv[2], mining_payout, mining_blocks, xsl_relay_has_hello, relay_mined) :
+        xsl_node_miner_start(argv[2], mining_payout, mining_blocks, xsl_relay_has_hello,
+                             prepare_mining_template, relay_mined) :
         NULL;
     int mining_failed = mining_blocks && !miner;
     if (mining_failed) {

@@ -14,6 +14,10 @@ typedef enum {
  * chain database, not a reader for Rust redb files. */
 XslStoreStatus xsl_store_open(const char *path, XslNetwork, XslStore **out);
 void xsl_store_close(XslStore *);
+/* Between begin and end, read the active tip, header index and UTXOs from
+ * one committed state. Do not nest transactions or write on this handle. */
+int xsl_store_read_begin(XslStore *);
+int xsl_store_read_end(XslStore *);
 int xsl_store_header(void *, const XslHash id, XslIndexedHeader *);
 /* Definitively invalid or a known descendant: 1 = yes, 0 = no, -1 = I/O. */
 int xsl_store_invalid_header(XslStore *, const XslHash id);

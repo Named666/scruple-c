@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from follow_roundtrip import following, wait_tip, wait_until
-from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set
+from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wallet, wait_peer
 
 PAYOUT = "42" * 32
 
@@ -27,7 +27,51 @@ def receive(stream):
     return kind, exact(size)
 
 
-def main(rust, c_node):
+def signed_worker_spend(rust, c_node, sync, root):
+    data = root / "fees-rust"
+    data.mkdir()
+    owner_path, recipient_path = root / "owner.json", root / "recipient.json"
+    owner, recipient = wallet(rust, owner_path), wallet(rust, recipient_path)
+    db, log = root / "worker-fees.sqlite3", root / "worker-fees.log"
+    with node(rust, data, p2p=True) as (port, cookie):
+        def cli(*args):
+            subprocess.run([rust, *args, "--network", "devnet", "--rpc", f"127.0.0.1:{port}",
+                            "--data-dir", str(data)], capture_output=True, check=True, timeout=45)
+
+        cli("mine", "--blocks", "3", "--to", owner)
+        remote_peer = wait_peer(data)
+        subprocess.run([sync, "devnet", str(db), "127.0.0.1", remote_peer],
+                       capture_output=True, check=True, timeout=30)
+        cli("send", "--wallet", str(owner_path), "--to", recipient, "--amount", "0.25",
+            "--fee", "0.001", "--coin", "1:0:0")
+        txid = rpc(port, cookie, "mempool")["txs"][0]["txid"]
+        tx = rpc(port, cookie, "get_tx", txid=txid)
+        raw = bytes.fromhex(tx["raw_hex"])
+        with following(c_node, db, [remote_peer], log,
+                       extra=("--mine-devnet", PAYOUT, "25")) as (_, listen):
+            with socket.create_connection(("127.0.0.1", int(listen)), timeout=10) as publisher:
+                kind, hello = receive(publisher)
+                assert kind == 1
+                publisher.sendall(struct.pack("<4sBI", b"XSLD", 1, 42) + hello[:40] + b"\0\0" +
+                                  struct.pack("<4sBI", b"XSLD", 7, len(raw)) + raw)
+
+                def confirmed():
+                    # The recipient starts empty. Read the Rust active chain,
+                    # then find the exact C-mined block that created its output.
+                    outs = rpc(port, cookie, "utxos", addr_hashes=[recipient.split(":")[1]])
+                    if not outs:
+                        return None
+                    return rpc(port, cookie, "get_block", height=outs[0]["outpoint"]["height"],
+                               verbose=True)
+
+                block = wait_until(confirmed, 35)
+                assert [item["txid"] for item in block["txs"][1:]] == [txid]
+                assert block["txs"][0]["outputs"][0]["amount"] == 100100000
+                assert f"Mined devnet block {block['height']} {block['hash']}." in log.read_text()
+    print("Native daemon included the signed P2P spend; Rust confirmed the exact block and fee.")
+
+
+def main(rust, c_node, sync=None):
     with tempfile.TemporaryDirectory(prefix="xsl-daemon-mining-") as tmp:
         root = Path(tmp)
         db, log, rust_data = (root / f for f in ("c.sqlite3", "c.log", "rust"))
@@ -75,10 +119,12 @@ def main(rust, c_node):
         with following(c_node, db, [], root / "reopen.log"):
             wait_tip(db, blocks[-1])
             assert disk_utxos(db)
+        if sync:
+            signed_worker_spend(rust, c_node, sync, root)
         print("Daemon devnet mining: Rust and C adopted the same two blocks and UTXO set; live relay verified.")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("Usage: python3 tests/p2p/daemon_mining_roundtrip.py RUST_NODE C_NODE")
+    if len(sys.argv) not in (3, 4):
+        sys.exit("Usage: python3 tests/p2p/daemon_mining_roundtrip.py RUST_NODE C_NODE [C_SYNC]")
     main(*[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]])

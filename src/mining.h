@@ -2,7 +2,7 @@
 #define SCRUPLE_MINING_H
 
 #include "proof.h"
-#include "block.h"
+#include "mempool.h"
 
 
 typedef enum {
@@ -40,6 +40,17 @@ size_t xsl_prepare_coinbase_template(XslNetwork, const XslIndexedHeader *, XslHe
                                      void *, uint64_t now, uint8_t payout_version,
                                      const XslHash payout,
                                      uint8_t block[static XSL_COINBASE_TEMPLATE_MAX],
+                                     XslHeaderContext *);
+
+/* Select current, non-conflicting pool entries by exact fee/byte and build
+ * the entire canonical block with coinbase fees. A pool guarantees unique
+ * inputs. UTXO and header lookups must read the same committed parent view.
+ * The caller keeps the pool stable during this call. Returns zero on error;
+ * scratch bytes in block are unspecified on failure. */
+size_t xsl_prepare_mempool_template(XslNetwork, const XslIndexedHeader *,
+                                     XslHeaderLookup, XslUtxoLookup, void *view, uint64_t now,
+                                     uint8_t payout_version, const XslHash payout,
+                                     const XslMempool *, uint8_t block[static XSL_MAX_BLOCK_BYTES],
                                      XslHeaderContext *);
 
 #endif

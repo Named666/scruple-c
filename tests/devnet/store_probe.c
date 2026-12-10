@@ -1,10 +1,11 @@
-#include "proof.h"
+#include "mining.h"
 #include "sqi_verify_ref.h"
 #include "store.h"
 
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -92,6 +93,75 @@ static int eligibility(const char *path)
     return 0;
 }
 
+/* Test-only binary input: LE u64 timestamp followed by LE u32 length
+ * and raw transaction bytes, repeating until EOF. Output is the template. */
+static int template_fixture(XslStore *store, const char *advance)
+{
+    XslIndexedHeader tip;
+    uint8_t stamp[8], size[4];
+    if (fread(stamp, 1, sizeof stamp, stdin) != sizeof stamp || !xsl_store_read_begin(store))
+        return 1;
+    int snapshot = 1;
+    uint64_t now = 0;
+    for (size_t i = 0; i < sizeof stamp; ++i) now |= (uint64_t)stamp[i] << (i * 8);
+    XslMempool *pool = xsl_mempool_new(XSL_DEVNET, XSL_DEFAULT_MEMPOOL_BYTES,
+                                      XSL_DEFAULT_MEMPOOL_TTL_SECONDS);
+    uint8_t *bytes = malloc(XSL_MAX_BLOCK_BYTES);
+    int result = 1;
+    if (!pool || !bytes || !xsl_store_tip(store, &tip) || tip.height == UINT64_MAX) goto done;
+    size_t step;
+    while ((step = fread(size, 1, sizeof size, stdin)) != 0) {
+        if (step != sizeof size) goto done;
+        uint32_t len = (uint32_t)size[0] | ((uint32_t)size[1] << 8) |
+                       ((uint32_t)size[2] << 16) | ((uint32_t)size[3] << 24);
+        if (!len || len > XSL_MAX_TRANSACTION_BYTES || fread(bytes, 1, len, stdin) != len)
+            goto done;
+        XslHash txid;
+        uint64_t fee;
+        if (xsl_mempool_add(pool, bytes, len, tip.height + 1, 0, xsl_store_utxo, store,
+                            xsl_verify_signature_reference, NULL, NULL, txid, &fee) != XSL_MEMPOOL_ACCEPTED)
+            goto done;
+    }
+    if (ferror(stdin)) goto done;
+    if (advance) {
+        /* Move to a new committed tip after admission, leaving the old pool
+         * intact. This models a template worker that still has old entries. */
+        snapshot = 0;
+        if (!xsl_store_read_end(store)) goto done;
+        FILE *file = fopen(advance, "rb");
+        if (!file) goto done;
+        size_t n = fread(bytes, 1, XSL_MAX_BLOCK_BYTES, file);
+        int io = fgetc(file) != EOF || ferror(file);
+        fclose(file);
+        XslHeader raw;
+        if (io || n <= XSL_HEADER_SIZE ||
+            xsl_header_decode(bytes, XSL_HEADER_SIZE, &raw) != XSL_WIRE_OK) goto done;
+        XslIndexedHeader accepted;
+        XslProof *proof = xsl_proof_create();
+        if (!proof) goto done;
+        XslHeaderStatus verified = xsl_verify_header(proof, XSL_DEVNET, &raw, now,
+                                                       xsl_store_header, store, &accepted);
+        xsl_proof_destroy(proof);
+        if (verified != XSL_HEADER_OK ||
+            xsl_store_connect_mined(store, &accepted, bytes, n, xsl_verify_signature_reference,
+                                     NULL, NULL) != XSL_STORE_OK ||
+            !xsl_store_read_begin(store)) goto done;
+        snapshot = 1;
+        if (!xsl_store_tip(store, &tip)) goto done;
+    }
+    XslHeaderContext context;
+    XslHash payout;
+    memset(payout, 0x42, sizeof payout);
+    size_t len = xsl_prepare_mempool_template(XSL_DEVNET, &tip, xsl_store_header, xsl_store_utxo,
+                                              store, now, 1, payout, pool, bytes, &context);
+    if (len && fwrite(bytes, 1, len, stdout) == len && fflush(stdout) == 0) result = 0;
+done:
+    xsl_mempool_free(pool);
+    free(bytes);
+    if (snapshot && !xsl_store_read_end(store)) result = 1;
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4 || argc > 5) return 2;
@@ -104,6 +174,11 @@ int main(int argc, char **argv)
     XslStore *s = NULL;
     XslStoreStatus status = xsl_store_open(argv[1], net, &s);
     if (status != XSL_STORE_OK) { fprintf(stderr, "open %d\n", (int)status); return 1; }
+    if (net == XSL_DEVNET && !strcmp(argv[3], "template")) {
+        int result = template_fixture(s, argc == 5 ? argv[4] : NULL);
+        xsl_store_close(s);
+        return result;
+    }
     XslIndexedHeader tip;
     int error = 1;
     if (argc == 4 && !strcmp(argv[3], "missing")) {

@@ -257,11 +257,11 @@ int main(int argc, char **argv)
                                "src/peer_relay.c", "-o", "build/peer-relay.o");
                 if (!nob_cmd_run(&cmd)) return 1;
             }
+            nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                           "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/mining.c",
+                           "-o", "build/mining.o");
+            if (!nob_cmd_run(&cmd)) return 1;
             if (sync || node) {
-                nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
-                               "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/mining.c",
-                               "-o", "build/mining.o");
-                if (!nob_cmd_run(&cmd)) return 1;
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                                "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/peer_sync.c",
                                "-o", "build/peer-sync.o");
@@ -269,9 +269,8 @@ int main(int argc, char **argv)
             }
             nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread",
                            "build/store-main.o", "build/store.o", "build/store-sqi.o",
-                           "build/proof.o");
+                           "build/proof.o", "build/mining.o");
             if (sync || node) nob_cmd_append(&cmd, "build/peer-sync.o");
-            if (sync || node) nob_cmd_append(&cmd, "build/mining.o");
             if (node) nob_cmd_append(&cmd, "build/node-miner.o", "build/peer-follow.o", "build/peer-inbox.o", "build/peer-relay.o");
             nob_cmd_append(&cmd, "build/libscruple.a", rx_library, sqi_library,
                            sqlite_library, "-lm", "-o",

@@ -59,6 +59,7 @@ int main(int argc, char **argv)
     switch (status) {
     case XSL_MINE_EXHAUSTED: fputs("nonce budget exhausted\n", stderr); code = 3; break;
     case XSL_MINE_BAD_TEMPLATE: fputs("invalid block template\n", stderr); code = 2; break;
+    case XSL_MINE_CANCELLED: fputs("mining cancelled\n", stderr); code = 1; break;
     case XSL_MINE_RESOURCE: fputs("RandomX resource unavailable\n", stderr); code = 1; break;
     case XSL_MINE_FOUND:
         if (fwrite(block, 1, len, stdout) != len || fflush(stdout) == EOF) {
