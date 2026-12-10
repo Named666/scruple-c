@@ -53,7 +53,7 @@ static uint32_t rotate_left(uint32_t x, unsigned n)
 /* rand_chacha::ChaCha20Rng's zero-counter, zero-stream first 48 output bytes. */
 static void chacha20_seed_root(const uint8_t seed[static 32], uint8_t root[static 48])
 {
-    static const uint8_t sigma[16] = "expand 32-byte k";
+    static const uint8_t sigma[16] = { 'e','x','p','a','n','d',' ','3','2','-','b','y','t','e',' ','k' };
     uint32_t state[16], x[16];
     for (size_t i = 0; i < 4; ++i) state[i] = load32_le(sigma + 4 * i);
     for (size_t i = 0; i < 8; ++i) state[4 + i] = load32_le(seed + 4 * i);
