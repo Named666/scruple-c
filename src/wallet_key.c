@@ -27,7 +27,7 @@ int xsl_wallet_keypair_from_master_seed(
 int xsl_wallet_address_hash(const uint8_t public_key[XSL_SQISIGN_KEY_BYTES],
                             uint8_t address_hash[static 32])
 {
-    if (!public_key || !address_hash) return 0;
+    if (!public_key) return 0;
     blake3_hasher hasher;
     blake3_hasher_init(&hasher);
     blake3_hasher_update(&hasher, "scruple-addr-v1", 15);
@@ -42,7 +42,7 @@ int xsl_wallet_keypair_from_mnemonic(
     uint8_t secret_key[XSL_SQISIGN_SECRET_KEY_BYTES],
     uint8_t address_hash[static 32])
 {
-    if (!phrase || !public_key || !secret_key || !address_hash) return 0;
+    if (!phrase || !public_key || !secret_key) return 0;
     uint8_t master_seed[64];
     int ok = xsl_bip39_mnemonic_to_seed(phrase, passphrase, master_seed) &&
              xsl_wallet_keypair_from_master_seed(master_seed, index,
