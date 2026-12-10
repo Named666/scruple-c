@@ -5,6 +5,9 @@
 
 enum { XSL_HEADER_TIMESTAMP_OFFSET = 65, XSL_MAX_BLOCK_TX = 10000 };
 
+/* Decode only the transaction count immediately after the header. */
+XslWireStatus xsl_block_count_prefix(const uint8_t *, size_t, size_t *);
+
 /* Visitor receives a transaction only after its syntax has been checked.
  * It can receive valid prefixes of an invalid block. Keep effects local. */
 typedef void (*XslTxVisitor)(void *, const uint8_t *, size_t, size_t);

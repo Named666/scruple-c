@@ -50,6 +50,18 @@ resolve a side-fork spend against the active block at the same height.
 One committed read snapshot covers lookup and prevout resolution, and
 the response grows only as needed up to a fixed limit.
 
+### List active headers
+
+Send `{"method":"get_headers","params":{"from_height":0,"count":100}}`
+to page through the active chain. Without `from_height` the page ends at
+the body-validated tip. `count` defaults to 100 and is capped at 2,000.
+The response includes the active `tip_height` and ascending header rows,
+each with its own work (not cumulative work), transaction count and block
+byte size. It excludes side branches and headers whose bodies are not yet
+validated. Metadata comes from one committed snapshot; transaction counts
+require only the block's short count prefix, not decoding its transactions.
+Pruning is not implemented.
+
 ### Read a transaction
 
 Send `{"method":"get_tx","params":{"txid":"<64 hex characters>"}}`.
@@ -97,6 +109,8 @@ with pinned Rust, including a signed spend carried onto a side branch after
 a reorg. It also checks headers-first lookup, typed selector errors, and
 transaction lookup before and after a signed spend is mined, with and
 without a transaction index and after the containing block is detached.
+It also compares paginated header results and shows that pending and
+detached headers are not returned.
 
 `tests/p2p/submit_rpc_roundtrip.py` submits two Rust-signed spends to C,
 checks Rust-compatible acceptance, conflict and request handling, and

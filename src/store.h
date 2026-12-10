@@ -35,6 +35,16 @@ int xsl_store_has_txindex(const XslStore *);
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);
 /* Hash of a body-validated active block only; not the best pending header. */
 int xsl_store_active_hash_at(XslStore *, uint64_t height, XslHash);
+typedef struct {
+    XslIndexedHeader indexed;
+    uint64_t block_bytes; /* Zero if no body metadata. */
+    size_t tx_count;
+    int have_tx_count;
+} XslActiveHeader;
+/* Ascending active range, up to count rows. The caller may hold a snapshot
+ * for subsequent reads; this operation does not start another transaction. */
+int xsl_store_active_headers(XslStore *, uint64_t from, size_t count,
+                              XslActiveHeader *, size_t *written);
 int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
 /* The best-header locator, newest first, reserving the last slot for
  * genesis when capacity is exhausted. Reads one snapshot. */

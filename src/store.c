@@ -225,30 +225,77 @@ static int insert(XslStore *s, const char *sql, const Bytes *args, int n)
     return ok;
 }
 
+static int header_row(sqlite3_stmt *q, XslIndexedHeader *out)
+{
+    XslIndexedHeader h;
+    uint8_t height[HEIGHT], data[STORED_HEADER];
+    if (!blob(q, 0, height, HEIGHT) || !blob(q, 1, h.id, XSL_HASH_SIZE) ||
+        !blob(q, 2, data, STORED_HEADER) ||
+        xsl_header_decode(data, XSL_HEADER_SIZE, &h.header) != XSL_WIRE_OK)
+        return 0;
+    XslHash id;
+    xsl_header_id(&h.header, id);
+    if (memcmp(h.id, id, XSL_HASH_SIZE)) return 0;
+    h.height = decode_be(height, HEIGHT);
+    memcpy(h.chain_work, data + XSL_HEADER_SIZE, XSL_HASH_SIZE);
+    *out = h;
+    return 1;
+}
+
 static int header_get(XslStore *s, const char *sql, const Bytes *args, int count,
                       XslIndexedHeader *out, int *body)
 {
     sqlite3_stmt *q = query(s, sql, args, count);
     if (!q) return -1;
-    XslIndexedHeader h;
-    uint8_t height[HEIGHT], data[STORED_HEADER];
-    int result = -1, step = sqlite3_step(q);
-    if (step == SQLITE_DONE) result = 0;
-    if (step == SQLITE_ROW && blob(q, 0, height, HEIGHT) && blob(q, 1, h.id, 32) &&
-        blob(q, 2, data, STORED_HEADER) &&
-        xsl_header_decode(data, XSL_HEADER_SIZE, &h.header) == XSL_WIRE_OK) {
-        XslHash id;
-        xsl_header_id(&h.header, id);
-        if (memcmp(h.id, id, 32) == 0) {
-            h.height = decode_be(height, HEIGHT);
-            memcpy(h.chain_work, data + XSL_HEADER_SIZE, 32);
-            *out = h;
-            if (body) *body = sqlite3_column_int(q, 3);
-            result = 1;
-        }
-    }
+    int step = sqlite3_step(q);
+    int result = step == SQLITE_DONE ? 0 :
+                 step == SQLITE_ROW && header_row(q, out) ? 1 : -1;
+    if (result == 1 && body) *body = sqlite3_column_int(q, 3);
     sqlite3_finalize(q);
     return result;
+}
+
+int xsl_store_active_headers(XslStore *s, uint64_t first, size_t count,
+                              XslActiveHeader *out, size_t *written)
+{
+    *written = 0;
+    if (!count) return 1;
+    uint64_t bump = (uint64_t)(count - 1);
+    uint64_t last = bump > UINT64_MAX - first ? UINT64_MAX : first + bump;
+    uint8_t start[HEIGHT], end[HEIGHT];
+    encode_be(start, HEIGHT, first);
+    encode_be(end, HEIGHT, last);
+    const Bytes range[] = {{start, HEIGHT}, {end, HEIGHT}};
+    /* Only the bounded count prefix leaves SQLite. No body deserializing
+     * and no per-height lookups or allocations. */
+    sqlite3_stmt *q = query(s, "SELECT h,id,header,length(body),substr(body,?3,?4)"
+                               " FROM active WHERE h>=?1 AND h<=?2 ORDER BY h", range, 2);
+    if (!q) return 0;
+    if (sqlite3_bind_int(q, 3, XSL_HEADER_SIZE + 1) != SQLITE_OK ||
+        sqlite3_bind_int(q, 4, XSL_VARINT_MAX) != SQLITE_OK) {
+        sqlite3_finalize(q);
+        return 0;
+    }
+    size_t n = 0;
+    int step, ok = 1;
+    while ((step = sqlite3_step(q)) == SQLITE_ROW) {
+        XslActiveHeader row = {0};
+        if (n == count || !header_row(q, &row.indexed)) { ok = 0; break; }
+        if (row.indexed.height != first + n) break;
+        sqlite3_int64 len = sqlite3_column_int64(q, 3);
+        if (len > XSL_HEADER_SIZE) {
+            row.block_bytes = (uint64_t)len;
+            const uint8_t *prefix = sqlite3_column_blob(q, 4);
+            size_t size = (size_t)sqlite3_column_bytes(q, 4);
+            row.have_tx_count = prefix &&
+                xsl_block_count_prefix(prefix, size, &row.tx_count) == XSL_WIRE_OK;
+        }
+        out[n++] = row;
+    }
+    if (step != SQLITE_ROW && step != SQLITE_DONE) ok = 0;
+    sqlite3_finalize(q);
+    if (ok) *written = n;
+    return ok;
 }
 
 static int header_by_id(XslStore *s, const XslHash id, XslIndexedHeader *out, int table)
