@@ -810,6 +810,14 @@ static int parse_rpc_address(const char *text, const char **host, const char **p
     return n && n <= 5 && strspn(*port, "0123456789") == n && strtoul(*port, NULL, 10) <= 65535;
 }
 
+static int rpc_read_tx(const XslHash hash, XslMempoolSnapshot *snapshot)
+{
+    pthread_mutex_lock(&mempool_mutex);
+    int found = xsl_mempool_snapshot(mempool, hash, snapshot);
+    pthread_mutex_unlock(&mempool_mutex);
+    return found;
+}
+
 static void rpc_read_live(XslRpcLive *out)
 {
     pthread_mutex_lock(&mempool_mutex);
@@ -1229,7 +1237,7 @@ int main(int argc, char **argv)
     int rpc_failed = 0;
     if (rpc_host && !stopping) {
         char bound[6];
-        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, rpc_read_live, bound);
+        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, rpc_read_live, rpc_read_tx, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;

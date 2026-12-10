@@ -36,6 +36,7 @@ struct XslRpc {
     int listener, wake[2];
     pthread_t thread;
     XslRpcReadLive read_live;
+    XslRpcReadTx read_tx;
     char token[TOKEN_LEN + 1];
 };
 
@@ -483,39 +484,63 @@ static int output_fields(Output *out, const XslOutput *coin)
     return out->ok;
 }
 
-static void block_tx_verbose(void *arg, const uint8_t *bytes, size_t body_len, size_t total_len)
+typedef struct {
+    uint64_t height, timestamp, confirmations;
+    XslHash block_hash;
+} TxConfirmation;
+
+/* Share the decoding and prevout presentation with verbose get_block. An
+ * absent confirmation alone means a block row; pending has its own snapshot. */
+static int append_tx(Output *out, const uint8_t *bytes, size_t len, size_t index,
+                     XslRpcPrevouts *view, const XslMempoolSnapshot *pending,
+                     const TxConfirmation *confirmed)
 {
-    (void)body_len;
-    DecodedTx *state = arg;
-    Output *out = state->out;
-    if (!out->ok) return;
     XslOutPoint inputs[XSL_MAX_TX_IO];
     XslOutput outputs[XSL_MAX_TX_IO];
     XslTxFields fields = {.inputs = inputs, .outputs = outputs};
     XslTxWire tx;
     XslTxIds ids;
-    if (xsl_read_tx_fields(bytes, total_len, &fields, &tx) != XSL_WIRE_OK ||
-        xsl_tx_ids(bytes, total_len, &ids) != XSL_WIRE_OK) { out->ok = 0; return; }
+    if (xsl_read_tx_fields(bytes, len, &fields, &tx) != XSL_WIRE_OK ||
+        xsl_tx_ids(bytes, len, &ids) != XSL_WIRE_OK) return 0;
 
     char txid[65], wtxid[65];
     hexstr(ids.txid, XSL_HASH_SIZE, txid);
     hexstr(ids.wtxid, XSL_HASH_SIZE, wtxid);
-    print(out, "%s{\"txid\":\"%s\",\"wtxid\":\"%s\",\"tx_index\":%zu,"
-               "\"is_coinbase\":%s,\"bytes\":%zu,\"inputs\":[",
-               state->index ? "," : "", txid, wtxid, state->index,
-               tx.is_coinbase ? "true" : "false", total_len);
-    ++state->index;
-
+    print(out, "{\"txid\":\"%s\",\"wtxid\":\"%s\",\"is_coinbase\":%s,\"bytes\":%zu,",
+               txid, wtxid, tx.is_coinbase ? "true" : "false", len);
+    if (pending) {
+        print(out, "\"status\":\"mempool\",\"block_height\":null,\"block_hash\":null,"
+                   "\"timestamp\":null,\"confirmations\":0,\"tx_index\":null,");
+    } else {
+        print(out, "\"tx_index\":%zu,", index);
+        if (confirmed) {
+            char hash[65];
+            hexstr(confirmed->block_hash, XSL_HASH_SIZE, hash);
+            print(out, "\"status\":\"confirmed\",\"block_height\":%" PRIu64 ",\"block_hash\":\"%s\","
+                       "\"timestamp\":%" PRIu64 ",\"confirmations\":%" PRIu64 ",",
+                       confirmed->height, hash, confirmed->timestamp, confirmed->confirmations);
+        }
+    }
+    print(out, "\"inputs\":[");
     uint64_t total_in = 0, total_out = 0;
     int all_resolved = 1;
-    for (size_t i = 0; i < tx.input_count && out->ok; ++i) {
+    size_t inputs_count = tx.is_coinbase ? 0 : tx.input_count;
+    for (size_t i = 0; i < inputs_count && out->ok; ++i) {
         XslOutput previous;
-        int found = xsl_rpc_prevout(state->view, &inputs[i], &previous);
-        if (found < 0) { out->ok = 0; return; }
+        int found = 0;
+        if (!pending) found = xsl_rpc_prevout(view, &inputs[i], &previous);
+        else if (i < pending->spent_count) {
+            const XslSpentOutput *coin = &pending->spent[i].output;
+            previous.amount = coin->amount;
+            previous.version = coin->address_version;
+            memcpy(previous.address, coin->address_hash, XSL_HASH_SIZE);
+            found = 1;
+        }
+        if (found < 0) return 0;
         print(out, "%s{\"height\":%" PRIu64 ",\"tx_index\":%" PRIu32 ",\"out_index\":%" PRIu32 ",",
                    i ? "," : "", inputs[i].height, inputs[i].tx_index, inputs[i].out_index);
         if (found) {
-            if (!output_fields(out, &previous)) { out->ok = 0; return; }
+            if (!output_fields(out, &previous)) return 0;
             total_in = add_saturating(total_in, previous.amount);
         } else {
             print(out, "\"amount\":null,\"address\":null,\"addr_version\":null,\"addr_hash\":null}");
@@ -525,15 +550,35 @@ static void block_tx_verbose(void *arg, const uint8_t *bytes, size_t body_len, s
     print(out, "],\"outputs\":[");
     for (size_t i = 0; i < tx.output_count && out->ok; ++i) {
         print(out, "%s{\"index\":%zu,", i ? "," : "", i);
-        if (!output_fields(out, &outputs[i])) { out->ok = 0; return; }
+        if (!output_fields(out, &outputs[i])) return 0;
         total_out = add_saturating(total_out, outputs[i].amount);
     }
-    if (!all_resolved) print(out, "],\"fee\":null,\"fee_per_byte\":null}");
+    if (!pending && !all_resolved) print(out, "],\"fee\":null,\"fee_per_byte\":null");
     else {
-        uint64_t fee = tx.is_coinbase || total_out > total_in ? 0 : total_in - total_out;
-        double rate = (double)fee / (double)total_len;
-        print(out, "],\"fee\":%" PRIu64 ",\"fee_per_byte\":%.17g}", fee, rate);
+        uint64_t fee = pending ? pending->fee :
+                       tx.is_coinbase || total_out > total_in ? 0 : total_in - total_out;
+        print(out, "],\"fee\":%" PRIu64 ",\"fee_per_byte\":%.17g", fee, (double)fee / (double)len);
     }
+    if (pending || confirmed) {
+        print(out, ",\"double_spend_detected\":false,\"raw_hex\":\"");
+        if (!reserve(out, 2*len + sizeof "\"}")) return 0;
+        hexstr(bytes, len, out->p);
+        out->p += 2*len;
+        out->left -= 2*len;
+        print(out, "\"");
+    }
+    print(out, "}");
+    return out->ok;
+}
+
+static void block_tx_verbose(void *arg, const uint8_t *bytes, size_t body_len, size_t total_len)
+{
+    (void)body_len;
+    DecodedTx *state = arg;
+    if (!state->out->ok) return;
+    if (state->index) print(state->out, ",");
+    if (!append_tx(state->out, bytes, total_len, state->index++, state->view, NULL, NULL))
+        state->out->ok = 0;
 }
 
 static int append_block(Output *out, const XslBlockWire *block, const uint8_t *raw, size_t len,
@@ -625,6 +670,148 @@ fail:
     error_reply(x, "200 OK", "", failed);
 }
 
+static int tx_selector(const XslRpcParams *params, XslHash id, char error[192])
+{
+    const char *message = NULL;
+    if (params->txid_type == XSL_RPC_ABSENT) message = "missing 'txid'";
+    else if (params->txid_type != XSL_RPC_VALID) message = "'txid' must be a 64-char hex string";
+    else if (params->txid_len % 2) message = "bad txid hex: Odd number of digits";
+    else {
+        size_t n = params->txid_len < sizeof params->txid ?
+                   params->txid_len : sizeof params->txid - 1;
+        for (size_t i = 0; i < n; ++i) {
+            if (hex_value((unsigned char)params->txid[i]) < 0) {
+                (void)snprintf(error, 192, "bad txid hex: Invalid character '%c' at position %zu",
+                               params->txid[i], i);
+                return 0;
+            }
+        }
+        if (params->txid_len == 2 * XSL_HASH_SIZE) {
+            for (size_t i = 0; i < XSL_HASH_SIZE; ++i)
+                id[i] = (uint8_t)(hex_value((unsigned char)params->txid[2*i])*16 +
+                                  hex_value((unsigned char)params->txid[2*i + 1]));
+            return 1;
+        }
+        message = "txid must be 32 bytes (64 hex chars)";
+    }
+    (void)snprintf(error, 192, "%s", message);
+    return 0;
+}
+
+typedef struct {
+    size_t skip, body_len, size;
+    const uint8_t *bytes;
+} TxSlice;
+
+static void select_tx(void *ctx, const uint8_t *raw, size_t body_len, size_t size)
+{
+    TxSlice *slice = ctx;
+    if (slice->bytes) return;
+    if (slice->skip) { --slice->skip; return; }
+    slice->bytes = raw;
+    slice->body_len = body_len;
+    slice->size = size;
+}
+
+/* An admitted entry may outlive its inputs in the daemon's in-memory pool.
+ * Check against the same active snapshot used for indexed lookup. The creating
+ * txid matters: a reorg can reuse a point with identical address and value. */
+static int pending_current(XslStore *store, const XslMempoolSnapshot *pending)
+{
+    for (size_t i = 0; i < pending->spent_count; ++i) {
+        const XslUtxo *before = &pending->spent[i];
+        XslUtxo current;
+        int found = xsl_store_utxo(store, &before->point, &current);
+        if (found != 1) return found;
+        if (before->output.amount != current.output.amount ||
+            before->output.address_version != current.output.address_version ||
+            memcmp(before->output.address_hash, current.output.address_hash, XSL_HASH_SIZE) ||
+            memcmp(before->output.creating_txid, current.output.creating_txid, XSL_HASH_SIZE))
+            return 0;
+    }
+    return 1;
+}
+
+static void get_tx(Exchange *x, const XslRpcParams *params)
+{
+    char error[192];
+    XslHash id;
+    if (!tx_selector(params, id, error)) { error_reply(x, "200 OK", "", error); return; }
+    (void)snprintf(error, sizeof error, "transaction not found: %s", params->txid);
+    const char *failure = "Could not read transaction";
+    XslRpc *rpc = x->server;
+    XslStore *store = rpc->store;
+    XslMempoolSnapshot pending = {0};
+    XslRpcPrevouts *view = NULL;
+    TxConfirmation confirmed;
+    uint8_t *block_bytes = NULL;
+    Output out = {0};
+    uint32_t index = 0;
+    int snapshot = 0;
+    TxSlice slice = {0};
+    int found = rpc->read_tx ? rpc->read_tx(id, &pending) : 0;
+    if (found < 0 || !xsl_store_read_begin(store)) goto done;
+    snapshot = 1;
+    if (found) found = pending_current(store, &pending);
+    if (found < 0) goto done;
+    if (found) {
+        slice.bytes = pending.raw;
+        slice.size = pending.size;
+    } else {
+        int located = xsl_store_tx_location(store, id, &confirmed.height, &index);
+        if (located == -2) {
+            failure = "transaction not found in mempool; start the node with --txindex to look up confirmed transactions";
+            goto done;
+        }
+        if (located == 0) { failure = error; goto done; }
+        if (located != 1) goto done;
+        int active = xsl_store_active_hash_at(store, confirmed.height, confirmed.block_hash);
+        if (active == 0) { failure = error; goto done; }
+        size_t length;
+        XslIndexedHeader tip, indexed;
+        block_bytes = malloc(XSL_MAX_BLOCK_BYTES);
+        if (active != 1 || !block_bytes || !xsl_store_tip(store, &tip) ||
+            !xsl_store_header(store, confirmed.block_hash, &indexed)) goto done;
+        int have_body = xsl_store_block(store, confirmed.block_hash, block_bytes,
+                                        XSL_MAX_BLOCK_BYTES, &length);
+        if (have_body == 0) { failure = error; goto done; }
+        if (have_body != 1) goto done;
+        XslBlockWire block;
+        slice.skip = index;
+        if (xsl_scan_block(block_bytes, length, &block, select_tx, &slice) != XSL_WIRE_OK)
+            goto done;
+        if (!slice.bytes) { failure = error; goto done; }
+        XslHash actual;
+        xsl_wire_txid(slice.bytes, slice.body_len, actual);
+        if (memcmp(actual, id, XSL_HASH_SIZE)) { failure = error; goto done; }
+        confirmed.timestamp = block.header.timestamp;
+        confirmed.confirmations = add_saturating(tip.height < confirmed.height ? 0 :
+                                                 tip.height - confirmed.height, 1);
+        view = xsl_rpc_prevouts_open(store, &indexed);
+        if (!view) goto done;
+    }
+
+    size_t cap = 512 + 2*slice.size;
+    out.allocation = malloc(cap);
+    if (!out.allocation) goto done;
+    out.p = out.allocation;
+    out.left = cap;
+    out.ok = 1;
+    print(&out, "{\"ok\":true,\"result\":");
+    if (!append_tx(&out, slice.bytes, slice.size, index, view,
+                   found ? &pending : NULL, found ? NULL : &confirmed)) goto done;
+    print(&out, "}");
+    if (out.ok) failure = NULL;
+done:
+    xsl_rpc_prevouts_close(view);
+    xsl_mempool_snapshot_clear(&pending);
+    free(block_bytes);
+    if (snapshot && !xsl_store_read_end(store)) failure = "Could not read transaction";
+    if (failure) error_reply(x, "200 OK", "", failure);
+    else reply(x, "200 OK", "", out.allocation);
+    free(out.allocation);
+}
+
 static void handle(XslRpc *rpc, int fd)
 {
     int64_t now = millis();
@@ -644,6 +831,8 @@ static void handle(XslRpc *rpc, int fd)
     if (err != OK) { http_error(&x, err); return; }
     if (method == XSL_RPC_JSON_GET_BLOCK) {
         get_block(&x, &params);
+    } else if (method == XSL_RPC_JSON_GET_TX) {
+        get_tx(&x, &params);
     } else if (method == XSL_RPC_JSON_INFO) {
         char *result = malloc(RESPONSE_MAX);
         if (result) {
@@ -785,7 +974,7 @@ static char *cookie_path(const char *database)
 }
 
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
-                      XslRpcReadLive read_live, char bound[6])
+                      XslRpcReadLive read_live, XslRpcReadTx read_tx, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -793,6 +982,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->listener = bind_rpc(host, port, bound);
     rpc->net = net;
     rpc->read_live = read_live;
+    rpc->read_tx = read_tx;
     char *path = cookie_path(database);
     int started = path && rpc->listener >= 0 && pipe(rpc->wake) == 0 &&
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&

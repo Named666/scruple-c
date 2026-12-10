@@ -50,8 +50,25 @@ resolve a side-fork spend against the active block at the same height.
 One committed read snapshot covers lookup and prevout resolution, and
 the response grows only as needed up to a fixed limit.
 
+### Read a transaction
+
+Send `{"method":"get_tx","params":{"txid":"<64 hex characters>"}}`.
+Pending lookups work without an index. Start the daemon with `--txindex`
+to also find confirmed transactions on the current active chain. The
+result includes canonical signed bytes, both transaction IDs, resolved
+input amounts and addresses, outputs, fee and fee rate. Confirmed results
+also include the block hash, height, timestamp, transaction index and
+confirmation count. Detached blocks remain readable via `get_block`;
+`get_tx` does not return their stale index locations.
+
+The RPC copies just the matching pending entry under the pool lock and
+checks its recorded inputs against the active chain before returning it.
+This keeps a mined or invalidated spend from incorrectly appearing pending
+after a chain change. It does not yet implement pool readmission on reorg,
+bulk eviction or double-spend proofs; `double_spend_detected` is false.
+
 **Not implemented here:** public/LAN RPC, persistent static tokens, wallet
-or mining controls, transaction lookup or submission, pruning, full Rust error
+or mining controls, transaction submission, pruning, full Rust error
 text and request parser parity. There is no unauthenticated health endpoint.
 
 `tests/p2p/rpc_roundtrip.py` compares the entire stable `info` response from
@@ -61,4 +78,6 @@ shutdown with a partially read request.
 
 `tests/p2p/block_rpc_roundtrip.py` compares compact and verbose block data
 with pinned Rust, including a signed spend carried onto a side branch after
-a reorg. It also checks headers-first lookup and typed selector errors.
+a reorg. It also checks headers-first lookup, typed selector errors, and
+transaction lookup before and after a signed spend is mined, with and
+without a transaction index and after the containing block is detached.

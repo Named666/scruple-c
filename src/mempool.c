@@ -472,3 +472,32 @@ int xsl_mempool_get(const XslMempool *pool, size_t index, XslMempoolTx *out)
     out->received_at = e->received_at; out->delta = e->delta;
     return 1;
 }
+
+void xsl_mempool_snapshot_clear(XslMempoolSnapshot *snapshot)
+{
+    free(snapshot->raw);
+    free(snapshot->spent);
+    *snapshot = (XslMempoolSnapshot){0};
+}
+
+int xsl_mempool_snapshot(const XslMempool *pool, const XslHash txid, XslMempoolSnapshot *out)
+{
+    *out = (XslMempoolSnapshot){0};
+    size_t index = find_tx(pool, txid);
+    if (index == SIZE_MAX) return 0;
+    const Entry *entry = &pool->entries[index];
+    size_t count;
+    const XslUtxo *spent = xsl_block_spent(entry->delta, &count);
+    out->raw = malloc(entry->size);
+    out->spent = count ? malloc(count * sizeof *spent) : NULL;
+    if (!out->raw || (count && !out->spent)) {
+        xsl_mempool_snapshot_clear(out);
+        return -1;
+    }
+    memcpy(out->raw, entry->bytes, entry->size);
+    if (count) memcpy(out->spent, spent, count * sizeof *spent);
+    out->size = entry->size;
+    out->spent_count = count;
+    out->fee = entry->fee;
+    return 1;
+}

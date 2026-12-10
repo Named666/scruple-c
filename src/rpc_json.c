@@ -192,6 +192,13 @@ static int params_object(Json *j, XslRpcParams *params)
                 if (!string_with_size(&str, params->hash, sizeof params->hash, &params->hash_len))
                     return 0;
             }
+        } else if (!strcmp(key, "txid")) {
+            params->txid_type = type == STRING ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            if (type == STRING) {
+                Json str = {start, j->p};
+                if (!string_with_size(&str, params->txid, sizeof params->txid, &params->txid_len))
+                    return 0;
+            }
         } else if (!strcmp(key, "verbose")) {
             params->verbose_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
                                    type == BOOLEAN ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
@@ -240,5 +247,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!params_ok) return XSL_RPC_JSON_PARAMS;
     if (!strcmp(method, "info")) return XSL_RPC_JSON_INFO;
     if (!strcmp(method, "get_block")) return XSL_RPC_JSON_GET_BLOCK;
+    if (!strcmp(method, "get_tx")) return XSL_RPC_JSON_GET_TX;
     return XSL_RPC_JSON_UNKNOWN;
 }
