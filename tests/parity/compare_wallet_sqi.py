@@ -11,7 +11,8 @@ def run(executable, lines=None):
 
 def main():
     c_wallet, c_verify, rust = sys.argv[1:]
-    fields = run(c_wallet)[0].split()
+    c_lines = run(c_wallet)
+    fields = c_lines[0].split()
     if len(fields) != 4:
         raise RuntimeError("C wallet probe did not return public key, message, signature, secret key")
     public_key, message, c_signature, secret_key = fields
@@ -32,7 +33,20 @@ def main():
     if c_verdict != ["yes"]:
         raise RuntimeError(f"C rejected Rust signature using C key: {c_verdict}")
 
-    print("C and Rust SQIsign key serialization and signing interoperate in both directions.")
+    # The integrated wallet path must apply BIP39, HD derivation, seeded
+    # C keygen, and v1 address hashing exactly as Rust does.
+    if len(c_lines) != 2:
+        raise RuntimeError("C wallet probe omitted the mnemonic-derived key")
+    derived_pk, derived_address = c_lines[1].split()
+    phrase = ("abandon " * 23) + "art"
+    rust_derived = run(rust, [f"wallet_mnemonic_key {phrase}||0"])[0].split()
+    if [derived_pk, derived_address] != rust_derived:
+        raise RuntimeError(
+            f"C mnemonic wallet key/address differ from Rust: "
+            f"C={c_lines[1]}, Rust={' '.join(rust_derived)}"
+        )
+
+    print("C and Rust SQIsign wallet signing and mnemonic-to-address derivation match.")
 
 
 if __name__ == "__main__":
