@@ -93,6 +93,17 @@ XslMempoolStatus xsl_mempool_dsproof_prepare(XslNetwork, const uint8_t *, size_t
                                             XslUtxoLookup, void *, XslPendingDsProof **);
 XslMempoolStatus xsl_mempool_dsproof_verify(XslPendingDsProof *, XslVerifySignature, void *);
 void xsl_mempool_dsproof_free(XslPendingDsProof *);
+/* Locally submitted transaction, without a declared outpoint/original. */
+XslMempoolStatus xsl_mempool_dsproof_prepare_tx(XslNetwork, const uint8_t *, size_t, uint64_t,
+                                               XslUtxoLookup, void *, XslPendingDsProof **);
+/* Under the pool lock: count candidate alerts and report whether any live
+ * conflicts exist, even when all were already reported or superseded. */
+size_t xsl_mempool_dsproof_candidates(const XslMempool *, const XslPendingDsProof *, int *conflict);
+/* Requires verified consensus spend, same guarded tip and pool lock.
+ * Re-derive each original from the current pool, recording up to cap. */
+size_t xsl_mempool_dsproof_commit_local(XslMempool *, const XslPendingDsProof *,
+                                        XslDsProofSummary *, size_t cap);
+
 /* Cheap pool-binding check under the lock; commit repeats it. */
 int xsl_mempool_dsproof_wants(const XslMempool *, const XslPendingDsProof *);
 /* Pin the same active tip as prepare, and hold the pool lock. Commit only

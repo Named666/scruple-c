@@ -925,6 +925,9 @@ struct XslPendingDsProof {
     uint8_t *bytes;
     XslTxCheck *check;
     XslBlockDelta *verified;
+    XslOutPoint inputs[XSL_MAX_TX_IO];
+    size_t input_count;
+    int declared;
 };
 
 void xsl_mempool_dsproof_free(XslPendingDsProof *proof)
@@ -936,38 +939,42 @@ void xsl_mempool_dsproof_free(XslPendingDsProof *proof)
     free(proof);
 }
 
-XslMempoolStatus xsl_mempool_dsproof_prepare(XslNetwork network, const uint8_t *raw, size_t len,
-                                            uint64_t height, XslUtxoLookup lookup, void *view,
-                                            XslPendingDsProof **out)
+static XslMempoolStatus prepare_proof_spend(XslNetwork network, const uint8_t *raw, size_t len,
+                                             uint64_t height, XslUtxoLookup lookup, void *view,
+                                             const XslDsProofWire *declared, XslPendingDsProof **out)
 {
     *out = NULL;
-    XslDsProofWire proof;
-    if (len > XSL_MAX_DSPROOF_BYTES || xsl_dsproof_inspect(raw, len, &proof) != XSL_WIRE_OK ||
-        proof.tx_len > XSL_MAX_TRANSACTION_BYTES) return XSL_MEMPOOL_INVALID;
     XslTxIds ids;
-    if (xsl_tx_ids(proof.conflicting_tx, proof.tx_len, &ids) != XSL_WIRE_OK ||
-        !memcmp(proof.original_id, ids.txid, XSL_HASH_SIZE)) return XSL_MEMPOOL_INVALID;
+    if (len > XSL_MAX_TRANSACTION_BYTES || xsl_tx_ids(raw, len, &ids) != XSL_WIRE_OK ||
+        (declared && !memcmp(declared->original_id, ids.txid, XSL_HASH_SIZE))) return XSL_MEMPOOL_INVALID;
     XslOutPoint inputs[XSL_MAX_TX_IO];
     XslTxFields fields = {.inputs = inputs};
     XslTxWire tx;
-    if (xsl_read_tx_fields(proof.conflicting_tx, proof.tx_len, &fields, &tx) != XSL_WIRE_OK ||
-        tx.is_coinbase) return XSL_MEMPOOL_INVALID;
-    size_t i = 0;
-    for (; i < tx.input_count; ++i) if (point_equal(&proof.point, &inputs[i])) break;
-    if (i == tx.input_count) return XSL_MEMPOOL_INVALID;
+    if (xsl_read_tx_fields(raw, len, &fields, &tx) != XSL_WIRE_OK || tx.is_coinbase)
+        return XSL_MEMPOOL_INVALID;
+    if (declared) {
+        size_t i = 0;
+        for (; i < tx.input_count; ++i) if (point_equal(&declared->point, &inputs[i])) break;
+        if (i == tx.input_count) return XSL_MEMPOOL_INVALID;
+        XslUtxo coin;
+        int live = lookup(view, &declared->point, &coin);
+        if (live <= 0) return live == 0 ? XSL_MEMPOOL_ALREADY_KNOWN : XSL_MEMPOOL_BACKEND;
+    }
 
-    XslUtxo coin;
-    int live = lookup(view, &proof.point, &coin);
-    if (live <= 0) return live == 0 ? XSL_MEMPOOL_ALREADY_KNOWN : XSL_MEMPOOL_BACKEND;
     XslPendingDsProof *pending = calloc(1, sizeof *pending);
     if (!pending) return XSL_MEMPOOL_BACKEND;
-    pending->bytes = malloc(proof.tx_len);
+    pending->bytes = malloc(len);
     if (!pending->bytes) { xsl_mempool_dsproof_free(pending); return XSL_MEMPOOL_BACKEND; }
-    memcpy(pending->bytes, proof.conflicting_tx, proof.tx_len);
-    pending->warning.point = proof.point;
-    memcpy(pending->warning.original_id, proof.original_id, XSL_HASH_SIZE);
+    memcpy(pending->bytes, raw, len);
+    memcpy(pending->inputs, inputs, tx.input_count * sizeof *inputs);
+    pending->input_count = tx.input_count;
+    pending->declared = declared != NULL;
+    if (declared) {
+        pending->warning.point = declared->point;
+        memcpy(pending->warning.original_id, declared->original_id, XSL_HASH_SIZE);
+    }
     memcpy(pending->warning.conflicting_id, ids.txid, XSL_HASH_SIZE);
-    XslBlockStatus status = xsl_tx_check_prepare_consensus(network, pending->bytes, proof.tx_len,
+    XslBlockStatus status = xsl_tx_check_prepare_consensus(network, pending->bytes, len,
                                                            height, lookup, view, &pending->check);
     if (status != XSL_BLOCK_OK) {
         xsl_mempool_dsproof_free(pending);
@@ -975,6 +982,25 @@ XslMempoolStatus xsl_mempool_dsproof_prepare(XslNetwork network, const uint8_t *
     }
     *out = pending;
     return XSL_MEMPOOL_ACCEPTED;
+}
+
+XslMempoolStatus xsl_mempool_dsproof_prepare(XslNetwork network, const uint8_t *raw, size_t len,
+                                            uint64_t height, XslUtxoLookup lookup, void *view,
+                                            XslPendingDsProof **out)
+{
+    *out = NULL;
+    XslDsProofWire proof;
+    if (len > XSL_MAX_DSPROOF_BYTES || xsl_dsproof_inspect(raw, len, &proof) != XSL_WIRE_OK)
+        return XSL_MEMPOOL_INVALID;
+    return prepare_proof_spend(network, proof.conflicting_tx, proof.tx_len, height,
+                                lookup, view, &proof, out);
+}
+
+XslMempoolStatus xsl_mempool_dsproof_prepare_tx(XslNetwork network, const uint8_t *raw, size_t len,
+                                               uint64_t height, XslUtxoLookup lookup, void *view,
+                                               XslPendingDsProof **out)
+{
+    return prepare_proof_spend(network, raw, len, height, lookup, view, NULL, out);
 }
 
 XslMempoolStatus xsl_mempool_dsproof_verify(XslPendingDsProof *pending, XslVerifySignature verify,
@@ -986,27 +1012,28 @@ XslMempoolStatus xsl_mempool_dsproof_verify(XslPendingDsProof *pending, XslVerif
     return result == XSL_BLOCK_BACKEND ? XSL_MEMPOOL_BACKEND : XSL_MEMPOOL_INVALID;
 }
 
-int xsl_mempool_dsproof_wants(const XslMempool *pool, const XslPendingDsProof *pending)
+static int has_proof_at(const XslMempool *pool, const XslOutPoint *point)
 {
-    const XslDsProofSummary *warning = &pending->warning;
-    size_t spender = find_input(pool, &warning->point);
-    if (spender == SIZE_MAX ||
-        memcmp(pool->entries[spender].txid, warning->original_id, XSL_HASH_SIZE) ||
-        is_superseded(pool, warning->conflicting_id)) return 0;
     for (size_t i = 0; i < pool->proof_count; ++i)
-        if (point_equal(&pool->proofs[i].warning.point, &warning->point))
-            return 0;
-
-    return 1;
+        if (point_equal(&pool->proofs[i].warning.point, point)) return 1;
+    return 0;
 }
 
-XslMempoolStatus xsl_mempool_dsproof_commit(XslMempool *pool, const XslPendingDsProof *pending)
+int xsl_mempool_dsproof_wants(const XslMempool *pool, const XslPendingDsProof *pending)
 {
-    if (!pending->verified) return XSL_MEMPOOL_BACKEND;
-    if (!xsl_mempool_dsproof_wants(pool, pending)) return XSL_MEMPOOL_ALREADY_KNOWN;
+    if (!pending->declared) return 0;
     const XslDsProofSummary *warning = &pending->warning;
+    size_t spender = find_input(pool, &warning->point);
+    return spender != SIZE_MAX &&
+           !memcmp(pool->entries[spender].txid, warning->original_id, XSL_HASH_SIZE) &&
+           !is_superseded(pool, warning->conflicting_id) && !has_proof_at(pool, &warning->point);
+}
+
+static XslMempoolStatus record_proof(XslMempool *pool, const XslDsProofSummary *warning,
+                                     const XslBlockDelta *verified)
+{
     size_t count;
-    const XslUtxo *spent = xsl_block_spent(pending->verified, &count);
+    const XslUtxo *spent = xsl_block_spent(verified, &count);
     if (!count || count > XSL_MAX_TX_IO) return XSL_MEMPOOL_BACKEND;
     XslUtxo *copy = malloc(count * sizeof *copy);
     if (!copy) return XSL_MEMPOOL_BACKEND;
@@ -1022,6 +1049,56 @@ XslMempoolStatus xsl_mempool_dsproof_commit(XslMempool *pool, const XslPendingDs
     }
     pool->proofs[pool->proof_count++] = (StoredProof){*warning, copy, count};
     return XSL_MEMPOOL_ACCEPTED;
+}
+
+XslMempoolStatus xsl_mempool_dsproof_commit(XslMempool *pool, const XslPendingDsProof *pending)
+{
+    if (!pending->verified) return XSL_MEMPOOL_BACKEND;
+    if (!xsl_mempool_dsproof_wants(pool, pending)) return XSL_MEMPOOL_ALREADY_KNOWN;
+    return record_proof(pool, &pending->warning, pending->verified);
+}
+
+static const Entry *conflicting_entry(const XslMempool *pool, const XslOutPoint *point,
+                                       const XslHash candidate)
+{
+    size_t owner = find_input(pool, point);
+    if (owner == SIZE_MAX || !memcmp(pool->entries[owner].txid, candidate, XSL_HASH_SIZE)) return NULL;
+    return &pool->entries[owner];
+}
+
+size_t xsl_mempool_dsproof_candidates(const XslMempool *pool, const XslPendingDsProof *pending,
+                                      int *conflict)
+{
+    *conflict = 0;
+    if (pending->declared) return 0;
+    const uint8_t *id = pending->warning.conflicting_id;
+    int suppressed = is_superseded(pool, id);
+    size_t n = 0;
+    for (size_t i = 0; i < pending->input_count; ++i) {
+        const XslOutPoint *point = &pending->inputs[i];
+        if (!conflicting_entry(pool, point, id)) continue;
+        *conflict = 1;
+        if (!suppressed && !has_proof_at(pool, point)) ++n;
+    }
+    return n;
+}
+
+size_t xsl_mempool_dsproof_commit_local(XslMempool *pool, const XslPendingDsProof *pending,
+                                        XslDsProofSummary *out, size_t cap)
+{
+    if (!pending->verified || pending->declared || is_superseded(pool, pending->warning.conflicting_id))
+        return 0;
+    XslDsProofSummary warning = pending->warning;
+    size_t count = 0;
+    for (size_t i = 0; count < cap && i < pending->input_count; ++i) {
+        warning.point = pending->inputs[i];
+        const Entry *old = conflicting_entry(pool, &warning.point, warning.conflicting_id);
+        if (!old || has_proof_at(pool, &warning.point)) continue;
+        memcpy(warning.original_id, old->txid, XSL_HASH_SIZE);
+        if (record_proof(pool, &warning, pending->verified) != XSL_MEMPOOL_ACCEPTED) break;
+        out[count++] = warning;
+    }
+    return count;
 }
 
 size_t xsl_mempool_dsproofs(const XslMempool *pool, XslDsProofSummary *out, size_t cap)

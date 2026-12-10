@@ -723,6 +723,69 @@ static int admit_current_dsproof(XslNetwork net, XslStore *store, const uint8_t 
     return accepted;
 }
 
+/* Admission rejects the conflict regardless of proof delivery. This
+ * side effect is deliberately skipped by offline reorg readmission. */
+static XslMempoolStatus originate_conflict(XslNetwork net, XslStore *store, uint64_t origin,
+                                             const uint8_t *raw, size_t len, XslMempoolStatus initial,
+                                             XslBlockStatus *validation)
+{
+    if (initial != XSL_MEMPOOL_CONFLICT &&
+        !(initial == XSL_MEMPOOL_INVALID &&
+          (*validation == XSL_BLOCK_FEE || *validation == XSL_BLOCK_POLICY))) return initial;
+
+    XslPendingDsProof *pending = NULL;
+    XslIndexedHeader tip;
+    XslMempoolStatus checked = XSL_MEMPOOL_BACKEND;
+    if (!xsl_store_read_begin(store)) return initial;
+    if (xsl_store_tip(store, &tip) && tip.height < UINT64_MAX)
+        checked = xsl_mempool_dsproof_prepare_tx(net, raw, len, tip.height + 1,
+                                                 xsl_store_utxo, store, &pending);
+    if (!xsl_store_read_end(store)) checked = XSL_MEMPOOL_BACKEND;
+    if (checked != XSL_MEMPOOL_ACCEPTED) goto done;
+
+    int conflict;
+    pthread_mutex_lock(&mempool_mutex);
+    size_t alerts = xsl_mempool_dsproof_candidates(mempool, pending, &conflict);
+    pthread_mutex_unlock(&mempool_mutex);
+    if (!conflict) goto done;
+    initial = XSL_MEMPOOL_CONFLICT;
+    if (!alerts) goto done;
+    checked = xsl_mempool_dsproof_verify(pending, verify_relay_signature, NULL);
+    if (checked != XSL_MEMPOOL_ACCEPTED) {
+        if (checked == XSL_MEMPOOL_INVALID) {
+            *validation = XSL_BLOCK_SIGNATURE;
+            initial = checked;
+        }
+        goto done;
+    }
+
+    XslDsProofSummary *rows = malloc(XSL_MAX_TX_IO * sizeof *rows);
+    uint8_t *buffer = malloc(XSL_MAX_DSPROOF_BYTES);
+    size_t n = 0;
+    if (rows && buffer && xsl_store_tip_guard_begin(store)) {
+        int64_t now = clock_ms();
+        XslIndexedHeader active;
+        if (now >= 0 && xsl_store_tip(store, &active) && !memcmp(tip.id, active.id, XSL_HASH_SIZE)) {
+            pthread_mutex_lock(&mempool_mutex);
+            if (prune_pool_locked(store, &active, (uint64_t)(now / 1000)))
+                n = xsl_mempool_dsproof_commit_local(mempool, pending, rows, XSL_MAX_TX_IO);
+            pthread_mutex_unlock(&mempool_mutex);
+        }
+        if (!xsl_store_read_end(store)) n = 0;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        XslDsProofWire proof = {.point = rows[i].point, .conflicting_tx = raw, .tx_len = len};
+        memcpy(proof.original_id, rows[i].original_id, XSL_HASH_SIZE);
+        size_t written = xsl_dsproof_encode(&proof, buffer, XSL_MAX_DSPROOF_BYTES);
+        if (written) xsl_relay_dsproof(origin, buffer, written);
+    }
+    free(buffer);
+    free(rows);
+done:
+    xsl_mempool_dsproof_free(pending);
+    return initial;
+}
+
 enum { REORG_BODY_BUDGET = 4096, REORG_TX_BUDGET = 4096 };
 
 typedef struct {
@@ -992,6 +1055,9 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             int stale;
             XslMempoolStatus accepted = admit_current_tx(net, store, payload, frame.payload_len,
                                                         txid, &fee, &validation, &stale);
+            if (!stale)
+                (void)originate_conflict(net, store, xsl_relay_id(relay), payload,
+                                           frame.payload_len, accepted, &validation);
             if (accepted == XSL_MEMPOOL_ACCEPTED ||
                 (accepted == XSL_MEMPOOL_ALREADY_KNOWN &&
                  frame.kind == XSL_P2P_MSG_TX_FLUFF))
@@ -1098,6 +1164,7 @@ static const char *rpc_submit_tx(XslNetwork net, XslStore *store, const uint8_t 
     XslMempoolStatus status = admit_current_tx(net, store, bytes, size, id, fee,
                                                &validation, &stale);
     if (stale) return "active chain changed during transaction verification; retry";
+    status = originate_conflict(net, store, 0, bytes, size, status, &validation);
     if (status == XSL_MEMPOOL_ACCEPTED || status == XSL_MEMPOOL_ALREADY_KNOWN) {
         xsl_relay_tx(0, fast_fluff ? XSL_P2P_MSG_TX_FLUFF : XSL_P2P_MSG_TX_STEM, bytes, size, 0);
         return NULL;
