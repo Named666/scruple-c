@@ -179,6 +179,15 @@ XslWireStatus xsl_read_auth_fields(const uint8_t *data, size_t len, XslWireAuth 
     return r.error;
 }
 
+static XslOutPoint read_outpoint(Reader *r)
+{
+    XslOutPoint p;
+    p.height = read_varint(r, UINT64_MAX);
+    p.tx_index = (uint32_t)read_varint(r, UINT32_MAX);
+    p.out_index = (uint32_t)read_varint(r, UINT32_MAX);
+    return p;
+}
+
 static XslTxWire read_tx(Reader *r, XslTxFields *fields)
 {
     XslTxWire tx = {0};
@@ -190,10 +199,7 @@ static XslTxWire read_tx(Reader *r, XslTxFields *fields)
     } else if (flag == 0) {
         tx.input_count = (size_t)read_varint(r, XSL_MAX_TX_IO);
         for (size_t i = 0; i < tx.input_count && r->error == XSL_WIRE_OK; ++i) {
-            XslOutPoint input;
-            input.height = read_varint(r, UINT64_MAX);
-            input.tx_index = (uint32_t)read_varint(r, UINT32_MAX);
-            input.out_index = (uint32_t)read_varint(r, UINT32_MAX);
+            XslOutPoint input = read_outpoint(r);
             if (fields && fields->inputs) fields->inputs[i] = input;
         }
     } else {
@@ -250,6 +256,37 @@ XslWireStatus xsl_tx_bump_inspect(const uint8_t *data, size_t len, XslTxBumpWire
     }
     if (finish(&r) == XSL_WIRE_OK) *out = draft;
     return r.error;
+}
+
+XslWireStatus xsl_dsproof_inspect(const uint8_t *data, size_t len, XslDsProofWire *out)
+{
+    Reader r = {data, len, 0, XSL_WIRE_OK};
+    XslDsProofWire proof = {.point = read_outpoint(&r)};
+    const uint8_t *original = take(&r, sizeof proof.original_id);
+    if (original) {
+        memcpy(proof.original_id, original, sizeof proof.original_id);
+        proof.conflicting_tx = data + r.pos;
+        size_t start = r.pos;
+        (void)read_tx(&r, NULL);
+        proof.tx_len = r.pos - start;
+    }
+    if (finish(&r) == XSL_WIRE_OK) *out = proof;
+    return r.error;
+}
+
+size_t xsl_dsproof_encode(const XslDsProofWire *proof, uint8_t *out, size_t cap)
+{
+    uint8_t prefix[3 * XSL_VARINT_MAX + 32];
+    size_t n = xsl_varint_encode(proof->point.height, prefix);
+    n += xsl_varint_encode(proof->point.tx_index, prefix + n);
+    n += xsl_varint_encode(proof->point.out_index, prefix + n);
+    memcpy(prefix + n, proof->original_id, sizeof proof->original_id);
+    n += sizeof proof->original_id;
+    if (cap < n || !proof->conflicting_tx || !proof->tx_len || proof->tx_len > cap - n)
+        return 0;
+    memcpy(out, prefix, n);
+    memcpy(out + n, proof->conflicting_tx, proof->tx_len);
+    return n + proof->tx_len;
 }
 
 XslWireStatus xsl_block_count_prefix(const uint8_t *bytes, size_t len, size_t *count)

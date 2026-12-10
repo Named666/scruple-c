@@ -303,9 +303,9 @@ void xsl_tx_check_free(XslTxCheck *check)
     free(check);
 }
 
-XslBlockStatus xsl_tx_check_prepare(XslNetwork network, const uint8_t *data, size_t len,
+static XslBlockStatus prepare_spend(XslNetwork network, const uint8_t *data, size_t len,
                                     uint64_t next_height, XslUtxoLookup lookup, void *utxo_ctx,
-                                    XslTxCheck **out)
+                                    XslTxCheck **out, int relay_policy)
 {
     if (!out) return XSL_BLOCK_BACKEND;
     *out = NULL;
@@ -326,7 +326,7 @@ XslBlockStatus xsl_tx_check_prepare(XslNetwork network, const uint8_t *data, siz
     XslBlockStatus status = XSL_BLOCK_BACKEND;
     if (c->delta && c->ids) {
         status = stage_tx(c, data, len);
-        if (status == XSL_BLOCK_OK) {
+        if (status == XSL_BLOCK_OK && relay_policy) {
             XslTxFields fields = {c->inputs, c->outputs, c->auth};
             XslTxWire tx;
             if (xsl_read_tx_fields(data, len, &fields, &tx) != XSL_WIRE_OK)
@@ -342,7 +342,7 @@ XslBlockStatus xsl_tx_check_prepare(XslNetwork network, const uint8_t *data, siz
                 }
             }
         }
-        if (status == XSL_BLOCK_OK) {
+        if (status == XSL_BLOCK_OK && relay_policy) {
             const uint64_t min_fee = (uint64_t)len; /* Rust MIN_RELAY_FEE_PER_BYTE is 1. */
             if (c->delta->fees < min_fee) status = XSL_BLOCK_FEE;
         }
@@ -350,6 +350,20 @@ XslBlockStatus xsl_tx_check_prepare(XslNetwork network, const uint8_t *data, siz
     if (status == XSL_BLOCK_OK) *out = c;
     else xsl_tx_check_free(c);
     return status;
+}
+
+XslBlockStatus xsl_tx_check_prepare(XslNetwork net, const uint8_t *bytes, size_t len,
+                                    uint64_t next_height, XslUtxoLookup lookup, void *ctx,
+                                    XslTxCheck **out)
+{
+    return prepare_spend(net, bytes, len, next_height, lookup, ctx, out, 1);
+}
+
+XslBlockStatus xsl_tx_check_prepare_consensus(XslNetwork net, const uint8_t *bytes, size_t len,
+                                              uint64_t next_height, XslUtxoLookup lookup, void *ctx,
+                                              XslTxCheck **out)
+{
+    return prepare_spend(net, bytes, len, next_height, lookup, ctx, out, 0);
 }
 
 XslBlockStatus xsl_tx_check_verify(XslTxCheck *check, XslVerifySignature verify, void *ctx,

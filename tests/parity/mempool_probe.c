@@ -53,11 +53,12 @@ static const char *status_name(XslBlockStatus s)
     }
 }
 
-typedef struct { XslHash owner, ids[2]; } BumpFixture;
+typedef struct { XslHash owner, ids[2]; int dead; } BumpFixture;
 
 static int bump_lookup(void *opaque, const XslOutPoint *point, XslUtxo *out)
 {
     BumpFixture *f = opaque;
+    if (f->dead && point->height == 1) return 0;
     if (point->height < 1 || point->height > 2 || point->tx_index || point->out_index) return 0;
     *out = (XslUtxo){.point = *point, .coinbase = 1};
     memcpy(out->output.creating_txid, f->ids[point->height - 1], XSL_HASH_SIZE);
@@ -76,7 +77,7 @@ static int bump_row(const char *name, char *save)
     char *payload = strtok_r(NULL, " \t\r\n", &save);
     if (!owner || !one || !two || !originals || !payload) return 0;
     size_t n, len;
-    BumpFixture f;
+    BumpFixture f = {0};
     uint8_t raw[XSL_MAX_TX_BUMP_BYTES];
     if (!unhex(owner, f.owner, sizeof f.owner, &n) || n != XSL_HASH_SIZE ||
         !unhex(one, f.ids[0], sizeof f.ids[0], &n) || n != XSL_HASH_SIZE ||
@@ -157,12 +158,87 @@ static int bump_row(const char *name, char *save)
     return ok;
 }
 
+static int dsproof_row(const char *name, char *save)
+{
+    char *owner = strtok_r(NULL, " \t\r\n", &save);
+    char *one = strtok_r(NULL, " \t\r\n", &save);
+    char *two = strtok_r(NULL, " \t\r\n", &save);
+    char *original = strtok_r(NULL, " \t\r\n", &save);
+    char *replacement = strtok_r(NULL, " \t\r\n", &save);
+    char *payload = strtok_r(NULL, " \t\r\n", &save);
+    if (!owner || !one || !two || !original || !replacement || !payload) return 0;
+    size_t n;
+    BumpFixture f = {0};
+    uint8_t raw[XSL_MAX_TX_BUMP_BYTES];
+    if (!unhex(owner, f.owner, sizeof f.owner, &n) || n != XSL_HASH_SIZE ||
+        !unhex(one, f.ids[0], sizeof f.ids[0], &n) || n != XSL_HASH_SIZE ||
+        !unhex(two, f.ids[1], sizeof f.ids[1], &n) || n != XSL_HASH_SIZE) return 0;
+    XslMempool *pool = xsl_mempool_new(XSL_DEVNET, XSL_DEFAULT_MEMPOOL_BYTES, XSL_DEFAULT_MEMPOOL_TTL_SECONDS);
+    if (!pool) return 0;
+    XslPendingDsProof *proof = NULL;
+    XslBlockStatus validation;
+    XslHash id;
+    uint64_t fee;
+    const char *verdict = NULL;
+    if (strcmp(original, "-") && (!unhex(original, raw, sizeof raw, &n) ||
+        xsl_mempool_add(pool, raw, n, 4, 100, bump_lookup, &f, xsl_verify_signature_reference,
+                         NULL, &validation, id, &fee) != XSL_MEMPOOL_ACCEPTED)) goto done;
+    if (strcmp(replacement, "-")) {
+        XslMempoolBump *bump;
+        if (!unhex(replacement, raw, sizeof raw, &n) ||
+            xsl_mempool_bump_prepare(XSL_DEVNET, raw, n, 4, bump_lookup, &f, &validation, &bump) !=
+            XSL_MEMPOOL_ACCEPTED) goto done;
+        XslRbfOutcome out;
+        int ok = xsl_mempool_bump_verify(bump, xsl_verify_signature_reference, NULL, &validation) ==
+                 XSL_MEMPOOL_ACCEPTED && xsl_mempool_bump_commit(pool, bump, 101, &out) ==
+                 XSL_MEMPOOL_ACCEPTED && out.replaced_count == 1;
+        xsl_mempool_bump_free(bump);
+        if (!ok) goto done;
+    }
+    if (!unhex(payload, raw, sizeof raw, &n)) goto done;
+    if (!strcmp(name, "dsp-dead")) f.dead = 1;
+    XslMempoolStatus state = xsl_mempool_dsproof_prepare(XSL_DEVNET, raw, n, 4, bump_lookup, &f, &proof);
+    if (state == XSL_MEMPOOL_ACCEPTED) {
+        if (xsl_mempool_dsproof_commit(pool, proof) != XSL_MEMPOOL_BACKEND ||
+            xsl_mempool_dsproofs(pool, NULL, 0) != 0) goto done;
+        state = xsl_mempool_dsproof_verify(proof, xsl_verify_signature_reference, NULL);
+        if (state == XSL_MEMPOOL_ACCEPTED)
+            state = xsl_mempool_dsproof_commit(pool, proof);
+    }
+    if (state == XSL_MEMPOOL_ACCEPTED) {
+        XslDsProofSummary stored;
+        if (xsl_mempool_dsproofs(pool, &stored, 1) != 1 ||
+            memcmp(stored.original_id, id, XSL_HASH_SIZE) ||
+            !xsl_mempool_has_dsproof(pool, id) ||
+            xsl_mempool_dsproof_commit(pool, proof) != XSL_MEMPOOL_ALREADY_KNOWN) goto done;
+        size_t removed;
+        if (!xsl_mempool_prune(pool, 102, 5, bump_lookup, &f, &removed) || removed ||
+            xsl_mempool_dsproofs(pool, NULL, 0) != 1) goto done;
+        f.ids[0][0] ^= 1;  /* same positional outpoint and amount, different creating txid */
+        if (!xsl_mempool_prune(pool, 103, 5, bump_lookup, &f, &removed) || removed != 1 ||
+            xsl_mempool_dsproofs(pool, NULL, 0) || xsl_mempool_has_dsproof(pool, id)) goto done;
+        verdict = "accept";
+    } else if (xsl_mempool_dsproofs(pool, NULL, 0) == 0) {
+        if (state == XSL_MEMPOOL_ALREADY_KNOWN) verdict = "ignore";
+        else if (state == XSL_MEMPOOL_INVALID) verdict = "reject";
+    }
+done:
+    if (verdict) printf("%s %s\n", name, verdict);
+    xsl_mempool_dsproof_free(proof);
+    xsl_mempool_free(pool);
+    return verdict != NULL;
+}
+
 int main(void)
 {
     char line[250000];
     while (fgets(line, sizeof line, stdin)) {
         char *save = NULL;
         char *name = strtok_r(line, " \t\r\n", &save);
+        if (name && !strncmp(name, "dsp-", 4)) {
+            if (!dsproof_row(name, save)) return 9;
+            continue;
+        }
         if (name && !strncmp(name, "rbf-", 4)) {
             if (!bump_row(name, save)) return 8;
             continue;

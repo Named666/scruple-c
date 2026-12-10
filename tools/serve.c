@@ -257,7 +257,7 @@ static int take_request(RequestWindow *window, uint8_t kind)
         count = &window->announcements;
         limit = 16; /* Local intake budget; not a port of Rust scoring. */
     } else if (kind == XSL_P2P_MSG_TX_STEM || kind == XSL_P2P_MSG_TX_FLUFF ||
-               kind == XSL_P2P_MSG_TX_BUMP) {
+               kind == XSL_P2P_MSG_TX_BUMP || kind == XSL_P2P_MSG_DSPROOF) {
         count = &window->transactions;
         limit = 256;
     } else {
@@ -562,7 +562,7 @@ static void prune_after_tip(XslStore *store)
     int64_t now = clock_ms();
     if (now < 0) return;
     pthread_mutex_lock(&mempool_mutex);
-    int occupied = xsl_mempool_count(mempool) != 0;
+    int occupied = xsl_mempool_count(mempool) || xsl_mempool_dsproofs(mempool, NULL, 0);
     pthread_mutex_unlock(&mempool_mutex);
     if (!occupied || !xsl_store_tip_guard_begin(store)) return;
     XslIndexedHeader current;
@@ -616,7 +616,7 @@ static XslMempoolStatus admit_current_tx(XslNetwork net, XslStore *store,
     return status;
 }
 
-static int verify_bump_signature(void *ctx, const uint8_t key[XSL_SQISIGN_KEY_BYTES],
+static int verify_relay_signature(void *ctx, const uint8_t key[XSL_SQISIGN_KEY_BYTES],
                                  const XslHash digest, const uint8_t sig[XSL_SQISIGN_SIG_BYTES])
 {
     return xsl_sqi_mempool_hints(key, sig) &&
@@ -662,7 +662,7 @@ static XslMempoolStatus admit_current_bump(XslNetwork net, XslStore *store,
                                           &out->validation, &candidate);
     if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
     if (status == XSL_MEMPOOL_ACCEPTED)
-        status = xsl_mempool_bump_verify(candidate, verify_bump_signature, NULL, &out->validation);
+        status = xsl_mempool_bump_verify(candidate, verify_relay_signature, NULL, &out->validation);
     if (status == XSL_MEMPOOL_ACCEPTED && !bump_cosigners(raw, len)) {
         out->validation = XSL_BLOCK_POLICY;
         status = XSL_MEMPOOL_INVALID;
@@ -687,6 +687,40 @@ static XslMempoolStatus admit_current_bump(XslNetwork net, XslStore *store,
     }
     xsl_mempool_bump_free(candidate);
     return status;
+}
+
+static int admit_current_dsproof(XslNetwork net, XslStore *store, const uint8_t *raw, size_t len)
+{
+    XslIndexedHeader tip;
+    XslPendingDsProof *proof = NULL;
+    XslMempoolStatus status = XSL_MEMPOOL_BACKEND;
+    if (!xsl_store_read_begin(store)) return 0;
+    if (xsl_store_tip(store, &tip) && tip.height < UINT64_MAX)
+        status = xsl_mempool_dsproof_prepare(net, raw, len, tip.height + 1, xsl_store_utxo, store,
+                                             &proof);
+    if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
+    if (status == XSL_MEMPOOL_ACCEPTED) {
+        pthread_mutex_lock(&mempool_mutex);
+        int wanted = xsl_mempool_dsproof_wants(mempool, proof);
+        pthread_mutex_unlock(&mempool_mutex);
+        status = wanted ? xsl_mempool_dsproof_verify(proof, verify_relay_signature, NULL)
+                        : XSL_MEMPOOL_ALREADY_KNOWN;
+    }
+    int accepted = 0;
+    if (status == XSL_MEMPOOL_ACCEPTED && xsl_store_tip_guard_begin(store)) {
+        XslIndexedHeader current;
+        int64_t now = clock_ms();
+        if (now >= 0 && xsl_store_tip(store, &current) &&
+            !memcmp(current.id, tip.id, XSL_HASH_SIZE)) {
+            pthread_mutex_lock(&mempool_mutex);
+            if (prune_pool_locked(store, &current, (uint64_t)(now / 1000)))
+                accepted = xsl_mempool_dsproof_commit(mempool, proof) == XSL_MEMPOOL_ACCEPTED;
+            pthread_mutex_unlock(&mempool_mutex);
+        }
+        if (!xsl_store_read_end(store)) accepted = 0;
+    }
+    xsl_mempool_dsproof_free(proof);
+    return accepted;
 }
 
 enum { REORG_BODY_BUDGET = 4096, REORG_TX_BUDGET = 4096 };
@@ -935,6 +969,11 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                                                                     payload, frame.payload_len);
             pthread_mutex_unlock(&sessions_mutex);
         } else if (handshaken &&
+                   frame.kind == XSL_P2P_MSG_DSPROOF) {
+            if (frame.payload_len > XSL_MAX_DSPROOF_BYTES || !take_request(&window, frame.kind)) continue;
+            if (admit_current_dsproof(net, store, payload, frame.payload_len))
+                xsl_relay_dsproof(xsl_relay_id(relay), payload, frame.payload_len);
+        } else if (handshaken &&
                    frame.kind == XSL_P2P_MSG_TX_BUMP) {
             if (frame.payload_len > XSL_MAX_TX_BUMP_BYTES || !take_request(&window, frame.kind)) continue;
             XslRbfOutcome accepted;
@@ -1030,6 +1069,14 @@ static int parse_rpc_address(const char *text, const char **host, const char **p
     } else return 0;
     size_t n = strlen(*port);
     return n && n <= 5 && strspn(*port, "0123456789") == n && strtoul(*port, NULL, 10) <= 65535;
+}
+
+static size_t rpc_read_proofs(XslDsProofSummary *rows, size_t cap)
+{
+    pthread_mutex_lock(&mempool_mutex);
+    size_t count = xsl_mempool_dsproofs(mempool, rows, cap);
+    pthread_mutex_unlock(&mempool_mutex);
+    return count;
 }
 
 static int rpc_read_tx(const XslHash hash, XslMempoolSnapshot *snapshot)
@@ -1654,7 +1701,7 @@ int main(int argc, char **argv)
     int rpc_failed = 0;
     if (rpc_host && !stopping) {
         char bound[6];
-        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx,
+        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
                             rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);

@@ -333,5 +333,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "address_history")) return XSL_RPC_JSON_ADDRESS_HISTORY;
     if (!strcmp(method, "mine")) return XSL_RPC_JSON_MINE;
     if (!strcmp(method, "bump_tx")) return XSL_RPC_JSON_BUMP_TX;
+    if (!strcmp(method, "dsproofs")) return XSL_RPC_JSON_DSPROOFS;
     return XSL_RPC_JSON_UNKNOWN;
 }

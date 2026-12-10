@@ -133,6 +133,11 @@ def main():
     [signed] = run(rust, "rbf_signed_fixture fixture\n")
     old, bump = signed.split()
     cases.extend([f"tx {old}", f"bump {bump}"])
+    [signed_proof] = run(rust, "dsproof_fixture genuine\n")
+    raw_proof = signed_proof.split()[-1]
+    cases.extend(f"dsproof {raw_proof[:2*i]}" for i in range(len(raw_proof)//2 + 1))
+    cases.append(f"dsproof {raw_proof}00")
+
     initial = run(rust, "\n".join(cases[:3]) + "\n")
     for line in initial:
         genesis = line.split()[0]

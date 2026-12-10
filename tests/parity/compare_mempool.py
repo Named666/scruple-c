@@ -68,6 +68,19 @@ def main():
     if actual != expected:
         raise RuntimeError(f"RBF decisions or resulting pool mismatched:\nC: {actual}\nExpected: {expected}")
     print("Ownership-proven replacement matches Rust; rejected or oversized candidates retain the pool.")
+    proof_names = ("genuine", "below_relay", "no_conflict", "wrong", "same",
+                   "forged_sig", "unbound", "dead", "superseded")
+    rows = run(rust, [f"dsproof_fixture {name}" for name in proof_names])
+    requests, expected = [], []
+    for name, row in zip(proof_names, rows, strict=True):
+        verdict, fixture = row.split(" ", 1)
+        requests.append(f"dsp-{name} {fixture}")
+        expected.append(f"dsp-{name} {verdict}")
+    observed = run(c_probe, requests)
+    if observed != expected:
+        raise RuntimeError(f"DSProof results differ:\nC: {observed}\nRust: {expected}")
+    print("C matched Rust on double-spend proofs, false-positive suppression and reorg-safe cleanup.")
+
 
 
 if __name__ == "__main__":

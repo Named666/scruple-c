@@ -280,6 +280,19 @@ static XslWireStatus run(const char *mode, char *value)
         }
         return s;
     }
+    if (!strcmp(mode, "dsproof")) {
+        XslDsProofWire proof;
+        s = xsl_dsproof_inspect(data, len, &proof);
+        if (s == XSL_WIRE_OK) {
+            uint8_t *encoded = malloc(len);
+            if (!encoded) return XSL_WIRE_BOUNDS;
+            size_t count = xsl_dsproof_encode(&proof, encoded, len);
+            if (count == len) hex(encoded, count);
+            free(encoded);
+            if (count != len) return XSL_WIRE_BOUNDS;
+        }
+        return s;
+    }
     if (!strcmp(mode, "bump")) {
         XslTxBumpWire bump;
         s = xsl_tx_bump_inspect(data, len, &bump);

@@ -78,6 +78,30 @@ XslMempoolStatus xsl_mempool_bump_verify(XslMempoolBump *, XslVerifySignature, v
 XslMempoolStatus xsl_mempool_bump_commit(XslMempool *, XslMempoolBump *,
                                          uint64_t now, XslRbfOutcome *);
 void xsl_mempool_bump_free(XslMempoolBump *);
+enum { XSL_MAX_DSPROOF_BYTES = XSL_MAX_TRANSACTION_BYTES + 128,
+       XSL_MAX_DSPROOFS = 4096 };
+
+typedef struct XslPendingDsProof XslPendingDsProof;
+typedef struct {
+    XslOutPoint point;
+    XslHash original_id, conflicting_id;
+} XslDsProofSummary;
+
+/* Decode and resolve exact inputs in a stable active snapshot, then verify
+ * signatures off-lock. The supplied verifier must enforce relay hints. */
+XslMempoolStatus xsl_mempool_dsproof_prepare(XslNetwork, const uint8_t *, size_t, uint64_t,
+                                            XslUtxoLookup, void *, XslPendingDsProof **);
+XslMempoolStatus xsl_mempool_dsproof_verify(XslPendingDsProof *, XslVerifySignature, void *);
+void xsl_mempool_dsproof_free(XslPendingDsProof *);
+/* Cheap pool-binding check under the lock; commit repeats it. */
+int xsl_mempool_dsproof_wants(const XslMempool *, const XslPendingDsProof *);
+/* Pin the same active tip as prepare, and hold the pool lock. Commit only
+ * when the original txid is still the known spender. ALREADY_KNOWN means
+ * the proof is duplicate, stale, or cannot bind to the live pool. */
+XslMempoolStatus xsl_mempool_dsproof_commit(XslMempool *, const XslPendingDsProof *);
+size_t xsl_mempool_dsproofs(const XslMempool *, XslDsProofSummary *, size_t);
+int xsl_mempool_has_dsproof(const XslMempool *, const XslHash);
+
 /* Evict expired entries and, if lookup is supplied, entries whose coins
  * no longer match the guarded active chain. Any validation/storage failure
  * leaves pool entries and byte/input indexes unchanged. */
@@ -98,6 +122,7 @@ typedef struct {
     XslUtxo *spent;
     size_t spent_count;
     uint64_t fee;
+    int double_spend_detected;
 } XslMempoolSnapshot;
 int xsl_mempool_snapshot(const XslMempool *, const XslHash, uint64_t now,
                          XslMempoolSnapshot *);

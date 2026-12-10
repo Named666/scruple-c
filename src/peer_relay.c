@@ -417,6 +417,14 @@ static size_t select_stem_peer(uint64_t sender, uint64_t now)
     return selected;
 }
 
+void xsl_relay_dsproof(uint64_t origin, const uint8_t *bytes, size_t len)
+{
+    if (!bytes || !len || len > XSL_MAX_DSPROOF_BYTES) return;
+    pthread_mutex_lock(&lock);
+    (void)queue_tx_locked(origin, XSL_P2P_MSG_DSPROOF, bytes, len, SIZE_MAX);
+    pthread_mutex_unlock(&lock);
+}
+
 void xsl_relay_bump(uint64_t origin, const XslHash id, XslHash *replaced, size_t count,
                     const uint8_t *bytes, size_t len)
 {
