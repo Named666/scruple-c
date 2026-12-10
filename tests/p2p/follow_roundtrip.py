@@ -70,6 +70,9 @@ def peer_discovery(rust, binary, work):
                 hub_sessions = rpc(hub_rpc, hub_cookie, "peers")
                 assert any(peer["direction"] == "outbound" for peer in hub_sessions)
                 assert proc.poll() is None
+            restart_log = work / "discovery-restart.log"
+            with following(binary, db, [], restart_log):
+                wait_until(lambda: f"port {target_peer} connected." in restart_log.read_text())
 
 
 def main(rust, binary, sync):
