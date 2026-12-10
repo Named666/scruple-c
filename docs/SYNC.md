@@ -1,7 +1,7 @@
-# Native peer sync and local serving
+# Native outbound peer sync
 
-`scruple-c-sync` syncs against one outbound peer or serves local peers on
-devnet or testnet. It uses the [official Rust P2P protocol source](https://github.com/scruple-money/scruple/blob/153f59f5d04aca57f52b8c549892c8d08be22210/src/p2p.rs)
+`scruple-c-sync` is an outbound sync command for devnet or testnet, not a
+persistent network daemon. It reads the [official Rust P2P protocol source](https://github.com/scruple-money/scruple/blob/153f59f5d04aca57f52b8c549892c8d08be22210/src/p2p.rs)
 as the wire reference, together with the [spec](https://scruple.money/spec/).
 There is no Rust RPC or Rust code in the C process.
 
@@ -26,36 +26,9 @@ missing bodies. It does **not** establish the global network tip.
 
 The loopback integration test fetches five Rust blocks including a signed
 spend, exits and resumes from disk between batches, and compares the full
-UTXO set with Rust. Public testnet sync and block relay are unverified.
-
-## Serve data to local peers
-
-Start a serve-only listener on a previously synced C chain store:
-
-```sh
-build/scruple-c-sync devnet chain.sqlite3 127.0.0.1 18333 --serve
-# Port 0 selects an available port and prints it on startup.
-```
-
-The listener accepts only `127.0.0.1` or `::1`. It sends HELLO with its
-active tip, allows PING before HELLO, and serves no chain data until the
-remote HELLO has been decoded. Header replies use a single durable snapshot
-of the best verified header path and the first matching locator, falling back
-to the block after genesis. Block replies come only from the full validated
-active or side-chain store. A request for an unknown or headers-only block
-gets no block reply. The listener does not advertise or accept peer addresses.
-
-Fresh Rust and C nodes download the complete fixture, including the signed
-spend, from the C listener alone and match the source UTXO set. The Rust
-node runs with DNS seeds disabled. The integration test also checks HELLO gating and serving
-headers while their bodies are still absent.
-
-Serve mode is persistent but serial and bounded: one inbound session at
-a time, a 15-second handshake and per-frame deadline, a four-minute session,
-and frame and byte caps. It does not update its own chain from inbound
-announcements. A separate sync process can update the same SQLite store.
-Concurrent peers, bidirectional relay, discovery and Rust ban/scoring policy
-are not implemented.
+UTXO set with Rust. The command does not listen, discover peers, serve blocks,
+relay transactions, manage persistent peer pools, or implement Rust
+peer ban/scoring policy. Public testnet sync and block relay are unverified.
 
 ## Isolated mining and relay
 
@@ -102,3 +75,25 @@ TCP access (the official testnet default port is 28333). Confirm the synced
 tip against another independently connected node before mining and confirm
 peer acceptance of the mined block separately from local storage or a
 successful send. The isolated test is not evidence of public reachability.
+
+## Inbound header and block serving
+
+The first C-owned inbound P2P slice is available as `./nob serve`. It opens an
+existing C SQLite chain store, listens on the requested address and port, and
+answers the Rust-compatible `HELLO`, `GET_HEADERS`, `GET_BLOCK`, `PING`, and
+`GET_PEERS` requests. Header responses follow the persisted best-header path;
+block responses include retained active or validated side-branch bodies.
+
+```sh
+SQLITE_INCLUDE_DIR=/path/to/sqlite/include \
+SQLITE_LIBRARY=/path/to/libsqlite3.so \
+./nob serve
+build/scruple-c-serve testnet ./testnet.sqlite3 0.0.0.0 28333
+```
+
+This development step serves one peer at a time and exposes only already
+stored data. It does not yet validate inbound blocks, accept or relay
+transactions, maintain peer sessions concurrently, discover peers, rate-limit
+requests, score or ban peers, or persist peer metadata. Keep the listener on
+an isolated network until those controls and Rust interoperability coverage
+are complete. The existing outbound `sync` command remains separate.
