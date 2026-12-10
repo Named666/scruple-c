@@ -16,7 +16,7 @@ typedef struct XslBlockDelta XslBlockDelta;
 typedef enum {
     XSL_BLOCK_OK, XSL_BLOCK_WIRE, XSL_BLOCK_SIZE, XSL_BLOCK_HEADER, XSL_BLOCK_MERKLE,
     XSL_BLOCK_COINBASE, XSL_BLOCK_TX_RULE, XSL_BLOCK_DUPLICATE_TX,
-    XSL_BLOCK_SPENT, XSL_BLOCK_SIGNATURE, XSL_BLOCK_BACKEND
+    XSL_BLOCK_SPENT, XSL_BLOCK_SIGNATURE, XSL_BLOCK_POLICY, XSL_BLOCK_FEE, XSL_BLOCK_BACKEND
 } XslBlockStatus;
 
 /* Lookup sees the candidate parent's UTXO snapshot only: 1 = found, 0 =
@@ -31,6 +31,15 @@ typedef int (*XslVerifySignature)(void *, const uint8_t key[XSL_SQISIGN_KEY_BYTE
  * and unique txids without parent state. Used for out-of-order buffering.
  * This does not authorize spends, accept a block, or invalidate a header. */
 XslBlockStatus xsl_check_block_body_commitment(const uint8_t *, size_t, const XslHash);
+
+/* Validate one non-coinbase transaction for mempool admission at its exact next-block
+ * height. Performs consensus UTXO/maturity/value/auth checks, Rust standard output/dust
+ * policy, minimum relay fee (1 grain/byte), and signature verification. Does not check
+ * mempool conflicts, duplicate txids, aggregate capacity, expiry, or replacement policy.
+ * On success returns an owned delta with spent/created coins and the exact fee. */
+XslBlockStatus xsl_validate_mempool_tx(XslNetwork, const uint8_t *, size_t,
+                                      uint64_t next_height, XslUtxoLookup, void *,
+                                      XslVerifySignature, void *, XslBlockDelta **);
 
 /* Validate body against an already accepted header ID and its parent-state UTXOs.
  * Does not validate header ancestry or proof, write state, or decide whether
