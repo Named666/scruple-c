@@ -51,6 +51,21 @@ int main(void)
     assert(!memcmp(end, tip.id, sizeof end));
     assert(!xsl_relay_download_tip(ahead, end, &height));
 
+    /* The mining path targets only the negotiated relay, not the observer,
+     * other registered sessions, or an endpoint that has not sent HELLO. */
+    XslNumericPeer relay_ip = {"127.0.0.1", "28333"}, observer = {"127.0.0.1", "28334"};
+    XslNumericPeer unopened = {"127.0.0.1", "28335"};
+    xsl_relay_set_endpoint(ahead, &relay_ip);
+    xsl_relay_set_endpoint(behind, &observer);
+    xsl_relay_set_endpoint(not_ready, &unopened);
+    assert(xsl_relay_endpoint_ready(&relay_ip));
+    assert(!xsl_relay_endpoint_ready(&unopened) && !xsl_relay_tip_to(&unopened, &tip));
+    for (size_t i = 0; i < XSL_RELAY_QUEUE; ++i) assert(xsl_relay_tip_to(&relay_ip, &tip));
+    assert(!xsl_relay_tip_to(&relay_ip, &tip));
+    assert(!awake(behind) && !awake(source) && awake(ahead));
+    assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == XSL_RELAY_QUEUE);
+    for (size_t i = 0; i < XSL_RELAY_QUEUE; ++i) assert(!memcmp(result[i], tip.id, sizeof tip.id));
+
     /* One claim per hash, with release and expiry allowing a different owner. */
     xsl_relay_progress(xsl_relay_id(ahead), &tip, 1, 0);
     assert(xsl_relay_take(ahead, result, XSL_RELAY_QUEUE) == 0);

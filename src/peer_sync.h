@@ -45,6 +45,14 @@ XslSyncStatus xsl_peer_sync(int fd, XslNetwork, XslStore *, XslProof *,
  * claim, not proof of acceptance or validated chain data. */
 XslSyncStatus xsl_peer_read_tip(int fd, XslNetwork, XslStore *, XslSyncProgress *);
 
+typedef struct { char host[46], port[6]; } XslNumericPeer;
+/* Canonical numeric unicast endpoint, including IPv4-mapped aliases. No DNS. */
+int xsl_peer_numeric(const char *host, const char *port, XslNumericPeer *);
+int xsl_peer_same(const XslNumericPeer *, const XslNumericPeer *);
+int xsl_peer_remote(int fd, XslNumericPeer *);
+XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *, XslNetwork, XslStore *, XslSyncProgress *);
+int xsl_peer_matches_tip(const XslIndexedHeader *, const XslSyncProgress *);
+
 /* Send a locally validated, committed full block on the negotiated session.
  * A successful TCP write is not a peer acceptance acknowledgement. */
 int xsl_peer_announce_block(int fd, XslNetwork, const uint8_t *, size_t);

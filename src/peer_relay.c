@@ -26,6 +26,7 @@ typedef struct { uint64_t sender, target; } StemSenderRoute;
 struct XslRelayPeer {
     uint64_t id, height;
     int pipefd[2], hello;
+    XslNumericPeer endpoint;
     XslHash queued[XSL_RELAY_QUEUE];
     size_t count;
     XslRelayTx tx_queued[XSL_RELAY_TX_QUEUE];
@@ -486,6 +487,42 @@ void xsl_relay_tick(void)
         memset(&stem_pool[--stem_count], 0, sizeof stem_pool[0]);
     }
     pthread_mutex_unlock(&lock);
+}
+
+void xsl_relay_set_endpoint(XslRelayPeer *peer, const XslNumericPeer *endpoint)
+{
+    pthread_mutex_lock(&lock);
+    peer->endpoint = *endpoint;
+    pthread_mutex_unlock(&lock);
+}
+
+static XslRelayPeer *find_endpoint(const XslNumericPeer *endpoint)
+{
+    if (!endpoint->host[0]) return NULL;
+    for (size_t i = 0; i < SESSION_MAX; ++i) {
+        XslRelayPeer *p = peers[i];
+        if (p && p->hello && !strcmp(p->endpoint.host, endpoint->host) &&
+            !strcmp(p->endpoint.port, endpoint->port)) return p;
+    }
+    return NULL;
+}
+
+int xsl_relay_endpoint_ready(const XslNumericPeer *endpoint)
+{
+    pthread_mutex_lock(&lock);
+    int ready = find_endpoint(endpoint) != NULL;
+    pthread_mutex_unlock(&lock);
+    return ready;
+}
+
+int xsl_relay_tip_to(const XslNumericPeer *endpoint, const XslIndexedHeader *tip)
+{
+    pthread_mutex_lock(&lock);
+    XslRelayPeer *p = find_endpoint(endpoint);
+    int queued = p && p->count < XSL_RELAY_QUEUE && (p->count || wake_peer(p));
+    if (queued) memcpy(p->queued[p->count++], tip->id, XSL_HASH_SIZE);
+    pthread_mutex_unlock(&lock);
+    return queued;
 }
 
 int xsl_relay_has_hello(void)

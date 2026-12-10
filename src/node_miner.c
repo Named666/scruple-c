@@ -3,17 +3,21 @@
 #endif
 
 #include "node_miner.h"
+#include "peer_relay.h"
 #include "sqi_verify_ref.h"
 #include "store.h"
 
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-enum { NONCE_BATCH = 64 };
+enum { DEVNET_BATCH = 64, TESTNET_BATCH = 65536 };
 struct XslNodeMiner {
+    XslNetwork net;
+    XslTestnetMiningPeers testnet;
     XslStore *store;
     XslProof *proof;
     XslHash payout;
@@ -47,6 +51,73 @@ static int synced(XslStore *store, XslIndexedHeader *tip)
            memcmp(tip->id, best.id, XSL_HASH_SIZE) == 0;
 }
 
+static int transport_ready(const XslNodeMiner *miner)
+{
+    return miner->net == XSL_TESTNET ?
+        xsl_relay_endpoint_ready(&miner->testnet.relay) : miner->ready();
+}
+
+static int same_parent(XslNodeMiner *miner, const XslNumericPeer *peer,
+                       const XslIndexedHeader *parent)
+{
+    XslSyncProgress observed;
+    return !should_stop(miner) &&
+           xsl_peer_probe_tip(peer, miner->net, miner->store, &observed) == XSL_SYNC_AT_PEER_END &&
+           xsl_peer_matches_tip(parent, &observed);
+}
+
+static int agrees(XslNodeMiner *miner, const XslIndexedHeader *parent)
+{
+    if (miner->net != XSL_TESTNET) return 1;
+    XslIndexedHeader current;
+    return transport_ready(miner) &&
+           same_parent(miner, &miner->testnet.observer, parent) &&
+           same_parent(miner, &miner->testnet.relay, parent) &&
+           synced(miner->store, &current) &&
+           memcmp(current.id, parent->id, XSL_HASH_SIZE) == 0;
+}
+
+static void pause_worker(XslNodeMiner *miner, unsigned steps)
+{
+    const struct timespec pause = {0, 200000000};
+    while (steps-- && !should_stop(miner)) (void)nanosleep(&pause, NULL);
+}
+
+static void log_block(const char *label, const XslIndexedHeader *block)
+{
+    char hash[2 * XSL_HASH_SIZE + 1];
+    for (size_t i = 0; i < XSL_HASH_SIZE; ++i)
+        (void)snprintf(hash + 2 * i, 3, "%02x", (unsigned)block->id[i]);
+    fprintf(stderr, "%s %" PRIu64 " %s.\n", label, block->height, hash);
+}
+
+static int publish(XslNodeMiner *miner, const XslIndexedHeader *block)
+{
+    if (miner->net != XSL_TESTNET) {
+        miner->committed(block);
+        return 1;
+    }
+    log_block("Mined testnet block", block);
+    if (!xsl_relay_tip_to(&miner->testnet.relay, block)) {
+        fputs("Testnet miner stopped: committed block could not be queued for its relay.\n", stderr);
+        return 0;
+    }
+    for (unsigned i = 0; i < 8 && !should_stop(miner); ++i) {
+        XslSyncProgress observed;
+        if (xsl_peer_probe_tip(&miner->testnet.observer, miner->net, miner->store, &observed)
+            == XSL_SYNC_AT_PEER_END) {
+            if (xsl_peer_matches_tip(block, &observed)) {
+                log_block("Observer reported active testnet block", block);
+                return 1;
+            }
+            if (observed.peer_height >= block->height) break;
+        }
+        pause_worker(miner, 5);
+    }
+    fputs("Testnet miner stopped: observer did not report the exact committed tip.\n", stderr);
+    return 0;
+}
+
 static int cancel_work(void *opaque)
 {
     Work *work = opaque;
@@ -55,7 +126,7 @@ static int cancel_work(void *opaque)
      * the parent and best header atomically even between polls. */
     if (work->polls++ % 8) return 0;
     XslIndexedHeader tip;
-    return !work->miner->ready() || !synced(work->miner->store, &tip) ||
+    return !transport_ready(work->miner) || !synced(work->miner->store, &tip) ||
            memcmp(tip.id, work->parent, XSL_HASH_SIZE) != 0;
 }
 
@@ -65,67 +136,85 @@ static void *mine(void *opaque)
     uint8_t *bytes = malloc(XSL_MAX_BLOCK_BYTES);
     if (!bytes) { fputs("Could not allocate the mining template.\n", stderr); return NULL; }
     uint64_t nonce = 0;
+    unsigned budget = miner->net == XSL_TESTNET ? TESTNET_BATCH : DEVNET_BATCH;
+    int waiting = 0;
     while (miner->remaining && !should_stop(miner)) {
         XslIndexedHeader parent, found;
         XslHeaderContext context;
         time_t now = time(NULL);
         if (now < 0) break;
         size_t length = 0;
-        if (miner->ready() && xsl_store_read_begin(miner->store)) {
+        if (transport_ready(miner) && xsl_store_read_begin(miner->store)) {
             if (synced(miner->store, &parent))
-                length = miner->prepare(miner->store, &parent, (uint64_t)now,
+                length = miner->prepare(miner->net, miner->store, &parent, (uint64_t)now,
                                         miner->payout, bytes, &context);
             if (!xsl_store_read_end(miner->store)) length = 0;
         }
+        if (length && !agrees(miner, &parent)) {
+            if (!waiting) fputs("Testnet mining waiting for both peers to report the same validated parent.\n", stderr);
+            waiting = 1;
+            length = 0;
+        }
         if (length) {
+            waiting = 0;
+            if (miner->net == XSL_TESTNET && !xsl_mining_random_nonce(&nonce)) {
+                fputs("Testnet mining stopped: OS nonce entropy unavailable.\n", stderr);
+                break;
+            }
             context.entry.header.nonce = nonce;
             xsl_header_encode(&context.entry.header, bytes);
-            nonce += NONCE_BATCH;
+            nonce += budget;
             Work work = {.miner = miner};
             memcpy(work.parent, parent.id, XSL_HASH_SIZE);
             XslHash id;
             XslMineStatus outcome = xsl_mine_block_cancellable(
-                miner->proof, context.seed, bytes, length, NONCE_BATCH, id, cancel_work, &work);
+                miner->proof, context.seed, bytes, length, budget, id, cancel_work, &work);
             if (outcome == XSL_MINE_FOUND) {
                 XslHeader header;
                 now = time(NULL);
-                if (!should_stop(miner) && miner->ready() && now >= 0 &&
+                if (!should_stop(miner) && transport_ready(miner) && agrees(miner, &parent) && now >= 0 &&
                     xsl_header_decode(bytes, XSL_HEADER_SIZE, &header) == XSL_WIRE_OK &&
-                    xsl_verify_header(miner->proof, XSL_DEVNET, &header, (uint64_t)now,
+                    xsl_verify_header(miner->proof, miner->net, &header, (uint64_t)now,
                                       xsl_store_header, miner->store, &found) == XSL_HEADER_OK &&
                     memcmp(id, found.id, XSL_HASH_SIZE) == 0 &&
                     xsl_store_connect_mined(miner->store, &found, bytes, length,
                                              xsl_verify_signature_reference, NULL, NULL) == XSL_STORE_OK) {
                     --miner->remaining;
-                    miner->committed(&found);
+                    if (!publish(miner, &found)) break;
                 }
             } else if (outcome != XSL_MINE_CANCELLED && outcome != XSL_MINE_EXHAUSTED) {
-                fputs("Devnet mining stopped: template or RandomX error.\n", stderr);
+                fputs("Mining stopped: template or RandomX error.\n", stderr);
                 break;
             }
         }
-        const struct timespec pause = {0, 200000000};
-        (void)nanosleep(&pause, NULL);
+        pause_worker(miner, miner->net == XSL_TESTNET ? 15 : 1);
     }
     free(bytes);
     return NULL;
 }
 
-XslNodeMiner *xsl_node_miner_start(const char *database, const XslHash payout,
-                                   unsigned blocks, XslMinerReady ready, XslMinerTemplate prepare,
+XslNodeMiner *xsl_node_miner_start(XslNetwork net, const char *database, const XslHash payout,
+                                   unsigned blocks, const XslTestnetMiningPeers *testnet,
+                                   XslMinerReady ready, XslMinerTemplate prepare,
                                    XslMinerCommitted committed)
 {
-    if (!blocks || !ready || !prepare || !committed) return NULL;
+    if (!blocks || !ready || !prepare || !committed ||
+        ((net == XSL_TESTNET) != (testnet != NULL)) ||
+        (net != XSL_TESTNET && net != XSL_DEVNET) ||
+        (testnet && (!testnet->relay.host[0] || !testnet->observer.host[0] ||
+                     xsl_peer_same(&testnet->relay, &testnet->observer)))) return NULL;
     XslNodeMiner *miner = calloc(1, sizeof *miner);
     if (!miner) return NULL;
     if (pthread_mutex_init(&miner->lock, NULL) != 0) { free(miner); return NULL; }
+    miner->net = net;
+    if (testnet) miner->testnet = *testnet;
     memcpy(miner->payout, payout, XSL_HASH_SIZE);
     miner->remaining = blocks;
     miner->ready = ready;
     miner->prepare = prepare;
     miner->committed = committed;
     miner->proof = xsl_proof_create();
-    if (miner->proof && xsl_store_open(database, XSL_DEVNET, &miner->store) == XSL_STORE_OK &&
+    if (miner->proof && xsl_store_open(database, net, &miner->store) == XSL_STORE_OK &&
         pthread_create(&miner->thread, NULL, mine, miner) == 0)
         return miner;
     xsl_store_close(miner->store);

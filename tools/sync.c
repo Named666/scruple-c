@@ -81,43 +81,6 @@ typedef struct {
     const char *address, *port;
 } MinePeer;
 
-/* Canonical numeric addresses make the verifier and the relay unambiguous
- * (including IPv4-mapped aliases). Operators must choose separate nodes. */
-static int mining_ip(const char *s, char out[INET6_ADDRSTRLEN])
-{
-    struct in_addr v4;
-    struct in6_addr v6;
-    if (inet_pton(AF_INET, s, &v4) != 1) {
-        if (inet_pton(AF_INET6, s, &v6) != 1) return 0;
-        if (!IN6_IS_ADDR_V4MAPPED(&v6))
-            return !IN6_IS_ADDR_UNSPECIFIED(&v6) && !IN6_IS_ADDR_MULTICAST(&v6) &&
-                   inet_ntop(AF_INET6, &v6, out, INET6_ADDRSTRLEN) != NULL;
-        memcpy(&v4, v6.s6_addr + 12, sizeof v4);
-    }
-    uint32_t n = ntohl(v4.s_addr);
-    return n && n != UINT32_MAX && !IN_MULTICAST(n) &&
-           inet_ntop(AF_INET, &v4, out, INET6_ADDRSTRLEN) != NULL;
-}
-
-static int random_start(MineBudget *budget)
-{
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0) return 0;
-    uint8_t *out = (uint8_t *)&budget->start_nonce;
-    size_t got = 0;
-    while (got < sizeof budget->start_nonce) {
-        ssize_t n = read(fd, out + got, sizeof budget->start_nonce - got);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { close(fd); return 0; }
-        got += (size_t)n;
-    }
-    close(fd);
-    /* Keep the entire contiguous nonce budget within the u64 range. */
-    if (budget->start_nonce > UINT64_MAX - (budget->attempts - 1))
-        budget->start_nonce -= budget->attempts - 1;
-    return 1;
-}
-
 static int number(const char *s, uint64_t max, uint64_t *out)
 {
     if (!*s || strspn(s, "0123456789") != strlen(s)) return 0;
@@ -160,11 +123,6 @@ static int active_ready(XslStore *store, XslIndexedHeader *tip)
            memcmp(tip->id, best.id, 32) == 0;
 }
 
-static int matching_tip(const XslIndexedHeader *tip, const XslSyncProgress *peer)
-{
-    return tip->height == peer->peer_height && memcmp(tip->id, peer->peer_tip, XSL_HASH_SIZE) == 0;
-}
-
 static XslSyncStatus sync_peer(int fd, XslNetwork net, XslStore *store, XslProof *proof,
                                unsigned limit, XslSyncProgress *progress)
 {
@@ -180,7 +138,7 @@ static int agrees(const MinePeer *peer, XslNetwork net, XslStore *store, XslProo
     XslSyncStatus status = sync_peer(fd, net, store, proof, 0, &progress);
     close(fd);
     XslIndexedHeader active;
-    return status == XSL_SYNC_AT_PEER_END && matching_tip(parent, &progress) &&
+    return status == XSL_SYNC_AT_PEER_END && xsl_peer_matches_tip(parent, &progress) &&
            active_ready(store, &active) && memcmp(parent->id, active.id, XSL_HASH_SIZE) == 0;
 }
 
@@ -193,7 +151,7 @@ static int observe(const MinePeer *peer, XslNetwork net, XslStore *store, const 
         XslSyncStatus status = xsl_peer_read_tip(fd, net, store, &progress);
         close(fd);
         if (status != XSL_SYNC_AT_PEER_END) return 0;
-        if (matching_tip(mined, &progress)) return 1;
+        if (xsl_peer_matches_tip(mined, &progress)) return 1;
         if (progress.peer_height >= mined->height) return 0;
         if (i < 5) sleep(1);
     }
@@ -205,7 +163,7 @@ static int mine_once(XslNetwork net, XslStore *store, XslProof *proof,
                      const MineBudget *budget, const XslSyncProgress *initial)
 {
     XslIndexedHeader parent, current, mined;
-    if (!active_ready(store, &parent) || !matching_tip(&parent, initial)) {
+    if (!active_ready(store, &parent) || !xsl_peer_matches_tip(&parent, initial)) {
         fputs("Mining requires a complete active tip matching the peer's HELLO.\n", stderr);
         return 1;
     }
@@ -246,7 +204,7 @@ static int mine_once(XslNetwork net, XslStore *store, XslProof *proof,
     int result = 1;
     if (fresh != XSL_SYNC_AT_PEER_END || !active_ready(store, &current) ||
         memcmp(current.id, parent.id, 32) != 0 ||
-        !matching_tip(&current, &refreshed)) {
+        !xsl_peer_matches_tip(&current, &refreshed)) {
         fputs("Discarded candidate: peer sync incomplete or parent changed.\n", stderr);
         goto done;
     }
@@ -321,27 +279,30 @@ int main(int argc, char **argv)
         fputs("Mining and relay are enabled only for isolated loopback.\n", stderr);
         return 2;
     }
-    char relay_ip[INET6_ADDRSTRLEN], observer_ip[INET6_ADDRSTRLEN];
+    XslNumericPeer relay_ip, observer_ip;
     MinePeer relay = {argv[3], argv[4]}, observer = {NULL, NULL};
     if (testnet_mining) {
         if (net != XSL_TESTNET || !read_hash(argv[6], payout) ||
             !number(argv[7], 65536, &attempts) || !attempts ||
             !number(argv[9], 65535, &observer_port) || !observer_port ||
-            !mining_ip(relay.address, relay_ip) || !mining_ip(argv[8], observer_ip))
+            !xsl_peer_numeric(relay.address, relay.port, &relay_ip) ||
+            !xsl_peer_numeric(argv[8], argv[9], &observer_ip))
             return usage();
-        if (port == observer_port && !strcmp(relay_ip, observer_ip)) {
+        if (xsl_peer_same(&relay_ip, &observer_ip)) {
             fputs("Relay and observer must be separate endpoints.\n", stderr);
             return 2;
         }
-        relay.address = relay_ip;
-        observer = (MinePeer){observer_ip, argv[9]};
+        relay = (MinePeer){relay_ip.host, relay_ip.port};
+        observer = (MinePeer){observer_ip.host, observer_ip.port};
     }
     budget.attempts = (unsigned)attempts;
     budget.fixed_clock = mining && argc == 10;
-    if (testnet_mining && !random_start(&budget)) {
+    if (testnet_mining && !xsl_mining_random_nonce(&budget.start_nonce)) {
         fputs("Could not draw a starting nonce.\n", stderr);
         return 1;
     }
+    if (testnet_mining && budget.start_nonce > UINT64_MAX - (attempts - 1))
+        budget.start_nonce -= attempts - 1;
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
     XslStore *store = NULL;
     XslStoreStatus opened = xsl_store_open(argv[2], net, &store);

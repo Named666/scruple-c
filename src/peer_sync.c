@@ -5,10 +5,12 @@
 #include "peer_sync.h"
 #include "p2p_wire.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -58,6 +60,49 @@ int xsl_peer_connect(const char *address, const char *port)
         if (fd >= 0) return fd;
     }
     return -1;
+}
+
+int xsl_peer_numeric(const char *host, const char *port, XslNumericPeer *out)
+{
+    struct in_addr v4;
+    struct in6_addr v6;
+    XslNumericPeer peer = {{0}, {0}};
+    if (!*port || strlen(port) > 5 || strspn(port, "0123456789") != strlen(port))
+        return 0;
+    unsigned long n = strtoul(port, NULL, 10);
+    if (!n || n > 65535) return 0;
+    (void)snprintf(peer.port, sizeof peer.port, "%lu", n);
+    if (inet_pton(AF_INET, host, &v4) != 1) {
+        if (inet_pton(AF_INET6, host, &v6) != 1) return 0;
+        if (!IN6_IS_ADDR_V4MAPPED(&v6)) {
+            if (IN6_IS_ADDR_UNSPECIFIED(&v6) || IN6_IS_ADDR_MULTICAST(&v6) ||
+                !inet_ntop(AF_INET6, &v6, peer.host, sizeof peer.host)) return 0;
+            *out = peer;
+            return 1;
+        }
+        memcpy(&v4, v6.s6_addr + 12, sizeof v4);
+    }
+    uint32_t ip = ntohl(v4.s_addr);
+    if (!ip || ip == UINT32_MAX || IN_MULTICAST(ip) ||
+        !inet_ntop(AF_INET, &v4, peer.host, sizeof peer.host)) return 0;
+    *out = peer;
+    return 1;
+}
+
+int xsl_peer_same(const XslNumericPeer *a, const XslNumericPeer *b)
+{
+    return !strcmp(a->host, b->host) && !strcmp(a->port, b->port);
+}
+
+int xsl_peer_remote(int fd, XslNumericPeer *out)
+{
+    struct sockaddr_storage remote;
+    socklen_t length = sizeof remote;
+    char host[64], port[6];
+    return getpeername(fd, (struct sockaddr *)&remote, &length) == 0 &&
+           getnameinfo((struct sockaddr *)&remote, length, host, sizeof host, port, sizeof port,
+                       NI_NUMERICHOST | NI_NUMERICSERV) == 0 &&
+           xsl_peer_numeric(host, port, out);
 }
 
 static int64_t now_ms(void)
@@ -291,6 +336,25 @@ XslSyncStatus xsl_peer_read_tip(int fd, XslNetwork net, XslStore *store, XslSync
     *progress = (XslSyncProgress){0};
     int64_t start = now_ms();
     return start < 0 ? XSL_SYNC_IO : exchange_hello(fd, net, store, start + WAIT_MS, progress);
+}
+
+XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *peer, XslNetwork net, XslStore *store,
+                                XslSyncProgress *progress)
+{
+    int fd = xsl_peer_connect(peer->host, peer->port);
+    if (fd < 0) return XSL_SYNC_IO;
+    *progress = (XslSyncProgress){0};
+    int64_t start = now_ms();
+    XslSyncStatus status = start < 0 ? XSL_SYNC_IO :
+        exchange_hello(fd, net, store, start + 3000, progress);
+    close(fd);
+    return status;
+}
+
+int xsl_peer_matches_tip(const XslIndexedHeader *tip, const XslSyncProgress *peer)
+{
+    return tip->height == peer->peer_height &&
+           memcmp(tip->id, peer->peer_tip, XSL_HASH_SIZE) == 0;
 }
 
 XslSyncStatus xsl_peer_sync(int fd, XslNetwork net, XslStore *store, XslProof *proof,

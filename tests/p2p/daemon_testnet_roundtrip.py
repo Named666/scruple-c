@@ -1,0 +1,99 @@
+"""Run the gated C daemon miner on an isolated two-peer Rust testnet."""
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+
+from follow_roundtrip import following, wait_until
+from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wait_peer
+
+PAYOUT = "42" * 32  # Disposable, isolated testnet only.
+
+
+def main(rust, binary):
+    with tempfile.TemporaryDirectory(prefix="xsl-gated-daemon-") as temp:
+        root = Path(temp)
+        rdir, odir, wrong = (root / name for name in ("relay", "observer", "wrong"))
+        db, log = root / "native.sqlite3", root / "native.log"
+        for directory in (rdir, odir, wrong):
+            directory.mkdir()
+
+        def opts(relay, observer):
+            return ("--no-dns-seeds", "--mine-testnet", PAYOUT, "1", relay, observer)
+
+        for network, args in (
+            ("mainnet", opts("127.0.0.1:1", "127.0.0.1:2")),
+            ("devnet", opts("127.0.0.1:1", "127.0.0.1:2")),
+            ("testnet", opts("127.0.0.1:1234", "[::ffff:127.0.0.1]:01234")),
+            ("testnet", opts("127.0.0.1:1", "localhost:2")),
+            ("testnet", opts("127.0.0.1:1", "127.0.0.1:2") + ("--sync-peer", "127.0.0.1:2")),
+            ("testnet", opts("127.0.0.1:1", "127.0.0.1:2") + ("1796256300",)),
+        ):
+            result = subprocess.run([binary, network, str(db), "127.0.0.1", "0", *args],
+                                    text=True, capture_output=True, timeout=5)
+            assert result.returncode == 2 and not db.exists(), result
+
+        # A local wildcard bind includes 127/8 aliases; its own HELLO
+        # must not count as independent adoption.
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            own_port = reserved.getsockname()[1]
+        self_result = subprocess.run(
+            [binary, "testnet", str(root / "self.sqlite3"), "0.0.0.0", str(own_port),
+             *opts("127.0.0.1:1", f"127.0.0.2:{own_port}")],
+            text=True, capture_output=True, timeout=5)
+        assert self_result.returncode == 2 and "own relay or observer" in self_result.stderr, self_result
+
+        def waiting():
+            return "waiting for both peers" in log.read_text()
+
+        with node(rust, rdir, network="testnet", p2p=True) as (rport, rcookie):
+            relay = f"127.0.0.1:{wait_peer(rdir)}"
+            with node(rust, wrong, p2p=True) as _:
+                observer = f"127.0.0.1:{wait_peer(wrong)}"
+                with following(binary, db, [], log, extra=opts(relay, observer), network="testnet"):
+                    wait_until(waiting, 15)
+                    assert "Mined testnet" not in log.read_text() and not disk_utxos(db)
+                    assert rpc(rport, rcookie, "info")["height"] == 0
+
+            with socket.socket() as reserved:
+                reserved.bind(("127.0.0.1", 0))
+                p2p_port = reserved.getsockname()[1]
+                observer = f"127.0.0.1:{p2p_port}"
+            with following(binary, db, [], log, extra=opts(relay, observer), network="testnet") as (proc, _):
+                # Only the configured relay is an outbound session. The
+                # missing observer must prevent hashing or relaying a block.
+                wait_until(waiting, 15)
+                assert "Mined testnet" not in log.read_text() and not disk_utxos(db)
+                with node(rust, odir, network="testnet", p2p=True,
+                          p2p_port=p2p_port, peer=relay) as (oport, ocookie):
+                    wait_until(lambda: rpc(oport, ocookie, "info")["connected_peers"], 15)
+                    match = wait_until(lambda: re.search(
+                        r"Observer reported active testnet block 1 ([a-f0-9]{64})\.", log.read_text()), 1800)
+                    block_id = match.group(1)
+                    for port, cookie in ((rport, rcookie), (oport, ocookie)):
+                        info = rpc(port, cookie, "info")
+                        assert info["height"] == 1 and info["tip_hash"] == block_id, info
+                        block = rpc(port, cookie, "get_block", height=1, verbose=True)
+                        assert block["hash"] == block_id and block["tx_count"] == 1
+                        assert disk_utxos(db) == rust_utxo_set(port, cookie, [block])
+                    assert log.read_text().count("Mined testnet block ") == 1
+                    assert f"port {p2p_port} connected." not in log.read_text()
+                    assert proc.poll() is None
+            stale = root / "stale"
+            stale.mkdir()
+            with node(rust, stale, network="testnet", p2p=True) as _:
+                observer = f"127.0.0.1:{wait_peer(stale)}"
+                with following(binary, db, [], log, extra=opts(relay, observer), network="testnet"):
+                    wait_until(waiting, 15)
+                    assert "Mined testnet" not in log.read_text()
+                    assert rpc(rport, rcookie, "info")["tip_hash"] == block_id
+            print(f"Testnet daemon miner: both independent Rust active tips and UTXOs match {block_id}.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("Usage: daemon_testnet_roundtrip.py RUST_NODE C_NODE")
+    main(*[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]])
