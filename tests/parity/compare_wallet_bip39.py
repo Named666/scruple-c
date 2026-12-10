@@ -13,12 +13,14 @@ def run(executable, lines):
 
 def main():
     c_probe, rust, seed_probe = sys.argv[1:]
-    vectors = [
-        bytes(32),
-        bytes([0xff] * 32),
-        bytes(range(32)),
-        bytes((i * 29 + 7) & 0xff for i in range(32)),
-    ]
+    vectors = []
+    for size in (16, 20, 24, 28, 32):
+        vectors.extend([
+            bytes(size),
+            bytes([0xff] * size),
+            bytes(range(size)),
+            bytes((i * 29 + 7) & 0xff for i in range(size)),
+        ])
     c_rows = run(c_probe, [v.hex() for v in vectors])
     if len(c_rows) != len(vectors):
         raise RuntimeError("C BIP39 probe output count mismatch")
