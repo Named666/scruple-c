@@ -3,6 +3,8 @@
 #endif
 
 #include "peer_relay.h"
+#include "p2p_wire.h"
+#include "block.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,6 +20,8 @@ struct XslRelayPeer {
     int pipefd[2], hello;
     XslHash queued[XSL_RELAY_QUEUE];
     size_t count;
+    XslRelayTx tx_queued[XSL_RELAY_TX_QUEUE];
+    size_t tx_count;
     XslHash batch_tip, requested;
     uint64_t batch_height;
     int64_t claim_expires;
@@ -88,6 +92,7 @@ void xsl_relay_close(XslRelayPeer *p)
         }
     }
     pthread_mutex_unlock(&lock);
+    for (size_t i = 0; i < p->tx_count; ++i) free(p->tx_queued[i].bytes);
     close(p->pipefd[0]);
     close(p->pipefd[1]);
     free(p);
@@ -173,7 +178,7 @@ size_t xsl_relay_take(XslRelayPeer *p, XslHash *out, size_t capacity)
     p->count -= n;
     if (p->count)
         memmove(p->queued, p->queued + n, p->count * sizeof *out);
-    else {
+    else if (!p->tx_count) {
         uint8_t wake[256];
         ssize_t got;
         do { got = read(p->pipefd[0], wake, sizeof wake); } while (got > 0 || (got < 0 && errno == EINTR));
@@ -182,6 +187,45 @@ size_t xsl_relay_take(XslRelayPeer *p, XslHash *out, size_t capacity)
     return n;
 }
 
+size_t xsl_relay_take_txs(XslRelayPeer *p, XslRelayTx *out, size_t capacity)
+{
+    pthread_mutex_lock(&lock);
+    size_t n = p->tx_count < capacity ? p->tx_count : capacity;
+    if (n) {
+        memcpy(out, p->tx_queued, n * sizeof *out);
+        p->tx_count -= n;
+        if (p->tx_count) memmove(p->tx_queued, p->tx_queued + n, p->tx_count * sizeof *out);
+    }
+    if (!p->tx_count && !p->count) {
+        uint8_t wake[256]; ssize_t got;
+        do { got = read(p->pipefd[0], wake, sizeof wake); } while (got > 0 || (got < 0 && errno == EINTR));
+    }
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
+void xsl_relay_tx_free(XslRelayTx *tx)
+{
+    if (!tx) return;
+    free(tx->bytes); tx->bytes = NULL; tx->len = 0;
+}
+
+void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t len)
+{
+    if (!bytes || !len || len > XSL_MAX_TRANSACTION_BYTES ||
+        (kind != XSL_P2P_MSG_TX_STEM && kind != XSL_P2P_MSG_TX_FLUFF)) return;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < SESSION_MAX; ++i) {
+        XslRelayPeer *p = peers[i];
+        if (!p || !p->hello || p->id == origin || p->tx_count == XSL_RELAY_TX_QUEUE) continue;
+        uint8_t *copy = malloc(len);
+        if (!copy) continue;
+        memcpy(copy, bytes, len);
+        if (!p->count && !p->tx_count && !wake_peer(p)) { free(copy); continue; }
+        p->tx_queued[p->tx_count++] = (XslRelayTx){copy, len};
+    }
+    pthread_mutex_unlock(&lock);
+}
 void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *tip)
 {
     pthread_mutex_lock(&lock);
