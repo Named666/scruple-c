@@ -14,6 +14,9 @@ The base C build requires a C compiler and `ar`, not Cargo. The optional proof a
 
 Implemented: strict wire decoding of headers, transactions, authorization structures, and blocks; canonical header/varint encoding; transaction IDs, witness IDs, header IDs, and dual Merkle commitments; deterministic genesis blocks and epoch-zero seeds for all three networks; compact targets, work, LWMA, and RandomX epoch selection. The optional RandomX adapter verifies declared targets; it does not verify the chain's expected target or choose its seed.
 
+A [devnet mining walkthrough](docs/MINING.md) runs the C99 nonce miner against
+a local Rust node and verifies accepted blocks and a confirmed spend.
+
 Not implemented: full transaction/block construction, consensus validation, chain state, mempool, storage, network/RPC, or wallet. Wire acceptance and commitment computation are not signatures or consensus verification.
 
 See [design and parity gates](docs/PARITY.md) and [vendored dependencies](vendor/README.md).

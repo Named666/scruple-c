@@ -1,0 +1,42 @@
+# Mine on an isolated devnet
+
+`scruple-c-mine` searches nonces in C99 with Light-mode RandomX. It changes only
+the 8-byte nonce, verifies the template's structure and Merkle commitment, and
+emits the solved canonical block. It is **not** a standalone node. The Rust node
+supplies the template and seed, handles the wallet, and accepts/rejects blocks.
+The included RPC bridge talks to IPv4 loopback only and rejects non-devnet nodes.
+
+From a clean checkout, first follow [PARITY.md](PARITY.md) to build the pinned
+Rust reference and native RandomX. Then:
+
+```sh
+cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --bin scruple
+rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -print -quit)
+rx_dir=$(dirname "$(dirname "$rx_header")")
+RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob mine
+python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine
+```
+
+The end-to-end test uses a disposable devnet data directory and ephemeral
+wallets. It mines blocks 1–3, spends the matured first coinbase using the Rust
+wallet, mines the signed spend in block 4, and checks that both the tip and
+recipient UTXO survive a daemon restart. It has no public peers.
+
+To use the C miner against your own isolated Rust devnet:
+
+```sh
+upstream/target/release/scruple node --network devnet --data-dir ./devnet-data \
+  --rpc 127.0.0.1:28532 --no-listen --no-dns-seeds
+```
+
+In another terminal, use a payout address from a dedicated devnet wallet:
+
+```sh
+python3 tools/devnet_mine.py --port 28532 --cookie-file ./devnet-data/.cookie \
+  --address YOUR_DEVNET_ADDRESS --blocks 1
+```
+
+The low-level interface is `build/scruple-c-mine SEED_HEX MAX_NONCES`: stdin and
+stdout carry binary blocks; stderr carries the block ID or error. Exit code 3
+means the nonce budget was exhausted. The experimental worker is single-threaded,
+with no pool protocol, stale-template refresh, or mainnet support in the bridge.

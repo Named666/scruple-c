@@ -34,3 +34,6 @@ jobs:
           rx_dir=$(dirname "$(dirname "$rx_header")")
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob proof-probe
           python3 tests/parity/compare_proof.py build/proof-probe upstream/target/release/examples/c_parity_oracle
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --bin scruple
+          RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob mine
+          python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine

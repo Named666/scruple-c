@@ -1,3 +1,7 @@
+/* Bootstrap feature macros are local to nob, not the protocol library. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -13,15 +17,16 @@ int main(int argc, char **argv)
     bool test = strcmp(task, "test") == 0 || sanitize;
     bool parity = strcmp(task, "parity-probe") == 0;
     bool proof = strcmp(task, "proof-probe") == 0;
+    bool miner = strcmp(task, "mine") == 0;
     const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
     const char *rx_library = getenv("RANDOMX_LIBRARY");
     const char *cxx = getenv("CXX");
-    if (proof && (!rx_include || !rx_library)) {
-        nob_log(NOB_ERROR, "proof-probe needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY");
+    if ((proof || miner) && (!rx_include || !rx_library)) {
+        nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -49,17 +54,27 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
-    if (proof) {
+    if (proof || miner) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I", rx_include,
                        "-c", "src/proof.c", "-o", "build/proof.o");
         if (!nob_cmd_run(&cmd)) return 1;
+        if (miner) {
+            nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                           "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
+                           "-c", "src/mining.c", "-o", "build/mining.o");
+            if (!nob_cmd_run(&cmd)) return 1;
+        }
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
-                       "-Wall", "-Wextra", "-Werror", "-Isrc", "-c", "tests/parity/proof_probe.c",
-                       "-o", "build/proof-probe.o");
+                       "-Wall", "-Wextra", "-Werror", "-Isrc", "-c",
+                       miner ? "tools/mine.c" : "tests/parity/proof_probe.c",
+                       "-o", "build/proof-main.o");
         if (!nob_cmd_run(&cmd)) return 1;
-        nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread", "build/proof-probe.o",
-                       "build/proof.o", "build/libscruple.a", rx_library, "-o", "build/proof-probe");
+        nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread", "build/proof-main.o",
+                       "build/proof.o");
+        if (miner) nob_cmd_append(&cmd, "build/mining.o");
+        nob_cmd_append(&cmd, "build/libscruple.a", rx_library, "-o",
+                       miner ? "build/scruple-c-mine" : "build/proof-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     if (!test && !parity) return 0;
