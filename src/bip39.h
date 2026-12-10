@@ -12,5 +12,8 @@
 int xsl_bip39_entropy_to_mnemonic(const uint8_t *entropy, char *phrase, size_t phrase_capacity);
 /* Parse exactly 24 English words and verify the BIP-39 checksum. */
 int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy);
+/* BIP-39 NFKD + PBKDF2-HMAC-SHA512 (2048 rounds) seed derivation. */
+int xsl_bip39_mnemonic_to_seed(const char *phrase, const char *passphrase,
+                               uint8_t seed[static 64]);
 
 #endif
