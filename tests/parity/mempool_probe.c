@@ -76,7 +76,6 @@ int main(void)
         XslBlockDelta *delta = NULL;
         XslBlockStatus status = xsl_validate_mempool_tx(
             XSL_DEVNET, tx, len, 2, lookup, &f, xsl_verify_signature_reference, NULL, &delta);
-        uint64_t fee = status == XSL_BLOCK_OK ? xsl_block_fees(delta) : 0;
         XslMempool *pool = xsl_mempool_new(XSL_DEVNET, 50000000, 86400);
         if (!pool) return 3;
         XslBlockStatus pool_validation = XSL_BLOCK_BACKEND;
