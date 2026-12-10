@@ -25,8 +25,10 @@ int main(void)
 
     struct stat st;
     if (stat(third.path, &st) != 0 || (st.st_mode & 0777) != 0600) return 5;
+    char lockpath[sizeof path + 6];
+    if (snprintf(lockpath, sizeof lockpath, "%s.lock", path) < 0) return 6;
     xsl_wallet_lock_release(&third);
-    unlink(third.path ? third.path : "");
+    unlink(lockpath);
     puts("wallet lock: exclusion, release, and 0600 sidecar passed");
     return 0;
 }
