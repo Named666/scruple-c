@@ -753,19 +753,12 @@ static int listen_on(const char *host, const char *service)
     return fd;
 }
 
-#ifdef XSL_FOLLOW_ENABLED
-static int loopback(const char *ip)
-{
-    return !strcmp(ip, "127.0.0.1") || !strcmp(ip, "::1");
-}
-#endif
-
 int main(int argc, char **argv)
 {
 #ifdef XSL_FOLLOW_ENABLED
-    if (argc < 5 || !loopback(argv[3]) || !strcmp(argv[1], "mainnet")) {
-        fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB LOOPBACK PORT"
-                        " [--sync-peer IP:PORT ...] [--txindex]\n", argv[0]);
+    if (argc < 5 || !strcmp(argv[1], "mainnet")) {
+        fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
+                        " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...] [--txindex]\n", argv[0]);
         return 2;
     }
     XslFollowPeer upstream[XSL_FOLLOW_MAX];
@@ -796,8 +789,8 @@ int main(int argc, char **argv)
 #ifdef XSL_FOLLOW_ENABLED
         if (!strcmp(argv[i], "--sync-peer") && i + 1 < argc && upstream_count < XSL_FOLLOW_MAX) {
             XslFollowPeer peer;
-            if (!split_address(argv[++i], peer.host, peer.port) || !loopback(peer.host)) {
-                fputs("Sync peers must be numeric loopback addresses with a nonzero port.\n", stderr);
+            if (!split_address(argv[++i], peer.host, peer.port)) {
+                fputs("Sync peers must use HOST:PORT or [IPv6]:PORT with a nonzero port.\n", stderr);
                 return 2;
             }
             for (size_t j = 0; j < upstream_count; ++j) {
@@ -808,6 +801,14 @@ int main(int argc, char **argv)
                 }
             }
             upstream[upstream_count++] = peer;
+            continue;
+        }
+        if (!strcmp(argv[i], "--external-addr") && i + 1 < argc && !external_addr) {
+            external_addr = argv[++i];
+            if (strlen(external_addr) > PEER_ADDRESS_MAX || !numeric_peer_address(external_addr)) {
+                fputs("External address must be a numeric IP:port or [IPv6]:port.\n", stderr);
+                return 2;
+            }
             continue;
         }
         fputs("Invalid or excessive sync-peer option.\n", stderr);
@@ -835,6 +836,24 @@ int main(int argc, char **argv)
         }
 #endif
     }
+
+#ifdef XSL_FOLLOW_ENABLED
+    if (net == XSL_TESTNET) {
+        static const XslFollowPeer testnet_seeds[] = {
+            {"seed1.testnet.scruple.money", "28333"},
+            {"seed2.testnet.scruple.money", "28333"},
+            {"seed3.testnet.scruple.money", "28333"}
+        };
+        for (size_t i = 0; i < sizeof testnet_seeds / sizeof testnet_seeds[0] &&
+                             upstream_count < XSL_FOLLOW_MAX; ++i) {
+            int duplicate = 0;
+            for (size_t j = 0; j < upstream_count; ++j)
+                if (!strcmp(upstream[j].host, testnet_seeds[i].host) &&
+                    !strcmp(upstream[j].port, testnet_seeds[i].port)) duplicate = 1;
+            if (!duplicate) upstream[upstream_count++] = testnet_seeds[i];
+        }
+    }
+#endif
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, stop_server);
     signal(SIGTERM, stop_server);
