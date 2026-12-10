@@ -28,6 +28,7 @@ export SQISIGN_LIBRARY="$PWD/sqisign-ref/build/src/libsqisign_p324_3.so"
 export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ./nob build
 ./nob wallet-sqi
+python3 tests/parity/compare_wallet_sqi.py build/wallet-sqi-probe build/wallet-sqi-verify upstream/target/release/examples/c_parity_oracle
 ./nob signature-probe
 ./nob body-native-probe
 python3 tests/parity/compare_sqi_verify.py build/signature-probe \
@@ -40,6 +41,12 @@ Both replays compare fees and resulting UTXOs with the official Rust node.
 This is not coverage of every Rust consensus edge case or a mainnet
 readiness guarantee.
 
+
+The CI wallet check tests both directions: Rust verifies C-generated keys and
+signatures, then C verifies a Rust signature made with the C-generated secret
+key. The Rust executable is a test oracle only; the shipped wallet code is C.
+This checks serialized-key and compressed-signature interoperability rather
+than expecting randomized signatures to be byte-identical.
 
 `src/wallet_sqi.c` provides actual C Level 1 key generation and signing. It
 returns an 83-byte public key, a 270-byte compact secret key, and Scruple's
