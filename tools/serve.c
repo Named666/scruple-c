@@ -919,6 +919,9 @@ int main(int argc, char **argv)
             seeds[seed_count++] = testnet_seeds[i];
     }
 #endif
+#ifdef XSL_FOLLOW_ENABLED
+    size_t configured_upstream_count = upstream_count;
+#endif
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, stop_server);
     signal(SIGTERM, stop_server);
@@ -927,6 +930,43 @@ int main(int argc, char **argv)
         fputs("Could not open chain store.\n", stderr);
         return 1;
     }
+#ifdef XSL_FOLLOW_ENABLED
+    char saved_peers[256][129];
+    size_t saved_peer_count = 0;
+    if (!xsl_store_peers(setup_store, saved_peers, 256, &saved_peer_count)) {
+        fputs("Could not read saved peer book.\n", stderr);
+        xsl_store_close(setup_store);
+        return 1;
+    }
+    char external_host[INET6_ADDRSTRLEN], external_port[6];
+    int has_external = external_addr &&
+                       split_address(external_addr, external_host, external_port);
+    for (size_t i = 0; i < saved_peer_count && upstream_count < XSL_FOLLOW_MAX; ++i) {
+        XslFollowPeer peer;
+        if (!numeric_peer_address(saved_peers[i]) ||
+            !split_address(saved_peers[i], peer.host, peer.port)) continue;
+        if (has_external && !strcmp(peer.host, external_host) &&
+            strtoul(peer.port, NULL, 10) == strtoul(external_port, NULL, 10)) continue;
+        int duplicate = 0;
+        for (size_t j = 0; j < upstream_count; ++j)
+            if (!strcmp(peer.host, upstream[j].host) &&
+                strtoul(peer.port, NULL, 10) == strtoul(upstream[j].port, NULL, 10))
+                duplicate = 1;
+        if (!duplicate) upstream[upstream_count++] = peer;
+    }
+    for (size_t i = 0; i < configured_upstream_count; ++i) {
+        char address[PEER_ADDRESS_MAX + 1];
+        int n = strchr(upstream[i].host, ':') ?
+            snprintf(address, sizeof address, "[%s]:%s", upstream[i].host, upstream[i].port) :
+            snprintf(address, sizeof address, "%s:%s", upstream[i].host, upstream[i].port);
+        if (n > 0 && (size_t)n < sizeof address && numeric_peer_address(address) &&
+            xsl_store_peer_remember(setup_store, address) < 0) {
+            fputs("Could not persist configured sync peer.\n", stderr);
+            xsl_store_close(setup_store);
+            return 1;
+        }
+    }
+#endif
 #ifndef XSL_FOLLOW_ENABLED
     for (size_t i = 0; i < peer_count; ++i) {
         if (xsl_store_peer_remember(setup_store, peers[i]) < 0) {
