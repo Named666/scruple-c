@@ -51,6 +51,29 @@ resolve a side-fork spend against the active block at the same height.
 One committed read snapshot covers lookup and prevout resolution, and
 the response grows only as needed up to a fixed limit.
 
+### Get a mining template
+
+Send `{"method":"get_block_template","params":{"address":"<payout address>"}}`
+to get a full candidate for the active, body-validated tip. The payout may
+be a Bech32m address on the active network or a legacy `xsl1:` or `xsl2:`
+address. The template includes eligible mempool transactions by fee rate
+and pays their fees to the coinbase. The response contains `height`,
+`prev_hash`, `merkle_root`, `timestamp`, `target_bits`, `target_bits_u32`,
+`seed_hash`, `tx_count`, `header_hex`, and `block_hex`. The starting nonce
+comes from the OS random source for each request.
+
+The pinned Rust solo miner interoperates with the C node on isolated devnet:
+
+```sh
+scruple mine --continuous --blocks 1 --network devnet \
+    --rpc 127.0.0.1:18332 --data-dir ./devnet --to '<devnet payout address>'
+```
+
+Pass `--continuous`: without it, the Rust CLI calls the separate synchronous
+`mine` RPC, which C does not implement yet. This proof does not require a
+Rust node alongside C for mining. It does not verify public-testnet operation.
+Some address diagnostic strings and exact fee-rate tie ordering differ.
+
 ### Submit a full block
 
 Send `{"method":"submit_block","params":{"block_hex":"<full block hex>"}}`

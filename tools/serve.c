@@ -913,19 +913,26 @@ static int read_mining_hash(const char *text, XslHash out)
     return 1;
 }
 
-static size_t prepare_mining_template(XslNetwork net, XslStore *store, const XslIndexedHeader *parent,
-                                      uint64_t now, const XslHash payout, uint8_t *bytes,
-                                      XslHeaderContext *context)
+static size_t prepare_mining_template_to(XslNetwork net, XslStore *store, const XslIndexedHeader *parent,
+                                      uint64_t now, uint8_t version, const XslHash payout, uint8_t *bytes,
+                                         XslHeaderContext *context, uint64_t *future_min)
 {
     int64_t mono = clock_ms();
     if (mono < 0) return 0;
     pthread_mutex_lock(&mempool_mutex);
     (void)xsl_mempool_prune_expired(mempool, (uint64_t)(mono / 1000));
     size_t length = xsl_prepare_mempool_template(net, parent, xsl_store_header,
-                                                xsl_store_utxo, store, now, 1, payout,
-                                                mempool, bytes, context);
+                                                xsl_store_utxo, store, now, version, payout,
+                                                mempool, bytes, context, future_min);
     pthread_mutex_unlock(&mempool_mutex);
     return length;
+}
+
+static size_t prepare_mining_template(XslNetwork net, XslStore *store, const XslIndexedHeader *parent,
+                                      uint64_t now, const XslHash payout, uint8_t *bytes,
+                                      XslHeaderContext *context)
+{
+    return prepare_mining_template_to(net, store, parent, now, 1, payout, bytes, context, NULL);
 }
 
 static int parse_rpc_address(const char *text, const char **host, const char **port)
@@ -1476,7 +1483,8 @@ int main(int argc, char **argv)
     int rpc_failed = 0;
     if (rpc_host && !stopping) {
         char bound[6];
-        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx, rpc_submit_block, bound);
+        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx,
+                            rpc_submit_block, prepare_mining_template_to, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;

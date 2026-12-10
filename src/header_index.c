@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-enum { MAX_HISTORY = 61, MEDIAN_WINDOW = 11, FUTURE_SECONDS = 1200 };
+enum { MAX_HISTORY = 61, MEDIAN_WINDOW = 11 };
 
 int xsl_genesis_entry(XslNetwork network, XslIndexedHeader *out)
 {
@@ -72,7 +72,7 @@ XslHeaderStatus xsl_check_header_context(XslNetwork network, const XslHeader *he
     size_t m = count < MEDIAN_WINDOW ? count : MEDIAN_WINDOW;
     uint64_t mtp = median(recent + count - m, m);
     if (header->timestamp <= mtp ||
-        (header->timestamp > now && header->timestamp - now > FUTURE_SECONDS))
+        (header->timestamp > now && header->timestamp - now > XSL_MAX_FUTURE_BLOCK_TIME))
         return XSL_HEADER_TIME;
     if (header->target_bits != xsl_next_target(network, recent, count))
         return XSL_HEADER_BITS;

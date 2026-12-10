@@ -49,11 +49,12 @@ size_t xsl_prepare_coinbase_template(XslNetwork, const XslIndexedHeader *, XslHe
  * the entire canonical block with coinbase fees. A pool guarantees unique
  * inputs. UTXO and header lookups must read the same committed parent view.
  * The caller keeps the pool stable during this call. Returns zero on error;
- * scratch bytes in block are unspecified on failure. */
+ * scratch bytes in block are unspecified on failure. If non-null, future_min
+ * is cleared on entry and reports the earliest timestamp when too far ahead. */
 size_t xsl_prepare_mempool_template(XslNetwork, const XslIndexedHeader *,
                                      XslHeaderLookup, XslUtxoLookup, void *view, uint64_t now,
                                      uint8_t payout_version, const XslHash payout,
                                      const XslMempool *, uint8_t block[static XSL_MAX_BLOCK_BYTES],
-                                     XslHeaderContext *);
+                                     XslHeaderContext *, uint64_t *future_min);
 
 #endif

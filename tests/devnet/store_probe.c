@@ -153,7 +153,7 @@ static int template_fixture(XslStore *store, const char *advance)
     XslHash payout;
     memset(payout, 0x42, sizeof payout);
     size_t len = xsl_prepare_mempool_template(XSL_DEVNET, &tip, xsl_store_header, xsl_store_utxo,
-                                              store, now, 1, payout, pool, bytes, &context);
+                                              store, now, 1, payout, pool, bytes, &context, NULL);
     if (len && fwrite(bytes, 1, len, stdout) == len && fflush(stdout) == 0) result = 0;
 done:
     xsl_mempool_free(pool);

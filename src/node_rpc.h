@@ -16,12 +16,17 @@ typedef const char *(*XslRpcSubmitBlock)(XslNetwork, XslStore *, XslProof **,
                                           const uint8_t *, size_t, const XslBlockWire *,
                                           XslIndexedHeader *, int *);
 
+/* Read the pool and construct a canonical candidate under the worker's active snapshot. */
+typedef size_t (*XslRpcTemplate)(XslNetwork, XslStore *, const XslIndexedHeader *,
+                                 uint64_t, uint8_t, const XslHash, uint8_t *,
+                                 XslHeaderContext *, uint64_t *future_min);
+
 /* Bind only literal loopback. Port zero is supported. A fresh private cookie
  * is atomically published before accepting requests. The worker owns its
  * SQLite handle and invokes read_pool within a committed read snapshot. */
 XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const char *port,
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcSubmitTx,
-                      XslRpcSubmitBlock, char bound_port[6]);
+                      XslRpcSubmitBlock, XslRpcTemplate, char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 
 #endif
