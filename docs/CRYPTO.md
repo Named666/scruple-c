@@ -1,9 +1,9 @@
 # Native cryptographic adapters
 
-The node library uses C99. The optional SQIsign verification adapter calls the
-official Level I Round 3 reference C library, which has its own C11 build. It
-does not depend on the Rust Scruple runtime. The public-data field/curve code
-used to expand Scruple signatures is **not** a constant-time signing library.
+The node library and wallet adapter are C. SQIsign key generation and signing
+use the official Level I Round 3 reference C implementation, pinned below. The
+local public-data field/curve code used to expand signatures is **not** a
+constant-time signing library and is never used for secret operations.
 
 At this boundary the wire signature is always 176 bytes. The native code
 checks the encoding, reconstructs the omitted response entry via the
@@ -20,8 +20,9 @@ Build the pinned Rust test oracle as described in [PARITY.md](PARITY.md). Then:
 git clone https://github.com/SQISign/the-sqisign.git sqisign-ref
 git -C sqisign-ref checkout --detach 6d017708db403bf83977fa70770fc4f7f9e9ff21
 cmake -S sqisign-ref -B sqisign-ref/build -DCMAKE_BUILD_TYPE=Release \
-  -DSQISIGN_BUILD_TYPE=ref -DENABLE_TESTS=OFF -DENABLE_SIGN=OFF -DBUILD_SHARED_LIBS=ON
+  -DSQISIGN_BUILD_TYPE=ref -DENABLE_TESTS=OFF -DENABLE_SIGN=ON -DBUILD_SHARED_LIBS=ON
 cmake --build sqisign-ref/build --target sqisign_p324_3
+./nob wallet-sqi
 
 export SQISIGN_INCLUDE_DIR="$PWD/sqisign-ref/include"
 export SQISIGN_LIBRARY="$PWD/sqisign-ref/build/src/libsqisign_p324_3.so"
@@ -38,7 +39,15 @@ Both replays compare fees and resulting UTXOs with the official Rust node.
 This is not coverage of every Rust consensus edge case or a mainnet
 readiness guarantee.
 
+
+`src/wallet_sqi.c` provides actual C Level 1 key generation and signing. It
+returns an 83-byte public key, a 270-byte compact secret key, and Scruple's
+176-byte compressed signature. Compression follows the protocol's matrix entry
+selection and bit-196 encoding. The private signing operation calls the pinned
+official C API and wipes temporary standard-signature bytes. Use
+`xsl_sqi_secret_key_wipe` when a secret key is no longer needed.
+
 Wallet-v1 envelope encryption is independent of signing. See
 [wallet crypto interoperability](../tests/wallet_crypto/README.md) for the
-optional OpenSSL/Argon2 backends and Rust↔C test. Wallet file lifecycle,
-key derivation and signing remain separate.
+OpenSSL/Argon2 backend and encrypted-file format details. Wallet file lifecycle
+and integration of HD seed derivation with C key generation remain future work.
