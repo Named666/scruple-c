@@ -6,6 +6,7 @@
 #include "address.h"
 #include "network_internal.h"
 #include "rpc_json.h"
+#include "rpc_pow.h"
 #include "rpc_prevouts.h"
 #include "store.h"
 #include "wire_internal.h"
@@ -31,6 +32,13 @@ enum { TOKEN_LEN = 64, HTTP_LINE_MAX = 8192, HTTP_HEADERS_MAX = 64,
        IO_MS = 10000, PEER_MAX = 256, RESPONSE_MAX = 6000 + PEER_MAX * 129 * 6,
        BLOCK_OUTPUT_MAX = 128 * XSL_MAX_BLOCK_BYTES };
 
+typedef struct {
+    int fd, full_mem;
+    unsigned blocks, threads;
+    uint8_t version;
+    XslHash payout;
+} RpcMineJob;
+
 struct XslRpc {
     XslStore *store;
     XslNetwork net;
@@ -45,6 +53,12 @@ struct XslRpc {
     XslRpcSeenPool seen_pool;
     XslRpcPoolHistory pool_history;
     XslProof *block_proof;
+    XslStore *mine_store;
+    pthread_t mine_thread;
+    pthread_mutex_t mine_lock;
+    pthread_cond_t mine_ready;
+    RpcMineJob mine_job;
+    int mine_stopping, mine_started;
     char token[TOKEN_LEN + 1];
 };
 
@@ -957,6 +971,30 @@ static const char *payout_address(const XslRpcText *field, XslNetwork net, uint8
     return error;
 }
 
+static const char *prepare_rpc_template(XslRpc *rpc, XslStore *store, uint8_t version,
+                                         const XslHash payout, uint8_t *raw,
+                                         XslHeaderContext *context, size_t *len, char error[192])
+{
+    *len = 0;
+    uint64_t future_min = 0;
+    time_t now = time(NULL);
+    if (raw && rpc->prepare_template && now >= 0 && xsl_store_read_begin(store)) {
+        XslIndexedHeader parent;
+        if (xsl_store_tip(store, &parent))
+            *len = rpc->prepare_template(rpc->net, store, &parent, (uint64_t)now,
+                                          version, payout, raw, context, &future_min);
+        if (!xsl_store_read_end(store)) { *len = 0; future_min = 0; }
+    }
+    if (*len) return NULL;
+    if (!future_min) return "Could not build block template";
+    uint64_t max_time = add_saturating((uint64_t)now, XSL_MAX_FUTURE_BLOCK_TIME);
+    (void)snprintf(error, 192,
+                   "invalid timestamp: minimum valid block timestamp %" PRIu64
+                   " (MTP+1) exceeds local max future timestamp %" PRIu64 " (wait %" PRIu64 "s)",
+                   future_min, max_time, future_min - max_time);
+    return error;
+}
+
 static void get_block_template(Exchange *x, const XslRpcParams *params)
 {
     XslRpc *rpc = x->server;
@@ -969,25 +1007,10 @@ static void get_block_template(Exchange *x, const XslRpcParams *params)
 
     uint8_t *raw = malloc(XSL_MAX_BLOCK_BYTES);
     XslHeaderContext context;
-    size_t len = 0;
-    uint64_t future_min = 0;
-    time_t now = time(NULL);
-    if (raw && rpc->prepare_template && now >= 0 && xsl_store_read_begin(rpc->store)) {
-        XslIndexedHeader parent;
-        if (xsl_store_tip(rpc->store, &parent))
-            len = rpc->prepare_template(rpc->net, rpc->store, &parent, (uint64_t)now,
-                                         version, payout, raw, &context, &future_min);
-        if (!xsl_store_read_end(rpc->store)) { len = 0; future_min = 0; }
-    }
-    failure = "Could not build block template";
-    if (future_min) {
-        uint64_t max_time = add_saturating((uint64_t)now, XSL_MAX_FUTURE_BLOCK_TIME);
-        (void)snprintf(error, sizeof error,
-                       "invalid timestamp: minimum valid block timestamp %" PRIu64
-                       " (MTP+1) exceeds local max future timestamp %" PRIu64 " (wait %" PRIu64 "s)",
-                       future_min, max_time, future_min - max_time);
-        failure = error;
-    } else if (len) {
+    size_t len;
+    failure = prepare_rpc_template(rpc, rpc->store, version, payout, raw, &context, &len, error);
+    if (!failure) {
+        failure = "Could not build block template";
         XslHeader *h = &context.entry.header;
         size_t tx_count;
         uint64_t nonce;
@@ -1023,6 +1046,132 @@ static void get_block_template(Exchange *x, const XslRpcParams *params)
         }
     }
     free(raw);
+    if (failure) error_reply(x, "200 OK", "", failure);
+}
+
+static int mining_stopped(void *opaque)
+{
+    XslRpc *rpc = opaque;
+    struct pollfd wake = {rpc->wake[0], POLLIN, 0};
+    int status;
+    do { status = poll(&wake, 1, 0); } while (status < 0 && errno == EINTR);
+    return status != 0;
+}
+
+static void mine_request(XslRpc *rpc, const RpcMineJob *job)
+{
+    Exchange x = {.server = rpc, .fd = job->fd};
+    const char *failure = NULL;
+    XslRpcPow *miner = xsl_rpc_pow_create(job->threads, job->full_mem);
+    uint8_t *raw = malloc(XSL_MAX_BLOCK_BYTES);
+    XslProof *verification = NULL;
+    enum { MAX_ROW = 224 };
+    size_t cap = 128 + job->blocks * MAX_ROW;
+    char *result = malloc(cap), err[192];
+    Output out = {.p = result, .left = cap, .ok = result != NULL};
+    if (!miner || !raw || !result) failure = "RandomX mining resource unavailable";
+    print(&out, "{\"ok\":true,\"result\":{\"mined\":[");
+    for (unsigned i = 0; !failure && i < job->blocks; ++i) {
+        if (mining_stopped(rpc)) { failure = "node is shutting down"; break; }
+        XslHeaderContext context;
+        size_t len;
+        failure = prepare_rpc_template(rpc, rpc->mine_store, job->version, job->payout,
+                                       raw, &context, &len, err);
+        if (failure) break;
+        uint64_t hashes;
+        XslMineStatus mined = xsl_rpc_pow_search(miner, context.seed, &context.entry.header,
+                                                 &hashes, mining_stopped, rpc);
+        if (mined != XSL_MINE_FOUND || mining_stopped(rpc)) {
+            failure = mined == XSL_MINE_CANCELLED || mining_stopped(rpc) ?
+                      "mining cancelled" : "RandomX mining resource unavailable";
+            break;
+        }
+        xsl_header_encode(&context.entry.header, raw);
+        XslBlockWire block;
+        XslIndexedHeader accepted;
+        int became_tip;
+        if (xsl_block_inspect(raw, len, &block) != XSL_WIRE_OK || !rpc->submit_block) {
+            failure = "Could not submit mined block";
+            break;
+        }
+        failure = rpc->submit_block(rpc->net, rpc->mine_store, &verification, raw,
+                                    len, &block, &accepted, &became_tip);
+        if (!failure) {
+            char hash[65];
+            hexstr(accepted.id, XSL_HASH_SIZE, hash);
+            print(&out, "%s{\"height\":%" PRIu64 ",\"hash\":\"%s\",\"txs\":%zu,\"bytes\":%zu,"
+                        "\"hashes\":%" PRIu64 ",\"threads\":%u,\"full_mem\":%s}",
+                        i ? "," : "", accepted.height, hash, block.tx_count, len, hashes,
+                        job->threads, job->full_mem ? "true" : "false");
+        }
+    }
+    xsl_rpc_pow_destroy(miner);
+    xsl_proof_destroy(verification);
+    free(raw);
+    if (!mining_stopped(rpc)) {
+        print(&out, "]}}");
+        if (failure || !out.ok) error_reply(&x, "200 OK", "", failure ? failure : "RPC resource unavailable");
+        else reply(&x, "200 OK", "", result);
+    }
+    free(result);
+}
+
+static void *serve_mining(void *opaque)
+{
+    XslRpc *rpc = opaque;
+    pthread_mutex_lock(&rpc->mine_lock);
+    while (!rpc->mine_stopping) {
+        while (rpc->mine_job.fd < 0 && !rpc->mine_stopping)
+            pthread_cond_wait(&rpc->mine_ready, &rpc->mine_lock);
+        if (rpc->mine_stopping) break;
+        RpcMineJob job = rpc->mine_job;
+        pthread_mutex_unlock(&rpc->mine_lock);
+        mine_request(rpc, &job);
+        /* Finish this job before accepting another; both fd copies refer
+         * to the same connection, but the accept thread owns its original. */
+        pthread_mutex_lock(&rpc->mine_lock);
+        close(job.fd);
+        rpc->mine_job.fd = -1;
+    }
+    if (rpc->mine_job.fd >= 0) close(rpc->mine_job.fd);
+    rpc->mine_job.fd = -1;
+    pthread_mutex_unlock(&rpc->mine_lock);
+    return NULL;
+}
+
+static void start_mine_request(Exchange *x, const XslRpcParams *params)
+{
+    XslRpc *rpc = x->server;
+    RpcMineJob job = {.fd = -1, .blocks = 1, .threads = 1, .full_mem = params->full_mem};
+    char error[192];
+    const char *failure = payout_address(&params->address, rpc->net, &job.version, job.payout,
+                                          error, sizeof error);
+    if (!failure) {
+        if (params->blocks_type == XSL_RPC_WRONG_TYPE ||
+            (params->blocks_type == XSL_RPC_VALID && (!params->blocks || params->blocks > 100)))
+            failure = "'blocks' must be an integer between 1 and 100";
+        else if (params->threads_type == XSL_RPC_WRONG_TYPE ||
+            (params->threads_type == XSL_RPC_VALID &&
+             (!params->threads || params->threads > XSL_RPC_POW_MAX_THREADS)))
+            failure = "'threads' must be an integer between 1 and 64";
+        else if (params->full_mem_type == XSL_RPC_WRONG_TYPE) failure = "'full_mem' must be a boolean";
+    }
+    if (!failure) {
+        if (params->blocks_type == XSL_RPC_VALID) job.blocks = (unsigned)params->blocks;
+        if (params->threads_type == XSL_RPC_VALID) job.threads = (unsigned)params->threads;
+        pthread_mutex_lock(&rpc->mine_lock);
+        if (rpc->mine_stopping) failure = "node is shutting down";
+        else if (rpc->mine_job.fd >= 0) failure = "another RPC mine operation is already in progress";
+        else {
+            job.fd = fcntl(x->fd, F_DUPFD_CLOEXEC, 0);
+            if (job.fd < 0) failure = "RPC resource unavailable";
+            else {
+                rpc->mine_job = job;
+                pthread_cond_signal(&rpc->mine_ready);
+            }
+        }
+        pthread_mutex_unlock(&rpc->mine_lock);
+    }
     if (failure) error_reply(x, "200 OK", "", failure);
 }
 
@@ -1550,11 +1699,12 @@ static void handle(XslRpc *rpc, int fd)
     if (method == XSL_RPC_JSON_SUBMIT_TX || method == XSL_RPC_JSON_SUBMIT_BLOCK ||
         method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE ||
         method == XSL_RPC_JSON_SEEN_ADDRESSES || method == XSL_RPC_JSON_UTXOS ||
-        method == XSL_RPC_JSON_ADDRESS_HISTORY) {
+        method == XSL_RPC_JSON_ADDRESS_HISTORY || method == XSL_RPC_JSON_MINE) {
         if (method == XSL_RPC_JSON_SUBMIT_TX) submit_tx(&x, &params);
         else if (method == XSL_RPC_JSON_SUBMIT_BLOCK) submit_block(&x, &params);
         else if (method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE) get_block_template(&x, &params);
         else if (method == XSL_RPC_JSON_ADDRESS_HISTORY) address_history(&x, &params);
+        else if (method == XSL_RPC_JSON_MINE) start_mine_request(&x, &params);
         else wallet_addresses(&x, &params, method == XSL_RPC_JSON_SEEN_ADDRESSES);
         free(body);
         return;
@@ -1688,11 +1838,24 @@ static int bind_rpc(const char *host, const char *port, char bound[6])
     return good ? fd : -1;
 }
 
+static void stop_mining_worker(XslRpc *rpc)
+{
+    if (!rpc->mine_started) return;
+    pthread_mutex_lock(&rpc->mine_lock);
+    rpc->mine_stopping = 1;
+    pthread_cond_signal(&rpc->mine_ready);
+    pthread_mutex_unlock(&rpc->mine_lock);
+    pthread_join(rpc->mine_thread, NULL);
+}
+
 static void dispose(XslRpc *rpc)
 {
     if (rpc->listener >= 0) close(rpc->listener);
     for (size_t i = 0; i < 2; ++i) if (rpc->wake[i] >= 0) close(rpc->wake[i]);
     xsl_store_close(rpc->store);
+    xsl_store_close(rpc->mine_store);
+    pthread_cond_destroy(&rpc->mine_ready);
+    pthread_mutex_destroy(&rpc->mine_lock);
     xsl_proof_destroy(rpc->block_proof);
     free(rpc);
 }
@@ -1718,6 +1881,13 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
+    if (pthread_mutex_init(&rpc->mine_lock, NULL) != 0) { free(rpc); return NULL; }
+    if (pthread_cond_init(&rpc->mine_ready, NULL) != 0) {
+        pthread_mutex_destroy(&rpc->mine_lock);
+        free(rpc);
+        return NULL;
+    }
+    rpc->mine_job.fd = -1;
     rpc->wake[0] = rpc->wake[1] = -1;
     rpc->listener = bind_rpc(host, port, bound);
     rpc->net = net;
@@ -1733,9 +1903,16 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     int started = path && rpc->listener >= 0 && pipe(rpc->wake) == 0 &&
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&
         xsl_store_open(database, net, &rpc->store) == XSL_STORE_OK &&
-        cookie(rpc, path) && pthread_create(&rpc->thread, NULL, serve, rpc) == 0;
+        xsl_store_open(database, net, &rpc->mine_store) == XSL_STORE_OK &&
+        cookie(rpc, path) && pthread_create(&rpc->mine_thread, NULL, serve_mining, rpc) == 0;
     free(path);
-    if (started) return rpc;
+    if (started) {
+        rpc->mine_started = 1;
+        if (pthread_create(&rpc->thread, NULL, serve, rpc) == 0) return rpc;
+        close(rpc->wake[1]);
+        rpc->wake[1] = -1;
+        stop_mining_worker(rpc);
+    }
     dispose(rpc);
     return NULL;
 }
@@ -1748,5 +1925,6 @@ void xsl_rpc_stop(XslRpc *rpc)
     close(rpc->wake[1]);
     rpc->wake[1] = -1;
     pthread_join(rpc->thread, NULL);
+    stop_mining_worker(rpc);
     dispose(rpc);
 }
