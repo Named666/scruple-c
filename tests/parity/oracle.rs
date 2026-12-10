@@ -88,6 +88,33 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
             Err(_) => "invalid".into(),
         });
     }
+    if mode == "wallet_entropy_dice" {
+        return Ok(match scruple::wallet::entropy_from_dice_rolls(input, false) {
+            Ok(bytes) => hex::encode(bytes),
+            Err(scruple::wallet::WalletError::Msg(message)) if message.contains("requires at least") => "short".into(),
+            Err(_) => "invalid".into(),
+        });
+    }
+    if mode == "wallet_entropy_coins" {
+        return Ok(match scruple::wallet::entropy_from_coin_flips(input, false) {
+            Ok(bytes) => hex::encode(bytes),
+            Err(scruple::wallet::WalletError::Msg(message)) if message.contains("requires at least") => "short".into(),
+            Err(_) => "invalid".into(),
+        });
+    }
+    if mode == "wallet_entropy_hex" {
+        return Ok(match scruple::wallet::entropy_from_hex(input, false) {
+            Ok(bytes) => hex::encode(bytes),
+            Err(_) => "invalid".into(),
+        });
+    }
+    if mode == "wallet_entropy_text" {
+        return Ok(match scruple::wallet::entropy_from_text(input, false) {
+            Ok(bytes) => hex::encode(bytes),
+            Err(scruple::wallet::WalletError::Msg(message)) if message.contains("requires at least") => "short".into(),
+            Err(_) => "invalid".into(),
+        });
+    }
     if mode == "wallet_bip39_encode" {
         let entropy = hex::decode(input).unwrap();
         let mnemonic = bip39::Mnemonic::from_entropy(&entropy).unwrap();
