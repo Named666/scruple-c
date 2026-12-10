@@ -1,6 +1,7 @@
 #include "address.h"
 
 #include <string.h>
+#include <ctype.h>
 
 static const char *const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 static const uint32_t generators[5] = {
@@ -146,8 +147,14 @@ int xsl_address_parse(const char *address, int *network_out, uint8_t *version_ou
                       uint8_t hash_out[static 32])
 {
     if (!address || !network_out || !version_out) return 0;
-    const size_t length = strlen(address);
+    while (*address && isspace((unsigned char)*address)) ++address;
+    size_t length = strlen(address);
+    while (length && isspace((unsigned char)address[length - 1])) --length;
     if (length > 90 || length == 0) return 0;
+    char trimmed[91];
+    memcpy(trimmed, address, length);
+    trimmed[length] = '\0';
+    address = trimmed;
     if (strchr(address, ':')) {
         uint8_t v;
         if (!parse_legacy(address, &v, hash_out)) return 0;
