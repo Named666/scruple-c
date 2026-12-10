@@ -8,6 +8,8 @@
 #include "peer_follow.h"
 #include "peer_inbox.h"
 #include "peer_relay.h"
+#include "mempool.h"
+#include "sqi_verify_ref.h"
 #include "peer_sync.h"
 #endif
 
@@ -57,11 +59,13 @@ static IpSessions sessions_by_ip[INBOUND_MAX];
 #ifdef XSL_FOLLOW_ENABLED
 /* The session lock protects access to the inbox pointer through shutdown. */
 static XslPeerInbox *inbox;
+static XslMempool *mempool;
+static pthread_mutex_t mempool_mutex = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
 typedef struct {
     time_t start;
-    unsigned get_headers, get_block, get_peers, announcements;
+    unsigned get_headers, get_block, get_peers, announcements, transactions;
 } RequestWindow;
 
 static void stop_server(int signal_number)
@@ -227,6 +231,7 @@ static int take_request(RequestWindow *window, uint8_t kind)
         window->get_block = 0;
         window->get_peers = 0;
         window->announcements = 0;
+        window->transactions = 0;
     }
     unsigned *count, limit;
     if (kind == XSL_P2P_MSG_GET_HEADERS) {
@@ -238,6 +243,9 @@ static int take_request(RequestWindow *window, uint8_t kind)
     } else if (kind == XSL_P2P_MSG_BLOCK) {
         count = &window->announcements;
         limit = 16; /* Local intake budget; not a port of Rust scoring. */
+    } else if (kind == XSL_P2P_MSG_TX_STEM || kind == XSL_P2P_MSG_TX_FLUFF) {
+        count = &window->transactions;
+        limit = 256;
     } else {
         count = &window->get_peers;
         limit = GET_PEERS_LIMIT;
@@ -427,6 +435,15 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
                 int found = xsl_store_block(store, ids[i], payload, XSL_MAX_BLOCK_BYTES, &len);
                 if (found < 0 || (found && !send_frame(fd, net, XSL_P2P_MSG_BLOCK, payload, len)))
                     return 0;
+            }            XslRelayTx txs[XSL_RELAY_TX_QUEUE];
+            size_t tx_count = xsl_relay_take_txs(peer, txs, XSL_RELAY_TX_QUEUE);
+            for (size_t i = 0; i < tx_count; ++i) {
+                int sent = send_frame(fd, net, XSL_P2P_MSG_TX_FLUFF, txs[i].bytes, txs[i].len);
+                xsl_relay_tx_free(&txs[i]);
+                if (!sent) {
+                    for (size_t j = i + 1; j < tx_count; ++j) xsl_relay_tx_free(&txs[j]);
+                    return 0;
+                }
             }
         }
         if (events[0].revents & POLLIN) return 1;
