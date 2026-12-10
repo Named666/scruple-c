@@ -1,0 +1,206 @@
+import { createComponent, defineRoute, signal, startApp } from '../vendor/basedom/index.js';
+import { readNode, hasNativeBridge } from './transport.js';
+import { requestForSearch } from './contract.js';
+
+const PAGES = [
+  ['/', 'Overview', '01'], ['/node', 'Node & peers', '02'], ['/explorer', 'Explorer', '03'],
+  ['/mempool', 'Mempool', '04'], ['/wallet', 'Wallet', '05'],
+];
+const [theme, setTheme] = signal('dark');
+const h = (tag, attrs, ...children) => createComponent(tag, { attrs, children });
+const number = new Intl.NumberFormat('en-US');
+const displayNumber = value => Number.isSafeInteger(value) ? number.format(value) : '—';
+const displayText = value => typeof value === 'string' ? value : '—';
+const asList = value => Array.isArray(value) ? value : [];
+const time = value => Number.isSafeInteger(value) && value >= 0 && value < 8.64e12
+  ? new Date(value * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC') : '—';
+const blank = '—';
+const present = (value, fallback = blank) => value === null || value === undefined ? fallback : value;
+
+function textCell(value, monochrome = false) {
+  return h('td', { class: monochrome ? 'mono' : '' }, String(present(value)));
+}
+function notice(message, role = 'status') {
+  return h('p', { class: 'notice ' + (role === 'alert' ? 'error' : ''), role }, message);
+}
+function metric(label, value, detail) {
+  return h('article', { class: 'metric' }, h('p', { class: 'eyebrow' }, label),
+    h('p', { class: 'metric-value' }, value), h('p', { class: 'muted' }, detail));
+}
+function table(labels, rows, empty) {
+  if (!rows.length) return notice(empty);
+  return h('div', { class: 'table-scroll', tabindex: '0' }, h('table', {},
+    h('thead', {}, h('tr', {}, ...labels.map(label => h('th', { scope: 'col' }, label)))),
+    h('tbody', {}, ...rows.map(row => h('tr', {}, ...row)))));
+}
+function keyValues(entries) {
+  return h('dl', { class: 'facts' }, ...entries.flatMap(([name, value]) =>
+    [h('dt', {}, name), h('dd', { class: 'mono' }, value)]));
+}
+function section(title, ...children) {
+  return h('section', { class: 'panel' }, h('h2', {}, title), ...children);
+}
+function toggleTheme() {
+  const next = theme() === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  setTheme(next);
+}
+
+function layout(path, subtitle, contents) {
+  const title = PAGES.find(([route]) => route === path)?.[1] ?? 'Overview';
+  return h('div', { class: 'workspace' },
+    h('aside', { class: 'sidebar' },
+      h('a', { href: '/', 'x-link': '', class: 'brand', 'aria-label': 'Scruple overview' },
+        h('span', { class: 'emblem', 'aria-hidden': 'true' }, '℈'),
+        h('span', {}, h('strong', {}, 'Scruple'), h('small', {}, 'XSL · Post-quantum node'))),
+      h('p', { class: 'eyebrow nav-label' }, 'Workspace'),
+      h('nav', { 'aria-label': 'Workspace' }, ...PAGES.map(([route, label, tag]) =>
+        h('a', { href: route, 'x-link': '', 'aria-current': route === path ? 'page' : 'false' },
+          h('span', { class: 'nav-code', 'aria-hidden': 'true' }, tag), label))),
+      h('div', { class: 'sidebar-foot' },
+        h('p', { class: 'muted' }, hasNativeBridge() ? 'CrossWeb native transport' : 'Loopback browser transport'),
+        h('button', { type: 'button', onclick: toggleTheme }, () => theme() === 'dark' ? 'Light appearance' : 'Dark appearance'))),
+    h('main', { class: 'content', id: 'content', tabindex: '-1' },
+      h('header', { class: 'page-head' }, h('div', {},
+        h('p', { class: 'eyebrow' }, 'Local node workspace'), h('h1', {}, title),
+        h('p', { class: 'muted' }, subtitle)), h('span', { class: 'badge' }, 'Read-only build')),
+      contents));
+}
+
+function readPanel(load, view) {
+  const [state, setState] = signal({ stage: 'loading' });
+  let generation = 0;
+  async function refresh() {
+    const id = ++generation;
+    setState({ stage: 'loading' });
+    try {
+      const data = await load();
+      if (id === generation) setState({ stage: 'ready', data });
+    } catch (error) {
+      if (id === generation) setState({ stage: 'error', message: error.message || 'Read failed.' });
+    }
+  }
+  return createComponent('div', {
+    children: [
+      h('div', { class: 'actions' }, h('button', { type: 'button', onclick: refresh }, 'Refresh live data')),
+      () => {
+        const value = state();
+        if (value.stage === 'loading') return notice('Reading the local node…');
+        if (value.stage === 'error') return notice(value.message, 'alert');
+        return view(value.data);
+      },
+    ],
+    onMount: refresh,
+    onUnmount: () => { generation += 1; },
+  });
+}
+
+function overview(info) {
+  return h('div', { class: 'stack' },
+    h('div', { class: 'metrics' },
+      metric('Network', typeof info.network === 'string' && info.network ? info.network.toUpperCase() : 'Unreported', 'Network configured on the node'),
+      metric('Validated height', displayNumber(info.height), 'Active chain'),
+      metric('Peers', displayNumber(info.connected_peers), 'Connected right now'),
+      metric('Mempool', displayNumber(info.mempool_len), 'Transactions waiting')),
+    section('Chain status', keyValues([
+      ['Tip hash', displayText(info.tip_hash)], ['Genesis hash', displayText(info.genesis_hash)],
+      ['Header height', displayNumber(info.header_height)], ['UTXOs', displayNumber(info.utxo_count)],
+      ['Next target', displayText(info.next_target_bits)], ['Pruned below', displayNumber(info.pruned_below_height)],
+    ])));
+}
+
+function nodePage([info, peers]) {
+  return h('div', { class: 'stack' }, overview(info), section('Connected peers',
+    table(['Peer', 'Direction', 'Best height', 'Round-trip'],
+      asList(peers).slice(0, 128).map(peer => [
+        textCell(displayText(peer.addr), true), textCell(displayText(peer.direction)),
+        textCell(displayNumber(peer.best_height)), textCell(Number.isSafeInteger(peer.rtt_ms) ? peer.rtt_ms + ' ms' : blank),
+      ]), 'The node reports no connected peers.')));
+}
+
+function mempoolPage(result) {
+  return h('div', { class: 'stack' },
+    h('div', { class: 'metrics two' }, metric('Transactions', displayNumber(result.count), 'Current mempool'),
+      metric('Bytes', displayNumber(result.bytes), 'Serialized transactions')),
+    section('Pending transactions', table(['Transaction ID', 'Bytes', 'Fee (grains)', 'Grains / byte'],
+      asList(result.txs).slice(0, 128).map(tx => [
+        textCell(displayText(tx.txid), true), textCell(displayNumber(tx.bytes)), textCell(displayNumber(tx.fee)),
+        textCell(Number.isFinite(tx.fee_per_byte) ? tx.fee_per_byte.toFixed(2) : blank),
+      ]), 'The node reports an empty mempool.'),
+    asList(result.txs).length > 128 ? notice('Showing the first 128 transactions.') : null));
+}
+
+function searchResult(kind, data) {
+  if (kind === 'block') return section('Block ' + displayNumber(data.height), keyValues([
+    ['Hash', displayText(data.hash)], ['Previous hash', displayText(data.prev_hash)], ['Merkle root', displayText(data.merkle_root)],
+    ['Time', time(data.timestamp)], ['Target', displayText(data.target_bits)], ['Transactions', displayNumber(data.tx_count)],
+    ['Size (bytes)', displayNumber(data.bytes)],
+  ]), table(['Transaction ID'], asList(data.txids).slice(0, 128).map(id => [textCell(displayText(id), true)]), 'No transaction IDs returned.'),
+  asList(data.txids).length > 128 ? notice('Showing the first 128 transaction IDs.') : null);
+  return section('Transaction details', keyValues([
+    ['Transaction ID', displayText(data.txid)], ['Witness ID', displayText(data.wtxid)], ['Status', displayText(data.status)],
+    ['Confirmations', displayNumber(data.confirmations)], ['Block height', displayNumber(data.block_height)],
+    ['Bytes', displayNumber(data.bytes)], ['Fee (grains)', displayNumber(data.fee)],
+  ]), table(['Output address', 'Amount (grains)'], asList(data.outputs).slice(0, 128).map(output => [
+    textCell(displayText(output.address), true), textCell(displayNumber(output.amount)),
+  ]), 'No outputs returned.'));
+}
+
+function explorer() {
+  const [search, setSearch] = signal(null);
+  let generation = 0;
+  const form = createComponent('form', {
+    attrs: { class: 'search' },
+    children: [
+      h('label', {}, 'Look up', h('select', { name: 'kind' }, h('option', { value: 'block' }, 'Block'),
+        h('option', { value: 'transaction' }, 'Transaction'))),
+      h('label', {}, 'Height or hash', h('input', { name: 'value', type: 'text', required: true, maxlength: '64', autocomplete: 'off', spellcheck: 'false' })),
+      h('button', { type: 'submit' }, 'Look up'),
+    ],
+    async onSubmit(_event, element) {
+      const data = new FormData(element);
+      const kind = data.get('kind');
+      const id = ++generation;
+      setSearch({ stage: 'loading' });
+      try {
+        const { method, params } = requestForSearch(kind, data.get('value'));
+        const result = await readNode(method, params);
+        if (id === generation) setSearch({ stage: 'ready', kind, result });
+      } catch (error) {
+        if (id === generation) setSearch({ stage: 'error', message: error.message || 'Read failed.' });
+      }
+    },
+    onUnmount: () => { generation += 1; },
+  });
+  return h('div', { class: 'stack' },
+    section('Find a block or transaction', form,
+      () => {
+        const value = search();
+        if (!value) return notice('Enter a block height or 64-digit hex hash.');
+        if (value.stage === 'loading') return notice('Looking up local chain data…');
+        if (value.stage === 'error') return notice(value.message, 'alert');
+        return searchResult(value.kind, value.result);
+      }),
+    readPanel(() => readNode('get_headers', { count: 16 }), data => section('Recent headers',
+      table(['Height', 'Hash', 'Time', 'Target'], asList(data.headers).slice().reverse().map(header => [
+        textCell(displayNumber(header.height)), textCell(displayText(header.hash), true),
+        textCell(time(header.timestamp)), textCell(displayText(header.target_bits), true),
+      ]), 'The node returned no headers.'))));
+}
+
+function wallet() {
+  return h('div', { class: 'stack' }, section('Wallet not available in this build',
+    notice('This workspace has no active wallet. It does not load secrets, send funds, or fabricate balances.'),
+    h('p', { class: 'muted' }, 'Wallet storage, receive and send flows, coin control, mining controls, and multisig remain listed in the parity manifest.')));
+}
+
+const overviewPage = () => layout('/', 'Inspect the active chain and your local node.', readPanel(() => readNode('info'), overview));
+defineRoute({ path: '/', component: overviewPage });
+defineRoute({ path: '/overview', component: overviewPage });
+defineRoute({ path: '/node', component: () => layout('/node', 'Inspect sync state and connected peers.',
+  readPanel(() => Promise.all([readNode('info'), readNode('peers')]), nodePage)) });
+defineRoute({ path: '/explorer', component: () => layout('/explorer', 'Browse validated headers and look up local chain data.', explorer()) });
+defineRoute({ path: '/mempool', component: () => layout('/mempool', 'Inspect pending transactions without broadcasting or modifying them.',
+  readPanel(() => readNode('mempool'), mempoolPage)) });
+defineRoute({ path: '/wallet', component: () => layout('/wallet', 'Wallet operations require a native wallet backend.', wallet()) });
+startApp('#app');

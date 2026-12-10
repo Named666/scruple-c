@@ -1,4 +1,5 @@
 #include "difficulty.h"
+#include "sqisign.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -39,6 +40,34 @@ static XslWireStatus run(const char *mode, char *value)
     }
     size_t len = unhex(value);
     const uint8_t *data = (const uint8_t *)value;
+    if (!strcmp(mode, "sqikey")) {
+        XslSqiPublicKey key;
+        if (!xsl_sqi_decode_key(data, len, &key)) return XSL_WIRE_BOUNDS;
+        hex(key.curve, sizeof key.curve);
+        hex(&key.hint, 1);
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "sqisig") || !strcmp(mode, "sqimatrix")) {
+        XslSqiCompressed sig;
+        int matrix_mode = !strcmp(mode, "sqimatrix");
+        size_t sig_len = len;
+        if (matrix_mode) {
+            if (len != XSL_SQISIGN_SIG_BYTES + XSL_SQI_RESPONSE_BYTES) return XSL_WIRE_BOUNDS;
+            sig_len = XSL_SQISIGN_SIG_BYTES;
+        }
+        if (!xsl_sqi_decode_compressed(data, sig_len, &sig)) return XSL_WIRE_BOUNDS;
+        if (matrix_mode) {
+            uint8_t matrix[4][XSL_SQI_RESPONSE_BYTES];
+            if (!xsl_sqi_recover_matrix(&sig, data + sig_len, matrix)) return XSL_WIRE_BOUNDS;
+            for (size_t i = 0; i < 4; ++i) hex(matrix[i], sizeof matrix[i]);
+        } else {
+            hex(sig.auxiliary_curve, sizeof sig.auxiliary_curve);
+            for (size_t i = 0; i < 3; ++i) hex(sig.scalar[i], sizeof sig.scalar[i]);
+            hex(sig.challenge, sizeof sig.challenge);
+            hex(&sig.high_bits, 1); hex(&sig.auxiliary_hint, 1); hex(&sig.challenge_hint, 1);
+        }
+        return XSL_WIRE_OK;
+    }
     if (!strcmp(mode, "sighash")) {
         XslSpentOutput spent[1024];
         assert(len >= 4);

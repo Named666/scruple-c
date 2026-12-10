@@ -130,7 +130,9 @@ static XslBlockStatus resolve_spend(Check *c, const XslTxWire *tx, uint64_t tota
         if (found < 0) return XSL_BLOCK_BACKEND;
         if (!found) return XSL_BLOCK_SPENT;
         if (found != 1) return XSL_BLOCK_BACKEND;
-        if (coin.coinbase && c->height - point->height < c->maturity) return XSL_BLOCK_SPENT;
+        uint64_t maturity = point->height > UINT64_MAX - c->maturity ?
+                            UINT64_MAX : point->height + c->maturity;
+        if (coin.coinbase && c->height < maturity) return XSL_BLOCK_SPENT;
         if ((coin.output.address_version != 1 && coin.output.address_version != 2) ||
             !add_amount(&total_in, coin.output.amount)) return XSL_BLOCK_TX_RULE;
         coin.point = *point;

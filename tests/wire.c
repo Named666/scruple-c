@@ -1,5 +1,6 @@
 #include "header_index.h"
 #include "block.h"
+#include "sqisign.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -281,6 +282,23 @@ static void coinbase_delta(void)
     xsl_block_delta_free(out);
 }
 
+static void sqisign_encoding(void)
+{
+    uint8_t key_bytes[XSL_SQISIGN_KEY_BYTES] = {0};
+    uint8_t compressed[XSL_SQISIGN_SIG_BYTES] = {0};
+    XslSqiPublicKey key;
+    XslSqiCompressed sig;
+    uint8_t determinant[XSL_SQI_RESPONSE_BYTES] = {3};
+    uint8_t matrix[4][XSL_SQI_RESPONSE_BYTES];
+    assert(xsl_sqi_decode_key(key_bytes, sizeof key_bytes, &key));
+    compressed[2 * XSL_SQI_FIELD_BYTES] = 1; /* m00 */
+    compressed[2 * XSL_SQI_FIELD_BYTES + 2 * XSL_SQI_RESPONSE_BYTES] = 4; /* m10 */
+    assert(xsl_sqi_decode_compressed(compressed, sizeof compressed, &sig));
+    assert(xsl_sqi_recover_matrix(&sig, determinant, matrix));
+    assert(matrix[0][0] == 1 && matrix[1][0] == 0 && matrix[2][0] == 4 && matrix[3][0] == 3);
+    assert(!xsl_sqi_decode_compressed(compressed, sizeof compressed - 1, &sig));
+}
+
 int main(void)
 {
     varints();
@@ -293,6 +311,7 @@ int main(void)
     epoch_context();
     spend_commitment();
     coinbase_delta();
-    puts("wire, commitments, difficulty, header context and block body: 10 groups passed");
+    sqisign_encoding();
+    puts("wire, commitments, difficulty, header context, block body and SQIsign encoding: 11 groups passed");
     return 0;
 }

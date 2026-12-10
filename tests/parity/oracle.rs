@@ -19,6 +19,16 @@ fn describe(error: CodecError) -> String {
 }
 
 fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecError> {
+    if mode == "sqi_fixture" {
+        let n = input.parse::<u8>().unwrap();
+        let message = [n ^ 0x5a; 32];
+        let (pk, sk) = scruple::crypto::generate_keypair_from_seed([n; 32]);
+        let raw = scruple::crypto::sign_message(&sk, &message).unwrap();
+        let key = sqisign_rs::PublicKey::<sqisign_rs::Level1>::from_bytes(&pk).unwrap();
+        let sig = sqisign_rs::CompressedSignature::<sqisign_rs::Level1>::from_bytes(&raw).unwrap();
+        let plain = sig.decompress(&key).unwrap().to_bytes();
+        return Ok(format!("{} {} {}", hex::encode(pk), hex::encode(raw), hex::encode(plain)));
+    }
     if mode == "genesis" {
         let network = match input {
             "0" => Network::Mainnet,
@@ -37,6 +47,14 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "sqikey" => match sqisign_rs::PublicKey::<sqisign_rs::Level1>::from_bytes(&buf) {
+            Ok(key) => hex::encode(key.to_bytes()),
+            Err(_) => "bounds".into(),
+        },
+        "sqisig" => match sqisign_rs::CompressedSignature::<sqisign_rs::Level1>::from_bytes(&buf) {
+            Ok(sig) => hex::encode(sig.to_bytes()),
+            Err(_) => "bounds".into(),
+        },
         "signature" => {
             let key = buf[..83].try_into().unwrap();
             let sig = buf[115..].try_into().unwrap();

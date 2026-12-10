@@ -15,7 +15,10 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
    83-byte key/176-byte compressed signature format accepted by Rust. The
    standard Round-3 Level I reference uses 200-byte signatures, so its API is
    not an interchangeable backend. Require byte-level vectors and real
-   Rust-signed spends before using the verifier in block acceptance.
+   Rust-signed spends before using the verifier in block acceptance. Byte
+   decoding and scalar response recovery from an already computed
+   determinant are implemented and tested; the curve preparation, Weil
+   pairing, discrete log and final challenge verification are not.
 2. **State transition:** validate full bodies and coinbase, resolve inputs,
    check maturity, fees, and distinct transaction IDs, and apply an atomic
    UTXO diff. Both implementations must produce the same tip, UTXOs, and
@@ -65,6 +68,7 @@ cp tests/parity/oracle.rs upstream/examples/c_parity_oracle.rs
 cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle
 ./nob parity-probe
 python3 tests/parity/compare.py build/parity-probe upstream/target/release/examples/c_parity_oracle
+python3 tests/parity/compare_sqi.py build/parity-probe upstream/target/release/examples/c_parity_oracle
 ```
 
 Run the unmodified upstream suite with `cargo test --release --workspace --locked` (see upstream CI for the native GUI dependencies). Neither an upstream-only pass nor the differential subset is full C parity. Full parity means mapping upstream tests to native checks or cross-client scenarios and accounting explicitly for ignored/platform-specific cases.

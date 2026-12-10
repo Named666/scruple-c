@@ -20,9 +20,15 @@ a local Rust node and verifies accepted blocks and a confirmed spend.
 The C block-body validator stages reversible UTXO changes against a supplied
 parent snapshot. It fails closed on spends without an exact SQIsign verifier.
 Rust supplies signature verification **only in the interoperability test**.
+The native SQIsign code decodes the exact key/signature bytes and reconstructs
+the response matrix given a determinant; it does not verify signatures.
 
 Not implemented: native compressed SQIsign verification, full transaction/block
 construction, persistent C chain state and fork switching, mempool, network/RPC,
 or wallet. The port is not a standalone node.
+
+The separate [`gui/` WebCross/BaseDOM project](gui/README.md) currently offers
+read-only node, peer, explorer and mempool views. It does not run the node.
+Wallet, mining, and native packaging parity are tracked in [its GUI inventory](gui/PARITY.md).
 
 See [design and parity gates](docs/PARITY.md) and [vendored dependencies](vendor/README.md).
