@@ -26,6 +26,7 @@ jobs:
           repository: SQISign/the-sqisign
           ref: 6d017708db403bf83977fa70770fc4f7f9e9ff21
           path: sqisign-ref
+      - run: python3 tools/patch_sqisign_seeded_keygen.py sqisign-ref
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y libssl-dev libargon2-dev
       - run: |
