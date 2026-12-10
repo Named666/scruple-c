@@ -83,6 +83,9 @@ existing C SQLite chain store, listens on the requested address and port, and
 answers the Rust-compatible `HELLO`, `GET_HEADERS`, `GET_BLOCK`, `PING`, and
 `GET_PEERS` requests. Header responses follow the persisted best-header path;
 block responses include retained active or validated side-branch bodies.
+Each connection applies Rust-aligned request ceilings in rolling 10-second
+windows: 32 header requests, 512 block requests, and 8 peer-list requests.
+Requests over the limit are ignored for the remainder of that window.
 
 ```sh
 SQLITE_INCLUDE_DIR=/path/to/sqlite/include \
@@ -93,7 +96,7 @@ build/scruple-c-serve testnet ./testnet.sqlite3 0.0.0.0 28333
 
 This development step serves one peer at a time and exposes only already
 stored data. It does not yet validate inbound blocks, accept or relay
-transactions, maintain peer sessions concurrently, discover peers, rate-limit
-requests, score or ban peers, or persist peer metadata. Keep the listener on
+transactions, maintain peer sessions concurrently, discover peers, score or
+ban peers, or persist peer metadata. Keep the listener on
 an isolated network until those controls and Rust interoperability coverage
 are complete. The existing outbound `sync` command remains separate.
