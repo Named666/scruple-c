@@ -8,6 +8,9 @@
 #include <string.h>
 #include "utf8proc.h"
 
+static void wipe(void *memory, size_t length);
+static uint8_t *nfkd(const char *text, utf8proc_ssize_t *length);
+
 static int word_index(const char *word, size_t len, unsigned *index)
 {
     for (unsigned i = 0; i < 2048; ++i) {
@@ -55,7 +58,10 @@ int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy)
 {
     if (!phrase || !entropy) return 0;
     uint8_t bits[33] = {0};
-    const char *p = phrase;
+    utf8proc_ssize_t normalized_len = 0;
+    uint8_t *normalized = nfkd(phrase, &normalized_len);
+    if (!normalized) return 0;
+    const char *p = (const char *)normalized;
     for (unsigned word = 0; word < 24; ++word) {
         while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
         if (!*p) return 0;
@@ -76,6 +82,8 @@ int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy)
     if (valid) memcpy(entropy, bits, 32);
     memset(bits, 0, sizeof bits);
     memset(checksum, 0, sizeof checksum);
+    wipe(normalized, (size_t)normalized_len);
+    free(normalized);
     return valid;
 }
 
