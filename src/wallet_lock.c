@@ -10,7 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-XslWalletLockStatus xsl_wallet_lock_acquire(const char *wallet_path,
+static int ensure_parent_directories(const char *path)\n{\n    char *copy = strdup(path);\n    if (!copy) return 0;\n    char *last = strrchr(copy, '/');\n    if (!last) { free(copy); return 1; }\n    if (last == copy) { free(copy); return 1; }\n    *last = '\\0';\n    for (char *p = copy + (copy[0] == '/'); ; ++p) {\n        if (*p != '/' && *p != '\\0') continue;\n        char saved = *p;\n        *p = '\\0';\n        if (*copy && mkdir(copy, 0777) != 0 && errno != EEXIST) {\n            free(copy); return 0;\n        }\n        if (*copy) {\n            struct stat st;\n            if (stat(copy, &st) != 0 || !S_ISDIR(st.st_mode)) {\n                free(copy); return 0;\n            }\n        }\n        *p = saved;\n        if (saved == '\\0') break;\n    }\n    free(copy);\n    return 1;\n}\n\nXslWalletLockStatus xsl_wallet_lock_acquire(const char *wallet_path,
                                             XslWalletLock *lock)
 {
     if (!wallet_path || !*wallet_path || !lock) return XSL_WALLET_LOCK_INVALID;
@@ -22,7 +22,7 @@ XslWalletLockStatus xsl_wallet_lock_acquire(const char *wallet_path,
     if (!lock->path) return XSL_WALLET_LOCK_IO;
     memcpy(lock->path, wallet_path, n);
     memcpy(lock->path + n, ".lock", 6);
-    lock->fd = open(lock->path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+    if (!ensure_parent_directories(lock->path)) {\n        free(lock->path);\n        lock->path = NULL;\n        return XSL_WALLET_LOCK_IO;\n    }\n    lock->fd = open(lock->path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
     if (lock->fd < 0) {
         free(lock->path);
         lock->path = NULL;
