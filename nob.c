@@ -23,6 +23,7 @@ int main(int argc, char **argv)
     bool bodies = strcmp(task, "body-probe") == 0;
     bool wallet = strcmp(task, "wallet-crypto") == 0;
     bool wallet_sqi = strcmp(task, "wallet-sqi") == 0;
+    bool wallet_hd = strcmp(task, "wallet-hd") == 0;
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
@@ -52,8 +53,8 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -99,19 +100,19 @@ int main(int argc, char **argv)
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     const char *sources[] = {
-        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c",
+        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c", "src/wallet_hd.c",
         "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
-        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o",
+        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o", "build/wallet_hd.o",
         "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
     for (size_t i = 0; i < sizeof sources / sizeof sources[0]; ++i) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-Wall", "-Wextra",
                        "-Werror", "-O2", "-Isrc", "-Ivendor/blake3");
-        if (i < 11) nob_cmd_append(&cmd, "-pedantic");
+        if (i < 12) nob_cmd_append(&cmd, "-pedantic");
         else nob_cmd_append(&cmd, "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41",
                             "-DBLAKE3_NO_AVX2", "-DBLAKE3_NO_AVX512", "-DBLAKE3_USE_NEON=0");
         if (sanitize)
@@ -124,6 +125,13 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
+    if (wallet_hd) {
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                       "-Wextra", "-Werror", "-O2", "-Isrc",
+                       "tests/parity/wallet_hd_probe.c", "build/libscruple.a",
+                       "-o", "build/wallet-hd-probe");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     if (serve) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                        "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-I", sqlite_include,
