@@ -231,9 +231,23 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
     if (!bytes || !len || len > XSL_MAX_TRANSACTION_BYTES ||
         (kind != XSL_P2P_MSG_TX_STEM && kind != XSL_P2P_MSG_TX_FLUFF)) return;
     pthread_mutex_lock(&lock);
+    size_t selected = SIZE_MAX;
+    if (kind == XSL_P2P_MSG_TX_STEM) {
+        /* Stem hops are single-recipient; choose one live eligible session in
+         * registration order. A future epoch selector can replace this stable
+         * choice without changing the framing or queue contract. */
+        for (size_t i = 0; i < SESSION_MAX; ++i) {
+            XslRelayPeer *p = peers[i];
+            if (p && p->hello && p->id != origin && p->tx_count < XSL_RELAY_TX_QUEUE) {
+                selected = i;
+                break;
+            }
+        }
+    }
     for (size_t i = 0; i < SESSION_MAX; ++i) {
         XslRelayPeer *p = peers[i];
-        if (!p || !p->hello || p->id == origin || p->tx_count == XSL_RELAY_TX_QUEUE) continue;
+        if (!p || !p->hello || p->id == origin || p->tx_count == XSL_RELAY_TX_QUEUE ||
+            (kind == XSL_P2P_MSG_TX_STEM && i != selected)) continue;
         uint8_t *copy = malloc(len);
         if (!copy) continue;
         memcpy(copy, bytes, len);
