@@ -104,14 +104,17 @@ build/scruple-c-serve testnet ./testnet.sqlite3 0.0.0.0 28333 \
   --peer '[2001:db8::30]:28333'
 ```
 
-The external address is advertised in `HELLO`; the configured peers are
-returned in `PEERS`. Inputs are checked as numeric IP endpoints so the node
-does not advertise hostnames. The list is operator-supplied and is not
-discovered, refreshed, dialed, health-checked, or persisted by this command.
+The external address is advertised in `HELLO`; configured peers are saved in
+the C SQLite peer cache and returned in `PEERS`. Valid numeric peer addresses
+received in a `PEERS` message are also cached, deduplicated, and capped at 256
+entries, with the most recently supplied peers returned first. Hostnames are
+discarded. The cache supplies connection hints only: this command does not
+dial them, check their health, score or ban them, or save connection outcomes.
 
 This development step serves one peer at a time and exposes only already
 stored data. It does not yet validate inbound blocks, accept or relay
 transactions, maintain peer sessions concurrently, discover peers
-automatically, score or ban peers, or persist peer metadata. Keep the listener on
-an isolated network until those controls and Rust interoperability coverage
-are complete. The existing outbound `sync` command remains separate.
+automatically, score or ban peers, or persist peer health/ban metadata. Keep
+the listener on an isolated network until those controls and Rust
+interoperability coverage are complete. The existing outbound `sync` command
+remains separate.
