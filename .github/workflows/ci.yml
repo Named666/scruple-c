@@ -1,0 +1,31 @@
+name: C99 and Rust parity
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cc -std=c99 -O2 nob.c -o nob
+      - run: ./nob build && ./nob test && ./nob sanitize
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: scruple-money/scruple
+          ref: 153f59f5d04aca57f52b8c549892c8d08be22210
+          path: upstream
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          mkdir -p upstream/examples
+          cp tests/parity/oracle.rs upstream/examples/c_parity_oracle.rs
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle
+          cc -std=c99 -O2 nob.c -o nob
+          ./nob parity-probe
+          python3 tests/parity/compare.py build/parity-probe upstream/target/release/examples/c_parity_oracle

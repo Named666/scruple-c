@@ -1,2 +1,19 @@
 # scruple-c
-C implementation of Scruple.money https://scruple.money/spec/
+
+An independent C99 implementation of [Scruple](https://scruple.money/spec/).
+The compatibility target is the [upstream Rust workspace](https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210), pinned to v0.0.6 at `153f59f`. This is a protocol library in development, **not a node or wallet**. Do not use it for funds.
+
+```sh
+cc -std=c99 -O2 nob.c -o nob
+./nob build         # build/libscruple.a
+./nob test
+./nob sanitize     # AddressSanitizer + UndefinedBehaviorSanitizer
+```
+
+The C build requires a C compiler and `ar`, not Cargo. `CC=clang ./nob test` selects Clang. The Rust oracle is used only to check cross-language compatibility: [reproduce the differential suite](docs/PARITY.md).
+
+Implemented: strict wire decoding of headers, transactions, authorization structures, and blocks; canonical header/varint encoding; transaction IDs, witness IDs, header IDs, and dual Merkle commitments; deterministic genesis blocks and epoch-zero seeds for all three networks.
+
+Not implemented: full transaction/block construction, consensus validation, proof of work, chain state, mempool, storage, network/RPC, or wallet. Wire acceptance and commitment computation are not signatures or consensus verification.
+
+See [design and parity gates](docs/PARITY.md) and [vendored dependencies](vendor/README.md).

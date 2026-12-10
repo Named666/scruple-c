@@ -1,0 +1,24 @@
+#ifndef SCRUPLE_COMMITMENT_H
+#define SCRUPLE_COMMITMENT_H
+
+#include "wire.h"
+
+enum { XSL_HASH_SIZE = 32 };
+typedef uint8_t XslHash[XSL_HASH_SIZE];
+typedef struct { XslHash txid, wtxid; } XslTxIds;
+typedef enum { XSL_MAINNET, XSL_TESTNET, XSL_DEVNET } XslNetwork;
+enum { XSL_GENESIS_SIZE = 126 };
+
+void xsl_header_id(const XslHeader *, XslHash out);
+
+/* Compute commitments to canonical wire bytes, without checking consensus.
+ * The block root returned is recomputed from the body, not read from the header.
+ * On a wire error, the output remains unchanged. */
+XslWireStatus xsl_tx_ids(const uint8_t *, size_t, XslTxIds *);
+XslWireStatus xsl_block_root(const uint8_t *, size_t, XslHash out);
+
+/* Emit the exact genesis block and epoch-zero seed for one network.
+ * Returns zero for an unknown network, leaving outputs unchanged. */
+int xsl_genesis(XslNetwork, uint8_t block[static XSL_GENESIS_SIZE], XslHash seed);
+
+#endif
