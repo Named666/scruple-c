@@ -107,10 +107,20 @@ scruple mine --continuous --blocks 1 --network devnet \
     --rpc 127.0.0.1:18332 --data-dir ./devnet --to '<devnet payout address>'
 ```
 
-Pass `--continuous`: without it, the Rust CLI calls the separate synchronous
-`mine` RPC, which C does not implement yet. This proof does not require a
-Rust node alongside C for mining. It does not verify public-testnet operation.
-Some address diagnostic strings and exact fee-rate tie ordering differ.
+Without `--continuous`, the stock Rust CLI uses the synchronous `mine` RPC.
+It accepts an `address`, 1–100 `blocks` (default 1), 1–64 `threads` (default
+1), and boolean `full_mem` (default false). The C node does the hashing
+with official RandomX in a dedicated job, and returns the accepted blocks
+with transaction count, size and total hashes. The light-mode cache and
+full-memory dataset (roughly 2 GB) are shared among mining threads. Only
+one synchronous job runs at a time; ordinary RPC remains available during
+mining. Node shutdown cancels the job. Like Rust's synchronous path, this
+mode does not restart on a new peer tip; for live progress and stale-tip
+cancellation, prefer `--continuous`.
+
+These tests do not require a Rust node alongside C for mining, and do not
+verify public-testnet operation. Some address diagnostic strings and
+exact fee-rate tie ordering differ.
 
 ### Submit a full block
 

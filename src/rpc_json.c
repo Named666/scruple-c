@@ -217,6 +217,14 @@ static int params_object(Json *j, XslRpcParams *params)
             }
         } else if (!strcmp(key, "tx_hex")) {
             params->tx_hex = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
+        } else if (!strcmp(key, "blocks")) {
+            params->blocks_type = unsigned_field(type, start, j->p, &params->blocks);
+        } else if (!strcmp(key, "threads")) {
+            params->threads_type = unsigned_field(type, start, j->p, &params->threads);
+        } else if (!strcmp(key, "full_mem")) {
+            params->full_mem_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
+                                    type == BOOLEAN ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            params->full_mem = type == BOOLEAN && *start == 't';
         } else if (!strcmp(key, "include_mempool")) {
             params->include_mempool_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
                                            type == BOOLEAN ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
@@ -321,5 +329,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "seen_addresses")) return XSL_RPC_JSON_SEEN_ADDRESSES;
     if (!strcmp(method, "utxos")) return XSL_RPC_JSON_UTXOS;
     if (!strcmp(method, "address_history")) return XSL_RPC_JSON_ADDRESS_HISTORY;
+    if (!strcmp(method, "mine")) return XSL_RPC_JSON_MINE;
     return XSL_RPC_JSON_UNKNOWN;
 }
