@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: cc -std=c99 -O2 nob.c -o nob
       - run: ./nob build && ./nob test && ./nob sanitize
-      - run: ./nob wallet-lock-test
+      - run: ./nob wallet-lock-test && ./nob wallet-file-test
   parity:
     runs-on: ubuntu-latest
     steps:
