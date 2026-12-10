@@ -26,6 +26,7 @@ int main(int argc, char **argv)
     bool wallet_hd = strcmp(task, "wallet-hd") == 0;
     bool wallet_bip39 = strcmp(task, "wallet-bip39") == 0;
     bool address = strcmp(task, "address-probe") == 0;
+    bool wallet_lock = strcmp(task, "wallet-lock-test") == 0;
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
@@ -55,8 +56,8 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|address-probe|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|address-probe|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -155,6 +156,15 @@ int main(int argc, char **argv)
                        "-Wextra", "-Werror", "-O2", "-Isrc",
                        "tests/parity/wallet_hd_probe.c", "build/libscruple.a",
                        "-o", "build/wallet-hd-probe");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
+    if (wallet_lock) {
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
+                       "src/wallet_lock.c", "tests/wallet_lock_probe.c",
+                       "-o", "build/wallet-lock-probe");
+        if (!nob_cmd_run(&cmd)) return 1;
+        nob_cmd_append(&cmd, "build/wallet-lock-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     if (address) {
