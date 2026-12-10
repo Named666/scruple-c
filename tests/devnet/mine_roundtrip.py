@@ -17,13 +17,15 @@ from devnet_mine import rpc  # noqa: E402
 
 
 @contextmanager
-def node(binary, data, network="devnet", p2p=False):
+def node(binary, data, network="devnet", p2p=False, peer=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     log = data / "node.log"
     # No public P2P listener, peers, or DNS discovery.
     listen = ["--p2p", "127.0.0.1:0"] if p2p else ["--no-listen"]
+    if peer:
+        listen += ["--peer", peer]
     with log.open("w+") as stream:
         p = subprocess.Popen([binary, "node", "--network", network,
                               "--data-dir", str(data), "--rpc", f"127.0.0.1:{port}",

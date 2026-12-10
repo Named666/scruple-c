@@ -28,4 +28,9 @@ XslSyncStatus xsl_peer_sync(int fd, XslNetwork, XslStore *, XslProof *,
  * A successful TCP write is not a peer acceptance acknowledgement. */
 int xsl_peer_announce_block(int fd, XslNetwork, const uint8_t *, size_t);
 
+/* One bounded inbound session on a nonblocking TCP stream. Serves only
+ * validated local data, never consumes announcements or peer addresses.
+ * The caller owns fd and must suppress SIGPIPE, as for xsl_peer_sync. */
+XslSyncStatus xsl_peer_serve(int fd, XslNetwork, XslStore *);
+
 #endif

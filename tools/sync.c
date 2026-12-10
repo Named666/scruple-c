@@ -48,6 +48,56 @@ static int open_peer(const char *address, const char *port)
     return fd;
 }
 
+/* Transitional local listener: one bounded session at a time. A separate
+ * process may update this store; replies always read committed state. */
+static int serve(XslNetwork net, const char *path, const char *address, const char *port)
+{
+    struct addrinfo hints = {0}, *ai = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    if (getaddrinfo(address, port, &hints, &ai) != 0) return 1;
+    int listener = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    XslStore *store = NULL;
+    if (listener < 0) { freeaddrinfo(ai); return 1; }
+    int ready = bind(listener, ai->ai_addr, ai->ai_addrlen) == 0 && listen(listener, 4) == 0;
+    freeaddrinfo(ai);
+    if (!ready) { perror("loopback listener"); goto done; }
+    if (xsl_store_open(path, net, &store) != XSL_STORE_OK) {
+        fputs("Cannot open chain store.\n", stderr);
+        goto done;
+    }
+    struct sockaddr_storage local;
+    socklen_t n = sizeof local;
+    char service[6];
+    if (getsockname(listener, (struct sockaddr *)&local, &n) != 0 ||
+        getnameinfo((struct sockaddr *)&local, n, NULL, 0, service, sizeof service, NI_NUMERICSERV))
+        goto done;
+    printf("listening %s %s\n", address, service);
+    if (fflush(stdout) != 0) goto done;
+    for (;;) {
+        int fd = accept(listener, NULL, NULL);
+        if (fd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            perror("accept");
+            break;
+        }
+        int flags = fcntl(fd, F_GETFL);
+        XslSyncStatus status = XSL_SYNC_IO;
+        if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
+            status = xsl_peer_serve(fd, net, store);
+        close(fd);
+        if (status == XSL_SYNC_STORE) {
+            fputs("Could not read peer-serving state.\n", stderr);
+            break;
+        }
+    }
+done:
+    xsl_store_close(store);
+    close(listener);
+    return 1;
+}
+
 typedef struct {
     unsigned attempts;
     uint64_t start_nonce;
@@ -161,6 +211,15 @@ done:
     return result;
 }
 
+static int usage(void)
+{
+    fputs("Usage: scruple-c-sync devnet|testnet CHAIN_DB IP PORT [MAX_BODIES]\n"
+          "       scruple-c-sync devnet|testnet CHAIN_DB LOOPBACK PORT --mine-once"
+          " PAYOUT_HASH MAX_NONCES [START_NONCE [FIXTURE_TIME]]\n"
+          "       scruple-c-sync devnet|testnet CHAIN_DB LOOPBACK PORT --serve\n", stderr);
+    return 2;
+}
+
 int main(int argc, char **argv)
 {
     uint64_t port, limit = XSL_SYNC_MAX_BODIES, attempts = 0;
@@ -168,19 +227,25 @@ int main(int argc, char **argv)
     MineBudget budget = {0};
     int mining = argc >= 8 && argc <= 10 && !strcmp(argv[5], "--mine-once");
     XslNetwork net;
+    if (argc >= 2 && !strcmp(argv[1], "devnet")) net = XSL_DEVNET;
+    else if (argc >= 2 && !strcmp(argv[1], "testnet")) net = XSL_TESTNET;
+    else return usage();
+    if (argc == 6 && !strcmp(argv[5], "--serve")) {
+        if (!number(argv[4], 65535, &port) ||
+            (strcmp(argv[3], "127.0.0.1") && strcmp(argv[3], "::1"))) {
+            fputs("Serving requires a numeric loopback address and port.\n", stderr);
+            return 2;
+        }
+        if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
+        return serve(net, argv[2], argv[3], argv[4]);
+    }
     if (argc < 5 || (argc > 6 && !mining) || !number(argv[4], 65535, &port) || !port ||
         (argc == 6 && !number(argv[5], XSL_SYNC_MAX_BODIES, &limit)) ||
         (mining && (!read_hash(argv[6], payout) || !number(argv[7], 65536, &attempts) || !attempts ||
                     (argc >= 9 && !number(argv[8], UINT64_MAX - (attempts - 1), &budget.start_nonce)) ||
                     (argc == 10 && !number(argv[9], UINT64_MAX, &budget.fixture_time))))) {
-        fputs("Usage: scruple-c-sync devnet|testnet CHAIN_DB IP PORT [MAX_BODIES]\n"
-              "       scruple-c-sync devnet|testnet CHAIN_DB LOOPBACK PORT --mine-once"
-              " PAYOUT_HASH MAX_NONCES [START_NONCE [FIXTURE_TIME]]\n", stderr);
-        return 2;
+        return usage();
     }
-    if (!strcmp(argv[1], "devnet")) net = XSL_DEVNET;
-    else if (!strcmp(argv[1], "testnet")) net = XSL_TESTNET;
-    else return 2;
     if (mining && strcmp(argv[3], "127.0.0.1") && strcmp(argv[3], "::1")) {
         fputs("Mining and relay are enabled only for isolated loopback.\n", stderr);
         return 2;

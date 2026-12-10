@@ -186,27 +186,36 @@ static XslSyncStatus fetch_body(int fd, XslNetwork net, XslStore *store, const X
     return saved == XSL_STORE_BODY ? XSL_SYNC_BLOCK : XSL_SYNC_STORE;
 }
 
+static XslSyncStatus send_hello(int fd, XslNetwork net, XslStore *store, int64_t deadline)
+{
+    XslIndexedHeader tip;
+    if (!xsl_store_tip(store, &tip)) return XSL_SYNC_STORE;
+    XslP2pHello local = {0};
+    local.height = tip.height;
+    memcpy(local.tip, tip.id, 32);
+    uint8_t payload[XSL_P2P_HELLO_FIXED_SIZE];
+    size_t len;
+    if (xsl_p2p_hello_encode(&local, payload, sizeof payload, &len) != XSL_P2P_OK)
+        return XSL_SYNC_PROTOCOL;
+    return send_frame(fd, net, XSL_P2P_MSG_HELLO, payload, len, deadline) ?
+        XSL_SYNC_AT_PEER_END : XSL_SYNC_IO;
+}
+
 XslSyncStatus xsl_peer_sync(int fd, XslNetwork net, XslStore *store, XslProof *proof,
                             XslVerifySignature verify, void *verify_ctx, unsigned body_limit,
                             XslSyncProgress *progress)
 {
     *progress = (XslSyncProgress){0};
     if (body_limit > XSL_SYNC_MAX_BODIES) return XSL_SYNC_PROTOCOL;
-    XslIndexedHeader tip;
-    if (!xsl_store_tip(store, &tip)) return XSL_SYNC_STORE;
-    XslP2pHello local = {0}, remote;
-    local.height = tip.height;
-    memcpy(local.tip, tip.id, 32);
-    uint8_t hello[XSL_P2P_HELLO_FIXED_SIZE];
-    size_t len;
-    if (xsl_p2p_hello_encode(&local, hello, sizeof hello, &len) != XSL_P2P_OK)
-        return XSL_SYNC_PROTOCOL;
     int64_t start = now_ms();
-    if (start < 0 || !send_frame(fd, net, XSL_P2P_MSG_HELLO, hello, len, start + WAIT_MS))
-        return XSL_SYNC_IO;
+    if (start < 0) return XSL_SYNC_IO;
+    XslSyncStatus status = send_hello(fd, net, store, start + WAIT_MS);
+    if (status != XSL_SYNC_AT_PEER_END) return status;
     uint8_t *buf = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
     if (!buf) return XSL_SYNC_IO;
-    XslSyncStatus status = receive_kind(fd, net, XSL_P2P_MSG_HELLO, buf, &len, start + WAIT_MS);
+    XslP2pHello remote;
+    size_t len;
+    status = receive_kind(fd, net, XSL_P2P_MSG_HELLO, buf, &len, start + WAIT_MS);
     if (status != XSL_SYNC_AT_PEER_END) goto done;
     if (xsl_p2p_hello_decode(buf, len, &remote) != XSL_P2P_OK) { status = XSL_SYNC_PROTOCOL; goto done; }
     /* HELLO height and hashes are claims; only locally validated data drives sync. */
@@ -253,4 +262,99 @@ int xsl_peer_announce_block(int fd, XslNetwork net, const uint8_t *data, size_t 
     int64_t start = now_ms();
     return start >= 0 && len > XSL_HEADER_SIZE && len <= XSL_MAX_BLOCK_BYTES &&
            send_frame(fd, net, XSL_P2P_MSG_BLOCK, data, len, start + WAIT_MS);
+}
+
+XslSyncStatus xsl_peer_serve(int fd, XslNetwork net, XslStore *store)
+{
+    enum { FRAMES = 1024, BYTE_BUDGET = 128 * 1024 * 1024 };
+    int64_t start = now_ms();
+    if (start < 0) return XSL_SYNC_IO;
+    XslSyncStatus status = send_hello(fd, net, store, start + WAIT_MS);
+    if (status != XSL_SYNC_AT_PEER_END) return status;
+
+    uint8_t *buf = malloc(XSL_MAX_BLOCK_BYTES);
+    if (!buf) return XSL_SYNC_IO;
+    uint8_t request[2 + LOCATOR_MAX * 32];
+    size_t budget = BYTE_BUDGET;
+    int handshaken = 0;
+    status = XSL_SYNC_AT_PEER_END;
+    for (unsigned i = 0; i < FRAMES; ++i) {
+        int64_t deadline = handshaken ? exchange_end(start + SESSION_MS) : start + WAIT_MS;
+        if (deadline < 0) break;
+        uint8_t prefix[XSL_P2P_FRAME_HEADER_SIZE];
+        XslP2pFrameHeader frame;
+        if (!transfer(fd, prefix, NULL, sizeof prefix, deadline)) break;
+        if (xsl_p2p_frame_header_decode(net, prefix, sizeof prefix, &frame) != XSL_P2P_OK) {
+            status = XSL_SYNC_PROTOCOL;
+            break;
+        }
+        if (frame.payload_len > budget) break;
+        budget -= frame.payload_len;
+        if (frame.payload_len > sizeof request) {
+            /* Do not interpret unscheduled inbound data in this serve-only mode. */
+            if (frame.payload_len > XSL_MAX_BLOCK_BYTES ||
+                !transfer(fd, buf, NULL, frame.payload_len, deadline)) break;
+            continue;
+        }
+        if (!transfer(fd, request, NULL, frame.payload_len, deadline)) break;
+        size_t n = frame.payload_len, reply = 0;
+        uint8_t kind = 0;
+        switch (frame.kind) {
+        case XSL_P2P_MSG_HELLO: {
+            XslP2pHello remote;
+            if (xsl_p2p_hello_decode(request, n, &remote) == XSL_P2P_OK) handshaken = 1;
+            break;
+        }
+        case XSL_P2P_MSG_PING:
+            if (n == 8) {
+                memcpy(buf, request, n);
+                kind = XSL_P2P_MSG_PONG;
+                reply = n;
+            }
+            break;
+        case XSL_P2P_MSG_GET_HEADERS:
+            if (!handshaken || n < 2) break;
+            {
+                size_t count = (size_t)request[0] | ((size_t)request[1] << 8), written;
+                if (count > LOCATOR_MAX || n != 2 + count * 32) break;
+                if (!xsl_store_headers_after(store, request + 2, count, buf + 2, HEADER_MAX, &written)) {
+                    status = XSL_SYNC_STORE;
+                    goto done;
+                }
+                buf[0] = (uint8_t)written;
+                buf[1] = (uint8_t)(written >> 8);
+                reply = 2 + written * XSL_HEADER_SIZE;
+                kind = XSL_P2P_MSG_HEADERS;
+            }
+            break;
+        case XSL_P2P_MSG_GET_BLOCK:
+            if (!handshaken || n != 32) break;
+            {
+                int found = xsl_store_read_block(store, request, buf, XSL_MAX_BLOCK_BYTES, &reply);
+                if (found < 0) {
+                    status = XSL_SYNC_STORE;
+                    goto done;
+                }
+                if (found) kind = XSL_P2P_MSG_BLOCK;
+            }
+            break;
+        case XSL_P2P_MSG_GET_PEERS:
+            if (handshaken && n == 0) {
+                buf[0] = buf[1] = 0;
+                kind = XSL_P2P_MSG_PEERS;
+                reply = 2;
+            }
+            break;
+        default:
+            break;
+        }
+        if (kind) {
+            if (reply > budget) break;
+            budget -= reply;
+            if (!send_frame(fd, net, kind, buf, reply, deadline)) break;
+        }
+    }
+done:
+    free(buf);
+    return status;
 }
