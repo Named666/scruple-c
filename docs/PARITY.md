@@ -157,10 +157,31 @@ python3 tests/parity/compare_sqi.py build/parity-probe upstream/target/release/e
 
 Run the unmodified upstream suite with `cargo test --release --workspace --locked` (see upstream CI for the native GUI dependencies). Neither an upstream-only pass nor the differential subset is full C parity. Full parity means mapping upstream tests to native checks or cross-client scenarios and accounting explicitly for ignored/platform-specific cases.
 
+## RandomX implementation decision
+
+The C node currently uses the official RandomX implementation through the
+adapter in `src/proof.c`. This is intentional and remains the required path
+until the C node has demonstrated behavioral and feature parity with the
+pinned Rust Scruple implementation. Do not begin or enable an independent
+`core/randomx` implementation as part of the current parity milestone.
+
+The compatibility requirement is zero observable difference between C and
+Rust behavior for equivalent inputs and node state: accepted and rejected
+headers/blocks, hashes, mining results, P2P behavior, RPC/CLI contracts, and
+persistent public state. An eventual in-core RandomX port is deferred follow-up
+work; it must be compared with both the official RandomX reference
+implementation and Rust Scruple, including official RandomX vectors and
+end-to-end consensus/mining tests, before replacing the current implementation.
+A partial VM loop, successful compilation, or selected digest vectors alone do
+not prove equivalence. The opcode sketch circulated during planning is not an
+implementation specification; use the official RandomX specification and
+reference code for any future port.
+
 ## Verify the optional RandomX adapter
 
-The base library has no RandomX dependency. The optional C99 adapter links the same
-native RandomX library built from the pinned Rust lockfile (`randomx-rs 1.6.0`).
+The proof adapter links the official RandomX implementation, matching the
+backend used by the pinned Rust release (`randomx-rs 1.6.0`). This is the
+current required configuration while Scruple C/Rust parity is being proven.
 From the same clean upstream checkout above, after building the oracle:
 
 ```sh
