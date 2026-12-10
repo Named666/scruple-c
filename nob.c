@@ -95,15 +95,23 @@ int main(int argc, char **argv)
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC",
                        "-DENABLE_SIGN", "-DSQISIGN_VARIANT=p324_3", "-DSQISIGN_BUILD_TYPE_REF",
-                       "-Isrc", "-I", sqi_include, "src/wallet_sqi.c", sqi_library,
+                       "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41", "-DBLAKE3_NO_AVX2",
+                       "-DBLAKE3_NO_AVX512", "-DBLAKE3_USE_NEON=0", "-Isrc",
+                       "-Ivendor/blake3", "-Ivendor/utf8proc", "-I", sqi_include,
+                       "src/wallet_sqi.c", "src/wallet_key.c", "src/wallet_hd.c",
+                       "src/bip39.c", "vendor/utf8proc/utf8proc.c",
+                       "vendor/blake3/blake3.c", "vendor/blake3/blake3_dispatch.c",
+                       "vendor/blake3/blake3_portable.c", sqi_library, "-lcrypto", "-lm",
                        "-o", "build/libwallet_sqi.so");
         if (!nob_cmd_run(&cmd)) return 1;
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I",
-                       sqi_include, "-DSQISIGN_VARIANT=p324_3",
+                       sqi_include, "-Ivendor/utf8proc", "-DSQISIGN_VARIANT=p324_3",
                        "-DSQISIGN_BUILD_TYPE_REF", "-DENABLE_SIGN", "src/wallet_sqi.c",
+                       "src/wallet_key.c", "src/bip39.c", "vendor/utf8proc/utf8proc.c",
                        "src/sqi_verify_ref.c", "tests/wallet_sqi_probe.c",
-                       "build/libscruple.a", sqi_library, "-o", "build/wallet-sqi-probe");
+                       "build/libscruple.a", sqi_library, "-lcrypto", "-lm",
+                       "-o", "build/wallet-sqi-probe");
         if (!nob_cmd_run(&cmd)) return 1;
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I",
