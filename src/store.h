@@ -18,6 +18,9 @@ void xsl_store_close(XslStore *);
  * one committed state. Do not nest transactions or write on this handle. */
 int xsl_store_read_begin(XslStore *);
 int xsl_store_read_end(XslStore *);
+/* Resolve a spent coin from an active block's undo. Side blocks have no
+ * active undo: 1 found, 0 absent, -1 store/format error. */
+int xsl_store_spent_prevout(XslStore *, const XslHash, const XslOutPoint *, XslOutput *);
 int xsl_store_header(void *, const XslHash id, XslIndexedHeader *);
 /* Definitively invalid or a known descendant: 1 = yes, 0 = no, -1 = I/O. */
 int xsl_store_invalid_header(XslStore *, const XslHash id);
@@ -27,6 +30,8 @@ int xsl_store_has_txindex(const XslStore *);
 /* The best header path is independent of the active, body-validated tip.
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);
+/* Hash of a body-validated active block only; not the best pending header. */
+int xsl_store_active_hash_at(XslStore *, uint64_t height, XslHash);
 int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
 /* The best-header locator, newest first, reserving the last slot for
  * genesis when capacity is exhausted. Reads one snapshot. */

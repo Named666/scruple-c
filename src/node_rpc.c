@@ -2,9 +2,12 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "node_rpc.h"
+#include "address.h"
 #include "network_internal.h"
 #include "rpc_json.h"
+#include "rpc_prevouts.h"
 #include "store.h"
+#include "wire_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -24,7 +27,8 @@
 
 enum { TOKEN_LEN = 64, HTTP_LINE_MAX = 8192, HTTP_HEADERS_MAX = 64,
        BODY_MAX = 2 * XSL_MAX_BLOCK_BYTES + 65536, REQUEST_MS = 15000,
-       IO_MS = 10000, PEER_MAX = 256, RESPONSE_MAX = 6000 + PEER_MAX * 129 * 6 };
+       IO_MS = 10000, PEER_MAX = 256, RESPONSE_MAX = 6000 + PEER_MAX * 129 * 6,
+       BLOCK_OUTPUT_MAX = 128 * XSL_MAX_BLOCK_BYTES };
 
 struct XslRpc {
     XslStore *store;
@@ -48,7 +52,27 @@ typedef enum { OK, BAD_LINE, BAD_HEADER, BAD_LENGTH, DUP_LENGTH, TRANSFER, HEADE
 
 typedef struct { size_t length; int cookie, basic; } Headers;
 
-typedef struct { char *p; size_t left; int ok; } Output;
+typedef struct { char *p; size_t left; int ok; char *allocation; } Output;
+
+/* Dynamic buffers are only used for trusted block rendering, with a hard
+ * bound on the worst-case verbose JSON expansion. */
+static int reserve(Output *out, size_t need)
+{
+    if (!out->ok) return 0;
+    if (out->left >= need) return 1;
+    if (!out->allocation) { out->ok = 0; return 0; }
+    size_t used = (size_t)(out->p - out->allocation);
+    if (need > BLOCK_OUTPUT_MAX - used) { out->ok = 0; return 0; }
+    size_t capacity = used + out->left;
+    while (capacity < used + need)
+        capacity = capacity > BLOCK_OUTPUT_MAX / 2 ? BLOCK_OUTPUT_MAX : capacity * 2;
+    char *p = realloc(out->allocation, capacity);
+    if (!p) { out->ok = 0; return 0; }
+    out->allocation = p;
+    out->p = p + used;
+    out->left = capacity - used;
+    return 1;
+}
 
 static void print(Output *out, const char *fmt, ...)
 {
@@ -57,7 +81,14 @@ static void print(Output *out, const char *fmt, ...)
     va_start(v, fmt);
     int n = vsnprintf(out->p, out->left, fmt, v);
     va_end(v);
-    if (n < 0 || (size_t)n >= out->left) { out->ok = 0; return; }
+    if (n < 0) { out->ok = 0; return; }
+    if ((size_t)n >= out->left) {
+        if (!reserve(out, (size_t)n + 1)) return;
+        va_start(v, fmt);
+        int again = vsnprintf(out->p, out->left, fmt, v);
+        va_end(v);
+        if (again != n) { out->ok = 0; return; }
+    }
     out->p += n;
     out->left -= (size_t)n;
 }
@@ -287,7 +318,7 @@ static void reply(Exchange *x, const char *status, const char *extra, const char
 static void error_reply(Exchange *x, const char *status, const char *extra, const char *error)
 {
     char buf[512];
-    Output out = {buf, sizeof buf, 1};
+    Output out = {.p = buf, .left = sizeof buf, .ok = 1};
     print(&out, "{\"ok\":false,\"error\":");
     quoted(&out, error);
     print(&out, "}");
@@ -374,6 +405,226 @@ static int info(XslRpc *rpc, Output *out)
     return out->ok;
 }
 
+static int hex_value(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int block_selector(const XslRpcParams *params, XslHash id, char error[192])
+{
+    const char *message = NULL;
+    if (params->height_type == XSL_RPC_WRONG_TYPE) message = "'height' must be a non-negative integer";
+    else if (params->hash_type == XSL_RPC_WRONG_TYPE) message = "'hash' must be a 64-char hex string";
+    else if (params->verbose_type == XSL_RPC_WRONG_TYPE) message = "'verbose' must be a boolean";
+    else if (params->height_type == XSL_RPC_VALID) return 1;
+    else if (params->hash_type == XSL_RPC_ABSENT) message = "provide either 'height' or 'hash'";
+    else if (params->hash_len % 2) message = "bad block hash hex: Odd number of digits";
+    else {
+        size_t n = params->hash_len;
+        if (n >= sizeof params->hash) n = sizeof params->hash - 1;
+        for (size_t i = 0; i < n; ++i) {
+            if (hex_value((unsigned char)params->hash[i]) < 0) {
+                (void)snprintf(error, 192, "bad block hash hex: Invalid character '%c' at position %zu",
+                               params->hash[i], i);
+                return 0;
+            }
+        }
+        if (params->hash_len != 2 * XSL_HASH_SIZE) message = "block hash must be 32 bytes (64 hex chars)";
+        else {
+            for (size_t i = 0; i < XSL_HASH_SIZE; ++i) {
+                int hi = hex_value((unsigned char)params->hash[2*i]);
+                int lo = hex_value((unsigned char)params->hash[2*i + 1]);
+                id[i] = (uint8_t)(hi*16 + lo);
+            }
+            return 1;
+        }
+    }
+    (void)snprintf(error, 192, "%s", message);
+    return 0;
+}
+
+typedef struct {
+    Output *out;
+    size_t count;
+} TxHashes;
+
+static void block_txid(void *arg, const uint8_t *bytes, size_t body_len, size_t total_len)
+{
+    (void)total_len;
+    TxHashes *state = arg;
+    XslHash id;
+    xsl_wire_txid(bytes, body_len, id);
+    char hex[65];
+    hexstr(id, sizeof id, hex);
+    print(state->out, "%s\"%s\"", state->count++ ? "," : "", hex);
+}
+
+typedef struct {
+    Output *out;
+    XslRpcPrevouts *view;
+    size_t index;
+} DecodedTx;
+
+static uint64_t add_saturating(uint64_t a, uint64_t b)
+{
+    return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
+static int output_fields(Output *out, const XslOutput *coin)
+{
+    char address[XSL_ADDRESS_TEXT_MAX], hash[65];
+    if (!xsl_address_format_legacy(coin->version, coin->address, address, sizeof address)) return 0;
+    hexstr(coin->address, XSL_HASH_SIZE, hash);
+    print(out, "\"amount\":%" PRIu64 ",\"address\":\"%s\",\"addr_version\":%u,\"addr_hash\":\"%s\"}",
+               coin->amount, address, (unsigned)coin->version, hash);
+    return out->ok;
+}
+
+static void block_tx_verbose(void *arg, const uint8_t *bytes, size_t body_len, size_t total_len)
+{
+    (void)body_len;
+    DecodedTx *state = arg;
+    Output *out = state->out;
+    if (!out->ok) return;
+    XslOutPoint inputs[XSL_MAX_TX_IO];
+    XslOutput outputs[XSL_MAX_TX_IO];
+    XslTxFields fields = {.inputs = inputs, .outputs = outputs};
+    XslTxWire tx;
+    XslTxIds ids;
+    if (xsl_read_tx_fields(bytes, total_len, &fields, &tx) != XSL_WIRE_OK ||
+        xsl_tx_ids(bytes, total_len, &ids) != XSL_WIRE_OK) { out->ok = 0; return; }
+
+    char txid[65], wtxid[65];
+    hexstr(ids.txid, XSL_HASH_SIZE, txid);
+    hexstr(ids.wtxid, XSL_HASH_SIZE, wtxid);
+    print(out, "%s{\"txid\":\"%s\",\"wtxid\":\"%s\",\"tx_index\":%zu,"
+               "\"is_coinbase\":%s,\"bytes\":%zu,\"inputs\":[",
+               state->index ? "," : "", txid, wtxid, state->index,
+               tx.is_coinbase ? "true" : "false", total_len);
+    ++state->index;
+
+    uint64_t total_in = 0, total_out = 0;
+    int all_resolved = 1;
+    for (size_t i = 0; i < tx.input_count && out->ok; ++i) {
+        XslOutput previous;
+        int found = xsl_rpc_prevout(state->view, &inputs[i], &previous);
+        if (found < 0) { out->ok = 0; return; }
+        print(out, "%s{\"height\":%" PRIu64 ",\"tx_index\":%" PRIu32 ",\"out_index\":%" PRIu32 ",",
+                   i ? "," : "", inputs[i].height, inputs[i].tx_index, inputs[i].out_index);
+        if (found) {
+            if (!output_fields(out, &previous)) { out->ok = 0; return; }
+            total_in = add_saturating(total_in, previous.amount);
+        } else {
+            print(out, "\"amount\":null,\"address\":null,\"addr_version\":null,\"addr_hash\":null}");
+            all_resolved = 0;
+        }
+    }
+    print(out, "],\"outputs\":[");
+    for (size_t i = 0; i < tx.output_count && out->ok; ++i) {
+        print(out, "%s{\"index\":%zu,", i ? "," : "", i);
+        if (!output_fields(out, &outputs[i])) { out->ok = 0; return; }
+        total_out = add_saturating(total_out, outputs[i].amount);
+    }
+    if (!all_resolved) print(out, "],\"fee\":null,\"fee_per_byte\":null}");
+    else {
+        uint64_t fee = tx.is_coinbase || total_out > total_in ? 0 : total_in - total_out;
+        double rate = (double)fee / (double)total_len;
+        print(out, "],\"fee\":%" PRIu64 ",\"fee_per_byte\":%.17g}", fee, rate);
+    }
+}
+
+static int append_block(Output *out, const XslBlockWire *block, const uint8_t *raw, size_t len,
+                         const XslHash hash, uint64_t height, XslRpcPrevouts *view)
+{
+    char id[65], parent[65], merkle[65];
+    hexstr(hash, XSL_HASH_SIZE, id);
+    hexstr(block->header.prev_hash, XSL_HASH_SIZE, parent);
+    hexstr(block->header.merkle_root, XSL_HASH_SIZE, merkle);
+    print(out, "{\"ok\":true,\"result\":{\"height\":%" PRIu64
+               ",\"hash\":\"%s\",\"prev_hash\":\"%s\",\"merkle_root\":\"%s\",\"timestamp\":%" PRIu64
+               ",\"target_bits\":\"0x%08" PRIx32 "\",\"nonce\":%" PRIu64
+               ",\"tx_count\":%zu,\"bytes\":%zu,\"txids\":[",
+               height, id, parent, merkle, block->header.timestamp, block->header.target_bits,
+               block->header.nonce, block->tx_count, len);
+    XslBlockWire verified;
+    TxHashes ctx = {out, 0};
+    if (xsl_scan_block(raw, len, &verified, block_txid, &ctx) != XSL_WIRE_OK) return 0;
+    print(out, "],\"raw_hex\":\"");
+    if (!reserve(out, 2*len + sizeof "\"}}")) return 0;
+    hexstr(raw, len, out->p);
+    out->p += 2*len;
+    out->left -= 2*len;
+    print(out, "\"");
+    if (view) {
+        print(out, ",\"txs\":[");
+        DecodedTx details = {out, view, 0};
+        if (xsl_scan_block(raw, len, &verified, block_tx_verbose, &details) != XSL_WIRE_OK) return 0;
+        print(out, "]");
+    }
+    print(out, "}}");
+    return out->ok;
+}
+
+static void get_block(Exchange *x, const XslRpcParams *params)
+{
+    XslHash id;
+    char error[192];
+    if (!block_selector(params, id, error)) { error_reply(x, "200 OK", "", error); return; }
+
+    XslStore *store = x->server->store;
+    uint8_t *raw = malloc(XSL_MAX_BLOCK_BYTES);
+    Output out = {0};
+    XslRpcPrevouts *view = NULL;
+    int snapshot = 0;
+    const char *failed = "Could not read block";
+    if (!raw || !xsl_store_read_begin(store)) goto fail;
+    snapshot = 1;
+    int by_height = params->height_type == XSL_RPC_VALID;
+    int found = by_height ? xsl_store_active_hash_at(store, params->height, id) : 1;
+    size_t length = 0;
+    if (found == 1) found = xsl_store_block(store, id, raw, XSL_MAX_BLOCK_BYTES, &length);
+    XslIndexedHeader indexed;
+    int indexed_ok = found == 1 && xsl_store_header(store, id, &indexed);
+    if (found == 0) {
+        if (by_height) (void)snprintf(error, sizeof error, "block not found at height %" PRIu64, params->height);
+        else (void)snprintf(error, sizeof error, "block not found for hash %s", params->hash);
+        failed = error;
+        goto fail;
+    }
+    if (found != 1 || !indexed_ok) goto fail;
+    if (params->verbose) {
+        view = xsl_rpc_prevouts_open(store, &indexed);
+        if (!view) goto fail;
+    }
+    XslBlockWire block;
+    if (xsl_block_inspect(raw, length, &block) != XSL_WIRE_OK) goto fail;
+    /* Buffer only what the trusted block can contribute, with an explicit
+     * bound for core fields and each 32-byte transaction ID. */
+    size_t cap = 512 + 2*length + block.tx_count * 68;
+    out.allocation = malloc(cap);
+    if (!out.allocation) goto fail;
+    out.p = out.allocation;
+    out.left = cap;
+    out.ok = 1;
+    if (!append_block(&out, &block, raw, length, id, indexed.height, view)) goto fail;
+    snapshot = 0;
+    if (!xsl_store_read_end(store)) goto fail;
+    reply(x, "200 OK", "", out.allocation);
+    free(out.allocation);
+    xsl_rpc_prevouts_close(view);
+    free(raw);
+    return;
+fail:
+    if (snapshot) (void)xsl_store_read_end(store);
+    free(out.allocation);
+    xsl_rpc_prevouts_close(view);
+    free(raw);
+    error_reply(x, "200 OK", "", failed);
+}
+
 static void handle(XslRpc *rpc, int fd)
 {
     int64_t now = millis();
@@ -387,13 +638,16 @@ static void handle(XslRpc *rpc, int fd)
     unsigned char *body = malloc(request.length ? request.length : 1);
     if (!body) { error_reply(&x, "500 Internal Server Error", "", "RPC resource unavailable"); return; }
     err = body_read(&x, body, request.length);
-    XslRpcJson method = err == OK ? xsl_rpc_json_method(body, request.length) : XSL_RPC_JSON_INVALID;
+    XslRpcParams params;
+    XslRpcJson method = err == OK ? xsl_rpc_json_request(body, request.length, &params) : XSL_RPC_JSON_INVALID;
     free(body);
     if (err != OK) { http_error(&x, err); return; }
-    if (method == XSL_RPC_JSON_INFO) {
+    if (method == XSL_RPC_JSON_GET_BLOCK) {
+        get_block(&x, &params);
+    } else if (method == XSL_RPC_JSON_INFO) {
         char *result = malloc(RESPONSE_MAX);
         if (result) {
-            Output out = {result, RESPONSE_MAX, 1};
+            Output out = {.p = result, .left = RESPONSE_MAX, .ok = 1};
             int filled = info(rpc, &out);
             if (filled) reply(&x, "200 OK", "", result);
             free(result);

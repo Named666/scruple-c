@@ -289,12 +289,12 @@ int xsl_store_best_header(XslStore *s, XslIndexedHeader *out, int *has_body)
         NULL, 0, out, has_body) == 1;
 }
 
-int xsl_store_best_hash_at(XslStore *s, uint64_t height, XslHash out)
+static int hash_at_height(XslStore *s, const char *sql, uint64_t height, XslHash out)
 {
     uint8_t key[HEIGHT], value[32];
     encode_be(key, HEIGHT, height);
     const Bytes arg = {key, HEIGHT};
-    sqlite3_stmt *q = query(s, "SELECT id FROM best_height WHERE h=?1", &arg, 1);
+    sqlite3_stmt *q = query(s, sql, &arg, 1);
     if (!q) return -1;
     int step = sqlite3_step(q), result = -1;
     if (step == SQLITE_DONE) result = 0;
@@ -304,6 +304,16 @@ int xsl_store_best_hash_at(XslStore *s, uint64_t height, XslHash out)
     }
     sqlite3_finalize(q);
     return result;
+}
+
+int xsl_store_active_hash_at(XslStore *s, uint64_t height, XslHash out)
+{
+    return hash_at_height(s, "SELECT id FROM active WHERE h=?1", height, out);
+}
+
+int xsl_store_best_hash_at(XslStore *s, uint64_t height, XslHash out)
+{
+    return hash_at_height(s, "SELECT id FROM best_height WHERE h=?1", height, out);
 }
 
 int xsl_store_header_locator(XslStore *s, XslHash *out, size_t capacity, size_t *written)
@@ -646,6 +656,26 @@ static XslStoreStatus finish(XslStore *s, XslStoreStatus status)
     }
     if (!sqlite3_get_autocommit(s->db) && !exec_sql(s, "ROLLBACK")) return XSL_STORE_IO;
     return status;
+}
+
+int xsl_store_spent_prevout(XslStore *s, const XslHash id, const XslOutPoint *point, XslOutput *out)
+{
+    uint8_t key[KEY], data[VALUE];
+    encode_key(key, point);
+    const Bytes args[] = {{id, XSL_HASH_SIZE}, {key, KEY}};
+    sqlite3_stmt *q = query(s, "SELECT undo.v FROM undo JOIN active ON active.h=undo.h "
+                              "WHERE active.id=?1 AND undo.k=?2 AND undo.v IS NOT NULL", args, 2);
+    int step = q ? sqlite3_step(q) : SQLITE_ERROR;
+    int result = step == SQLITE_DONE ? 0 : -1;
+    XslUtxo coin;
+    if (step == SQLITE_ROW && blob(q, 0, data, VALUE) && decode_value(data, point, &coin)) {
+        XslOutput value = {.amount = coin.output.amount, .version = coin.output.address_version};
+        memcpy(value.address, coin.output.address_hash, XSL_HASH_SIZE);
+        *out = value;
+        result = 1;
+    }
+    sqlite3_finalize(q);
+    return result;
 }
 
 int xsl_store_utxo_count(XslStore *s, uint64_t *out)

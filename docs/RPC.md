@@ -34,11 +34,31 @@ peer list. C advertises no pruning, bans, clock warning tracking or DSProofs
 in this slice. A new local connection is closed after each bounded request.
 The worker currently serializes requests; it doesn't stall P2P or mining.
 
+### Read a block
+
+Send `{"method":"get_block","params":{"height":0}}` to read genesis, or
+use `"hash":"<64 hex characters>"`. A valid height takes precedence
+over a hash string. Height follows the body-validated active chain;
+hash lookup also returns retained side-fork blocks. Neither selector
+returns header-only entries. Both return the canonical block bytes in
+`raw_hex` plus header fields and transaction IDs.
+
+Set `"verbose":true` to include decoded transactions, outputs, previous
+outputs and fees. The C daemon reads active-chain undo data when available
+and follows the queried block's actual ancestors otherwise. It does not
+resolve a side-fork spend against the active block at the same height.
+One committed read snapshot covers lookup and prevout resolution, and
+the response grows only as needed up to a fixed limit.
+
 **Not implemented here:** public/LAN RPC, persistent static tokens, wallet
-or mining controls, block/transaction lookup or submission, full Rust error
+or mining controls, transaction lookup or submission, pruning, full Rust error
 text and request parser parity. There is no unauthenticated health endpoint.
 
 `tests/p2p/rpc_roundtrip.py` compares the entire stable `info` response from
 the same committed chain on C and the pinned Rust node, then runs the actual
 Rust `info` CLI against C. It also checks HTTP auth and limits, rotation, and
 shutdown with a partially read request.
+
+`tests/p2p/block_rpc_roundtrip.py` compares compact and verbose block data
+with pinned Rust, including a signed spend carried onto a side branch after
+a reorg. It also checks headers-first lookup and typed selector errors.
