@@ -3,7 +3,7 @@ use scruple::{
     codec::{CodecError, Decoder},
     params::{Network, NetworkParams},
     pow::{bits_to_target, genesis_randomx_seed, next_target_bits, randomx_seed_height, target_to_bits, work_from_bits, RandomXEngine, U256},
-    types::{Block, BlockHeader, Output, Transaction, Utxo},
+    types::{Block, BlockHeader, OutPoint, Output, Transaction, TxAuth, Utxo},
 };
 use std::io::{self, BufRead};
 
@@ -40,6 +40,35 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
                 hex::encode(chain.best_header_hash()), chain.height(), hex::encode(chain.tip_hash()), missing));
         }
         return Ok(snapshots.join(";"));
+    }
+    if mode == "mempool_fixture" {
+        use std::collections::HashMap;
+        let (amount_in, amount_out, output_count, coinbase, found) = match input {
+            "valid" => (20_000u64, 10_000u64, 1usize, false, true),
+            "low_fee" => (10_001, 10_000, 1, false, true),
+            "dust" => (20_000, 4_999, 1, false, true),
+            "zero" => (20_000, 0, 1, false, true),
+            "too_many_outputs" => (500_000, 5_000, 65, false, true),
+            "missing_utxo" => (20_000, 10_000, 1, false, false),
+            "immature_coinbase" => (20_000, 10_000, 1, true, true),
+            _ => panic!("unknown mempool fixture"),
+        };
+        let (pubkey, secret) = scruple::crypto::generate_keypair_from_seed([0x42; 32]);
+        let owner = scruple::crypto::address_hash_from_pubkey(&pubkey);
+        let point = OutPoint { height: 1, tx_index: 0, out_index: 0 };
+        let spent = Utxo { txid: [0x55; 32], output: Output::new_v1(owner, amount_in),
+                           is_coinbase: coinbase };
+        let mut tx = Transaction { coinbase_height: None, inputs: vec![point],
+            outputs: vec![Output::new_v1([0x77; 32], amount_out); output_count], auth: Vec::new() };
+        let sig = scruple::crypto::sign_message(&secret, &tx.sighash(&[spent.clone()]))
+            .expect("fixture signing");
+        tx.auth.push(TxAuth::SingleSig { pubkey, sig });
+        let mut utxos = HashMap::new();
+        if found { utxos.insert(point, spent); }
+        let valid = ChainState::validate_tx(&NetworkParams::for_network(Network::Devnet),
+            &tx, &utxos, 2).is_ok();
+        return Ok(format!("{} {} {} {} {} {}", amount_in, coinbase as u8, found as u8,
+            hex::encode(owner), valid as u8, hex::encode(tx.to_bytes())));
     }
     if mode == "sqi_key_fixture" {
         let n = input.parse::<u8>().unwrap();
