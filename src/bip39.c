@@ -1,8 +1,12 @@
 #include "bip39.h"
 #include "bip39_words.h"
 
+#include <limits.h>
+#include <openssl/evp.h>
 #include <openssl/sha.h>
+#include <stdlib.h>
 #include <string.h>
+#include "utf8proc.h"
 
 static int word_index(const char *word, size_t len, unsigned *index)
 {
@@ -73,4 +77,68 @@ int xsl_bip39_mnemonic_to_entropy(const char *phrase, uint8_t *entropy)
     memset(bits, 0, sizeof bits);
     memset(checksum, 0, sizeof checksum);
     return valid;
+}
+
+static void wipe(void *memory, size_t length)
+{
+    volatile uint8_t *p = memory;
+    while (length--) *p++ = 0;
+}
+
+static uint8_t *nfkd(const char *text, utf8proc_ssize_t *length)
+{
+    utf8proc_uint8_t *normalized = NULL;
+    utf8proc_ssize_t n = utf8proc_map((const utf8proc_uint8_t *)text, 0,
+                                      &normalized,
+                                      UTF8PROC_NULLTERM | UTF8PROC_STABLE |
+                                      UTF8PROC_COMPAT | UTF8PROC_DECOMPOSE);
+    if (n < 0) return NULL;
+    *length = n;
+    return normalized;
+}
+
+int xsl_bip39_mnemonic_to_seed(const char *phrase, const char *passphrase,
+                               uint8_t seed[static 64])
+{
+    uint8_t entropy[32];
+    char canonical[XSL_BIP39_PHRASE_MAX];
+    utf8proc_ssize_t phrase_len = 0, pass_len = 0;
+    uint8_t *normalized_phrase = NULL, *normalized_pass = NULL;
+    uint8_t *salt = NULL;
+    int ok = 0;
+    if (!phrase || !seed) return 0;
+    if (!passphrase) passphrase = "";
+    if (!xsl_bip39_mnemonic_to_entropy(phrase, entropy) ||
+        !xsl_bip39_entropy_to_mnemonic(entropy, canonical, sizeof canonical))
+        goto done;
+    normalized_phrase = nfkd(canonical, &phrase_len);
+    normalized_pass = nfkd(passphrase, &pass_len);
+    if (!normalized_phrase || !normalized_pass || phrase_len > INT_MAX ||
+        pass_len > INT_MAX - 8)
+        goto done;
+    const size_t salt_len = (size_t)pass_len + 8;
+    if (salt_len > INT_MAX) goto done;
+    salt = malloc(salt_len);
+    if (!salt) goto done;
+    memcpy(salt, "mnemonic", 8);
+    memcpy(salt + 8, normalized_pass, (size_t)pass_len);
+    ok = PKCS5_PBKDF2_HMAC((const char *)normalized_phrase, (int)phrase_len,
+                           salt, (int)salt_len, 2048, EVP_sha512(), 64, seed) == 1;
+done:
+    if (!ok) memset(seed, 0, 64);
+    if (normalized_phrase) {
+        wipe(normalized_phrase, (size_t)phrase_len);
+        free(normalized_phrase);
+    }
+    if (normalized_pass) {
+        wipe(normalized_pass, (size_t)pass_len);
+        free(normalized_pass);
+    }
+    if (salt) {
+        wipe(salt, (size_t)pass_len + 8);
+        free(salt);
+    }
+    wipe(entropy, sizeof entropy);
+    wipe(canonical, sizeof canonical);
+    return ok;
 }
