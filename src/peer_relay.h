@@ -2,6 +2,8 @@
 #define SCRUPLE_PEER_RELAY_H
 
 #include "header_index.h"
+#include <stddef.h>
+#include <stdint.h>
 
 typedef struct XslRelayPeer XslRelayPeer;
 
@@ -25,6 +27,10 @@ size_t xsl_relay_take(XslRelayPeer *, XslHash *, size_t capacity);
  * when the tip is at most 16 blocks ahead, as in the Rust reference. */
 void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *);
 
-enum { XSL_RELAY_QUEUE = 8 };
+enum { XSL_RELAY_QUEUE = 8, XSL_RELAY_TX_QUEUE = 8 };
+typedef struct { uint8_t *bytes; size_t len; } XslRelayTx;
+size_t xsl_relay_take_txs(XslRelayPeer *, XslRelayTx *, size_t capacity);
+void xsl_relay_tx_free(XslRelayTx *);
+void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *, size_t);
 
 #endif
