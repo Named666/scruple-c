@@ -5,6 +5,7 @@
 #include "peer_relay.h"
 #include "p2p_wire.h"
 #include "block.h"
+#include "wire_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -15,7 +16,10 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { SESSION_MAX = 128, MAX_BEHIND = 16 };
+enum { SESSION_MAX = 128, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192 };
+#define STEM_EMBARGO_SECONDS UINT64_C(20)
+
+typedef struct { XslHash txid; uint8_t *bytes; size_t len; uint64_t deadline; } StemEntry;
 
 struct XslRelayPeer {
     uint64_t id, height;
@@ -35,6 +39,10 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static XslRelayPeer *peers[SESSION_MAX];
 static uint64_t last_id;
 static uint64_t stem_epoch_started, stem_epoch_peer;
+static StemEntry stem_pool[STEM_POOL_MAX];
+static size_t stem_count;
+static XslHash fluffed_txids[FLUFFED_CACHE_MAX];
+static size_t fluffed_count, fluffed_next;
 
 static int wake_peer(XslRelayPeer *p)
 {
@@ -249,21 +257,123 @@ static uint64_t monotonic_seconds(void)
     return (uint64_t)ts.tv_sec;
 }
 
+static int relay_txid(const uint8_t *bytes, size_t len, XslHash txid)
+{
+    XslOutPoint inputs[XSL_MAX_TX_IO];
+    XslOutput outputs[XSL_MAX_TX_IO];
+    XslWireAuth auth[XSL_MAX_TX_IO];
+    XslTxFields fields = {inputs, outputs, auth};
+    XslTxWire tx;
+    if (xsl_read_tx_fields(bytes, len, &fields, &tx) != XSL_WIRE_OK) return 0;
+    xsl_wire_txid(bytes, tx.body_len, txid);
+    return 1;
+}
+
+static int id_in(const XslHash *ids, size_t count, const XslHash id)
+{
+    for (size_t i = 0; i < count; ++i) if (!memcmp(ids[i], id, 32)) return 1;
+    return 0;
+}
+
+static int is_fluffed(const XslHash id)
+{
+    return id_in(fluffed_txids, fluffed_count, id);
+}
+
+static void remember_fluffed(const XslHash id)
+{
+    if (is_fluffed(id)) return;
+    size_t slot;
+    if (fluffed_count < FLUFFED_CACHE_MAX) slot = fluffed_count++;
+    else { slot = fluffed_next; fluffed_next = (fluffed_next + 1) % FLUFFED_CACHE_MAX; }
+    memcpy(fluffed_txids[slot], id, 32);
+}
+
+static size_t stem_find(const XslHash id)
+{
+    for (size_t i = 0; i < stem_count; ++i)
+        if (!memcmp(stem_pool[i].txid, id, 32)) return i;
+    return SIZE_MAX;
+}
+
+static void stem_remove(size_t index)
+{
+    free(stem_pool[index].bytes);
+    if (index + 1 != stem_count) stem_pool[index] = stem_pool[stem_count - 1];
+    memset(&stem_pool[--stem_count], 0, sizeof stem_pool[0]);
+}
+
+static int queue_tx_locked(uint64_t origin, uint8_t kind, const uint8_t *bytes,
+                           size_t len, size_t selected)
+{
+    int queued = 0;
+    for (size_t i = 0; i < SESSION_MAX; ++i) {
+        XslRelayPeer *p = peers[i];
+        if (!p || !p->hello || p->id == origin || p->tx_count == XSL_RELAY_TX_QUEUE ||
+            (kind == XSL_P2P_MSG_TX_STEM && i != selected)) continue;
+        uint8_t *copy = malloc(len);
+        if (!copy) continue;
+        memcpy(copy, bytes, len);
+        if (!p->tx_count && !wake_peer(p)) { free(copy); continue; }
+        p->tx_queued[p->tx_count++] = (XslRelayTx){kind, copy, len};
+        queued = 1;
+    }
+    return queued;
+}
+
+static void fluff_locked(uint64_t origin, const XslHash id, const uint8_t *bytes, size_t len)
+{
+    if (is_fluffed(id)) return;
+    remember_fluffed(id);
+    size_t pending = stem_find(id);
+    if (pending != SIZE_MAX) stem_remove(pending);
+    (void)queue_tx_locked(origin, XSL_P2P_MSG_TX_FLUFF, bytes, len, SIZE_MAX);
+}
+
 void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t len)
 {
     if (!bytes || !len || len > XSL_MAX_TRANSACTION_BYTES ||
         (kind != XSL_P2P_MSG_TX_STEM && kind != XSL_P2P_MSG_TX_FLUFF)) return;
+    XslHash id;
+    if (!relay_txid(bytes, len, id)) return;
     pthread_mutex_lock(&lock);
+    if (kind == XSL_P2P_MSG_TX_FLUFF) {
+        fluff_locked(origin, id, bytes, len);
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    if (is_fluffed(id)) { pthread_mutex_unlock(&lock); return; }
+
+    uint64_t now = monotonic_seconds();
+    size_t pending = stem_find(id);
+    if (pending == SIZE_MAX) {
+        if (stem_count == STEM_POOL_MAX || !now) {
+            fluff_locked(origin, id, bytes, len);
+            pthread_mutex_unlock(&lock);
+            return;
+        }
+        uint8_t *saved = malloc(len);
+        if (!saved) {
+            fluff_locked(origin, id, bytes, len);
+            pthread_mutex_unlock(&lock);
+            return;
+        }
+        memcpy(saved, bytes, len);
+        pending = stem_count++;
+        memcpy(stem_pool[pending].txid, id, 32);
+        stem_pool[pending].bytes = saved;
+        stem_pool[pending].len = len;
+        stem_pool[pending].deadline = now + STEM_EMBARGO_SECONDS;
+    }
+
     size_t eligible[SESSION_MAX], eligible_count = 0, selected = SIZE_MAX;
-    uint8_t relay_kind = kind;
     for (size_t i = 0; i < SESSION_MAX; ++i) {
         XslRelayPeer *p = peers[i];
         if (p && p->hello && p->id != origin && p->tx_count < XSL_RELAY_TX_QUEUE)
             eligible[eligible_count++] = i;
     }
-    if (kind == XSL_P2P_MSG_TX_STEM && eligible_count) {
-        uint64_t now = monotonic_seconds();
-        int epoch_expired = !stem_epoch_started || !now || now < stem_epoch_started ||
+    if (eligible_count) {
+        int epoch_expired = !stem_epoch_started || now < stem_epoch_started ||
                             now - stem_epoch_started >= 600;
         int current_valid = 0;
         for (size_t i = 0; i < eligible_count; ++i)
@@ -279,21 +389,35 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
         for (size_t i = 0; i < eligible_count; ++i)
             if (peers[eligible[i]]->id == stem_epoch_peer) selected = eligible[i];
     }
-    /* Rust fluffs a forwarded stem when no next hop is available. */
-    if (kind == XSL_P2P_MSG_TX_STEM && selected == SIZE_MAX)
-        relay_kind = XSL_P2P_MSG_TX_FLUFF;
-    for (size_t i = 0; i < SESSION_MAX; ++i) {
-        XslRelayPeer *p = peers[i];
-        if (!p || !p->hello || p->id == origin || p->tx_count == XSL_RELAY_TX_QUEUE ||
-            (relay_kind == XSL_P2P_MSG_TX_STEM && i != selected)) continue;
-        uint8_t *copy = malloc(len);
-        if (!copy) continue;
-        memcpy(copy, bytes, len);
-        if (!p->tx_count && !wake_peer(p)) { free(copy); continue; }
-        p->tx_queued[p->tx_count++] = (XslRelayTx){relay_kind, copy, len};
+    if (selected == SIZE_MAX) fluff_locked(origin, id, bytes, len);
+    else (void)queue_tx_locked(origin, XSL_P2P_MSG_TX_STEM, bytes, len, selected);
+    pthread_mutex_unlock(&lock);
+}
+
+void xsl_relay_tick(void)
+{
+    uint64_t now = monotonic_seconds();
+    if (!now) return;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < stem_count;) {
+        StemEntry *entry = &stem_pool[i];
+        if (now < entry->deadline) { ++i; continue; }
+        XslHash id;
+        uint8_t *bytes = entry->bytes;
+        size_t len = entry->len;
+        memcpy(id, entry->txid, 32);
+        entry->bytes = NULL;
+        if (!is_fluffed(id)) {
+            remember_fluffed(id);
+            (void)queue_tx_locked(0, XSL_P2P_MSG_TX_FLUFF, bytes, len, SIZE_MAX);
+        }
+        free(bytes);
+        if (i + 1 != stem_count) stem_pool[i] = stem_pool[stem_count - 1];
+        memset(&stem_pool[--stem_count], 0, sizeof stem_pool[0]);
     }
     pthread_mutex_unlock(&lock);
 }
+
 void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *tip)
 {
     pthread_mutex_lock(&lock);
