@@ -28,11 +28,12 @@ return 405. The response envelope is `{"ok":true,"result":{...}}` or
 **Implemented:** `info` with active tip and best-header height, genesis hash,
 network parameters, next target, UTXO and mempool counts, peer hints,
 negotiated connection count and transaction-index state. Chain fields are
-read in one committed store snapshot. Peer and mempool counters are live
-samples; C reports its persisted peer hints rather than Rust's full combined
+read in one committed store snapshot, including the active mempool view.
+Peer counters are live samples; C reports its persisted peer hints rather than Rust's full combined
 peer list. C advertises no pruning, bans, clock warning tracking or DSProofs
 in this slice. A new local connection is closed after each bounded request.
-The worker currently serializes requests; it doesn't stall P2P or mining.
+The worker serializes local RPC requests and never holds the chain snapshot or
+pool lock while writing a response.
 
 ### Read a block
 
@@ -79,6 +80,17 @@ This keeps a mined or invalidated spend from incorrectly appearing pending
 after a chain change. It does not yet implement pool readmission on reorg,
 bulk eviction or double-spend proofs; `double_spend_detected` is false.
 
+### List the mempool
+
+Send `{"method":"mempool"}` to read the pending transaction summaries,
+including the count, total bytes, and each transaction's ID, fee, byte
+length, fee rate, and input/output counts. Treat the list as unordered.
+Like `get_tx` and native block templates, the view excludes inputs that are
+spent, replaced, or immature against the active chain; expired entries are
+also excluded. `info` uses the same totals. This is a read-time check, not
+full eviction or reorg readmission. Stale entries may still occupy admission
+slots until pruned.
+
 ### Submit a signed transaction
 
 Send `{"method":"submit_tx","params":{"tx_hex":"<signed transaction hex>"}}`
@@ -114,4 +126,5 @@ detached headers are not returned.
 
 `tests/p2p/submit_rpc_roundtrip.py` submits two Rust-signed spends to C,
 checks Rust-compatible acceptance, conflict and request handling, and
-verifies that a separate Rust peer receives and mines the exact spends.
+verifies that a separate Rust peer receives and mines the exact spends. It
+also compares mempool metadata and totals with Rust before and after mining.

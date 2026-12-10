@@ -163,30 +163,6 @@ static int rank_entries(const void *a, const void *b)
     return memcmp(x->txid, y->txid, XSL_HASH_SIZE);
 }
 
-static int still_current(const XslMempoolTx *tx, uint64_t height, uint8_t maturity,
-                          XslUtxoLookup utxo, void *view)
-{
-    size_t count;
-    const XslUtxo *spent = xsl_block_spent(tx->delta, &count);
-    if (!count) return 0;
-    for (size_t i = 0; i < count; ++i) {
-        XslUtxo current;
-        const XslUtxo *old = &spent[i];
-        int rc = utxo(view, &old->point, &current);
-        if (rc < 0) return -1;
-        if (!rc || old->coinbase != current.coinbase ||
-            old->output.amount != current.output.amount ||
-            old->output.address_version != current.output.address_version ||
-            memcmp(old->output.address_hash, current.output.address_hash, XSL_HASH_SIZE) ||
-            memcmp(old->output.creating_txid, current.output.creating_txid, XSL_HASH_SIZE))
-            return 0;
-        uint64_t eligible = old->point.height > UINT64_MAX - maturity ?
-                            UINT64_MAX : old->point.height + maturity;
-        if (current.coinbase && height < eligible) return 0;
-    }
-    return 1;
-}
-
 size_t xsl_prepare_mempool_template(XslNetwork net, const XslIndexedHeader *parent,
                                      XslHeaderLookup lookup, XslUtxoLookup utxo, void *view,
                                      uint64_t now, uint8_t version, const XslHash payout,
@@ -216,7 +192,10 @@ size_t xsl_prepare_mempool_template(XslNetwork net, const XslIndexedHeader *pare
         if (tx->size > XSL_MAX_BLOCK_BYTES - running || tx->fee > UINT64_MAX - reward)
             continue;
         /* The mempool's input index prevents conflicting spends by design. */
-        int status = still_current(tx, height, params->coinbase_maturity, utxo, view);
+        size_t count;
+        const XslUtxo *spent = xsl_block_spent(tx->delta, &count);
+        int status = xsl_spent_inputs_current(spent, count, height,
+                                               params->coinbase_maturity, utxo, view);
         if (status < 0) goto done;
         if (!status) continue;
         running += tx->size;

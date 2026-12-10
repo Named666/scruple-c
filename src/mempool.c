@@ -1,5 +1,6 @@
 #include "mempool.h"
 #include "block_internal.h"
+#include "network_internal.h"
 #include "wire_internal.h"
 #include "blake3.h"
 
@@ -438,13 +439,18 @@ XslMempoolStatus xsl_mempool_add(XslMempool *pool, const uint8_t *bytes, size_t 
     return insert_verified(pool, &ids, bytes, len, inputs, tx.input_count, delta, now, out_fee);
 }
 
+static int expired(const XslMempool *pool, const Entry *entry, uint64_t now)
+{
+    return now >= entry->received_at && now - entry->received_at >= pool->ttl;
+}
+
 size_t xsl_mempool_prune_expired(XslMempool *pool, uint64_t now)
 {
     if (!pool) return 0;
     size_t removed = 0;
     for (size_t i = 0; i < pool->len;) {
         Entry *e = &pool->entries[i];
-        if (now >= e->received_at && now - e->received_at >= pool->ttl) {
+        if (expired(pool, e, now)) {
             remove_index(pool, i);
             ++removed;
         } else ++i;
@@ -490,12 +496,14 @@ void xsl_mempool_snapshot_clear(XslMempoolSnapshot *snapshot)
     *snapshot = (XslMempoolSnapshot){0};
 }
 
-int xsl_mempool_snapshot(const XslMempool *pool, const XslHash txid, XslMempoolSnapshot *out)
+int xsl_mempool_snapshot(const XslMempool *pool, const XslHash txid, uint64_t now,
+                         XslMempoolSnapshot *out)
 {
     *out = (XslMempoolSnapshot){0};
     size_t index = find_tx(pool, txid);
     if (index == SIZE_MAX) return 0;
     const Entry *entry = &pool->entries[index];
+    if (expired(pool, entry, now)) return 0;
     size_t count;
     const XslUtxo *spent = xsl_block_spent(entry->delta, &count);
     out->raw = malloc(entry->size);
@@ -601,4 +609,45 @@ XslMempoolStatus xsl_mempool_commit(XslMempool *pool, XslMempoolPreflight *p,
     XslBlockDelta *delta = p->verified;
     p->verified = NULL;
     return insert_verified(pool, &p->ids, p->bytes, p->size, inputs, count, delta, now, out_fee);
+}
+
+int xsl_mempool_summarize(const XslMempool *pool, uint64_t now, uint64_t next_height,
+                          XslUtxoLookup lookup, void *view, XslMempoolSummary **rows,
+                          size_t *count, size_t *bytes)
+{
+    if (rows) *rows = NULL;
+    *count = *bytes = 0;
+    const XslNetworkParams *params = xsl_network_params(pool->network);
+    if (!params) return 0;
+    XslMempoolSummary *summaries = NULL;
+    if (rows && pool->len) {
+        if (pool->len > SIZE_MAX / sizeof *summaries) return 0;
+        summaries = malloc(pool->len * sizeof *summaries);
+        if (!summaries) return 0;
+    }
+    size_t n = 0, total = 0;
+    for (size_t i = 0; i < pool->len; ++i) {
+        const Entry *e = &pool->entries[i];
+        if (expired(pool, e, now)) continue;
+        size_t spent_count;
+        const XslUtxo *spent = xsl_block_spent(e->delta, &spent_count);
+        int valid = xsl_spent_inputs_current(spent, spent_count, next_height,
+                                             params->coinbase_maturity, lookup, view);
+        if (valid < 0) { free(summaries); return 0; }
+        if (!valid) continue;
+        if (summaries) {
+            XslMempoolSummary *summary = &summaries[n];
+            memcpy(summary->txid, e->txid, XSL_HASH_SIZE);
+            summary->fee = e->fee;
+            summary->bytes = e->size;
+            summary->inputs = spent_count;
+            (void)xsl_block_created(e->delta, &summary->outputs);
+        }
+        ++n;
+        total += e->size;
+    }
+    *count = n;
+    *bytes = total;
+    if (rows) *rows = summaries;
+    return 1;
 }

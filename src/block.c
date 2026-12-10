@@ -459,3 +459,26 @@ void xsl_block_delta_free(XslBlockDelta *d)
     free(d->created.items);
     free(d);
 }
+
+int xsl_spent_inputs_current(const XslUtxo *spent, size_t count, uint64_t next_height,
+                             uint8_t maturity, XslUtxoLookup utxo, void *view)
+{
+    if (!count) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        XslUtxo current;
+        const XslUtxo *old = &spent[i];
+        int rc = utxo(view, &old->point, &current);
+        if (rc < 0) return -1;
+        if (!rc || old->coinbase != current.coinbase ||
+            old->output.amount != current.output.amount ||
+            old->output.address_version != current.output.address_version ||
+            memcmp(old->output.address_hash, current.output.address_hash, XSL_HASH_SIZE) ||
+            memcmp(old->output.creating_txid, current.output.creating_txid, XSL_HASH_SIZE))
+            return 0;
+        uint64_t eligible = old->point.height > UINT64_MAX - maturity ?
+                            UINT64_MAX : old->point.height + maturity;
+        if (current.coinbase && next_height < eligible) return 0;
+    }
+    return 1;
+}
+

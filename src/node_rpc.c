@@ -35,7 +35,8 @@ struct XslRpc {
     XslNetwork net;
     int listener, wake[2];
     pthread_t thread;
-    XslRpcReadLive read_live;
+    XslRpcPeerCount peer_count;
+    XslRpcReadPool read_pool;
     XslRpcReadTx read_tx;
     XslRpcSubmitTx submit_tx;
     char token[TOKEN_LEN + 1];
@@ -354,6 +355,11 @@ static int peer_order(const void *a, const void *b)
     return strcmp(a, b);
 }
 
+static uint64_t add_saturating(uint64_t a, uint64_t b)
+{
+    return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
 static int info(XslRpc *rpc, Output *out)
 {
     XslIndexedHeader tip, best, genesis, at;
@@ -379,14 +385,16 @@ static int info(XslRpc *rpc, Output *out)
             }
         }
     }
+    size_t pool_len = 0, pool_bytes = 0;
+    if (ok && rpc->read_pool)
+        ok = rpc->read_pool(rpc->store, add_saturating(tip.height, 1), NULL, &pool_len, &pool_bytes);
     int indexed = xsl_store_has_txindex(rpc->store);
     if (!xsl_store_read_end(rpc->store) || !ok) return 0;
     uint32_t bits = xsl_next_target(rpc->net, history, n);
     char tip_hex[65], genesis_hex[65];
     hexstr(tip.id, XSL_HASH_SIZE, tip_hex);
     hexstr(genesis.id, XSL_HASH_SIZE, genesis_hex);
-    XslRpcLive live = {0};
-    rpc->read_live(&live);
+    size_t peers_connected = rpc->peer_count ? rpc->peer_count() : 0;
     const char *network = rpc->net == XSL_DEVNET ? "devnet" :
                           rpc->net == XSL_TESTNET ? "testnet" : "mainnet";
     print(out, "{\"ok\":true,\"result\":{\"height\":%" PRIu64 ",\"header_height\":%" PRIu64
@@ -395,8 +403,8 @@ static int info(XslRpc *rpc, Output *out)
                "\",\"connected_peers\":%zu,\"ban_count\":0,\"network\":\"%s\",\"coinbase_maturity\":%u"
                ",\"block_reward\":%" PRIu64 ",\"dust_floor\":5000,\"txindex\":%s"
                ",\"clock_skew_warnings\":0,\"dsproof_count\":0,\"peers\":[",
-               tip.height, best.height, tip_hex, genesis_hex, live.mempool_len, live.mempool_bytes,
-               utxos, bits, live.connected_peers, network, (unsigned)params->coinbase_maturity,
+               tip.height, best.height, tip_hex, genesis_hex, pool_len, pool_bytes,
+               utxos, bits, peers_connected, network, (unsigned)params->coinbase_maturity,
                XSL_BLOCK_SUBSIDY, indexed ? "true" : "false");
     qsort(peers, count, sizeof peers[0], peer_order);
     for (size_t i = 0; i < count; ++i) {
@@ -469,11 +477,6 @@ typedef struct {
     XslRpcPrevouts *view;
     size_t index;
 } DecodedTx;
-
-static uint64_t add_saturating(uint64_t a, uint64_t b)
-{
-    return a > UINT64_MAX - b ? UINT64_MAX : a + b;
-}
 
 static int output_fields(Output *out, const XslOutput *coin)
 {
@@ -714,25 +717,6 @@ static void select_tx(void *ctx, const uint8_t *raw, size_t body_len, size_t siz
     slice->size = size;
 }
 
-/* An admitted entry may outlive its inputs in the daemon's in-memory pool.
- * Check against the same active snapshot used for indexed lookup. The creating
- * txid matters: a reorg can reuse a point with identical address and value. */
-static int pending_current(XslStore *store, const XslMempoolSnapshot *pending)
-{
-    for (size_t i = 0; i < pending->spent_count; ++i) {
-        const XslUtxo *before = &pending->spent[i];
-        XslUtxo current;
-        int found = xsl_store_utxo(store, &before->point, &current);
-        if (found != 1) return found;
-        if (before->output.amount != current.output.amount ||
-            before->output.address_version != current.output.address_version ||
-            memcmp(before->output.address_hash, current.output.address_hash, XSL_HASH_SIZE) ||
-            memcmp(before->output.creating_txid, current.output.creating_txid, XSL_HASH_SIZE))
-            return 0;
-    }
-    return 1;
-}
-
 static void get_tx(Exchange *x, const XslRpcParams *params)
 {
     char error[192];
@@ -753,7 +737,14 @@ static void get_tx(Exchange *x, const XslRpcParams *params)
     int found = rpc->read_tx ? rpc->read_tx(id, &pending) : 0;
     if (found < 0 || !xsl_store_read_begin(store)) goto done;
     snapshot = 1;
-    if (found) found = pending_current(store, &pending);
+    if (found) {
+        XslIndexedHeader tip;
+        const XslNetworkParams *params_net = xsl_network_params(rpc->net);
+        if (!params_net || !xsl_store_tip(store, &tip)) goto done;
+        found = xsl_spent_inputs_current(pending.spent, pending.spent_count,
+                                         add_saturating(tip.height, 1),
+                                         params_net->coinbase_maturity, xsl_store_utxo, store);
+    }
     if (found < 0) goto done;
     if (found) {
         slice.bytes = pending.raw;
@@ -954,6 +945,43 @@ static void get_headers(Exchange *x, const XslRpcParams *params)
     free(result);
 }
 
+static void get_mempool(Exchange *x)
+{
+    enum { JSON_BYTES_PER_ROW = 224 };
+    XslRpc *rpc = x->server;
+    XslIndexedHeader tip;
+    XslMempoolSummary *rows = NULL;
+    size_t n = 0, bytes = 0;
+    int ok = rpc->read_pool && xsl_store_read_begin(rpc->store);
+    if (ok) {
+        ok = xsl_store_tip(rpc->store, &tip) &&
+             rpc->read_pool(rpc->store, add_saturating(tip.height, 1), &rows, &n, &bytes);
+        if (!xsl_store_read_end(rpc->store)) ok = 0;
+    }
+    if (n > (SIZE_MAX - 128) / JSON_BYTES_PER_ROW) ok = 0;
+    size_t cap = ok ? 128 + n * JSON_BYTES_PER_ROW : 0;
+    char *result = ok ? malloc(cap) : NULL;
+    if (result) {
+        Output out = {.p = result, .left = cap, .ok = 1};
+        print(&out, "{\"ok\":true,\"result\":{\"count\":%zu,\"bytes\":%zu,\"txs\":[", n, bytes);
+        for (size_t i = 0; i < n; ++i) {
+            const XslMempoolSummary *row = &rows[i];
+            char id[65];
+            hexstr(row->txid, XSL_HASH_SIZE, id);
+            print(&out, "%s{\"txid\":\"%s\",\"fee\":%" PRIu64 ",\"bytes\":%zu,"
+                       "\"fee_per_byte\":%.17g,\"inputs\":%zu,\"outputs\":%zu}",
+                       i ? "," : "", id, row->fee, row->bytes,
+                       (double)row->fee / (double)(row->bytes ? row->bytes : 1), row->inputs, row->outputs);
+        }
+        print(&out, "]}}");
+        ok = out.ok;
+    } else ok = 0;
+    free(rows);
+    if (ok) reply(x, "200 OK", "", result);
+    else error_reply(x, "200 OK", "", "Could not read mempool");
+    free(result);
+}
+
 static void handle(XslRpc *rpc, int fd)
 {
     int64_t now = millis();
@@ -962,7 +990,20 @@ static void handle(XslRpc *rpc, int fd)
     Headers request = {0};
     Http err = headers(&x, &request);
     if (err != OK) { http_error(&x, err); return; }
-    if (!request.cookie && !request.basic) { http_error(&x, BAD_AUTH); return; }
+    if (!request.cookie && !request.basic) {
+        http_error(&x, BAD_AUTH);
+        /* Send the rejection without waiting for an unauthenticated body.
+         * Then drain a small declared body so closing a fragmented request
+         * does not reset TCP before the client consumes the response. */
+        (void)shutdown(x.fd, SHUT_WR);
+        int64_t rejected = millis();
+        if (rejected >= 0 && request.length && request.length <= sizeof x.buf) {
+            unsigned char discard[sizeof x.buf];
+            x.deadline = rejected + 150;
+            (void)body_read(&x, discard, request.length);
+        }
+        return;
+    }
 
     unsigned char *body = malloc(request.length ? request.length : 1);
     if (!body) { error_reply(&x, "500 Internal Server Error", "", "RPC resource unavailable"); return; }
@@ -982,6 +1023,8 @@ static void handle(XslRpc *rpc, int fd)
         get_tx(&x, &params);
     } else if (method == XSL_RPC_JSON_GET_HEADERS) {
         get_headers(&x, &params);
+    } else if (method == XSL_RPC_JSON_MEMPOOL) {
+        get_mempool(&x);
     } else if (method == XSL_RPC_JSON_INFO) {
         char *result = malloc(RESPONSE_MAX);
         if (result) {
@@ -1123,14 +1166,16 @@ static char *cookie_path(const char *database)
 }
 
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
-                      XslRpcReadLive read_live, XslRpcReadTx read_tx, XslRpcSubmitTx submit_tx, char bound[6])
+                      XslRpcPeerCount peer_count, XslRpcReadPool read_pool, XslRpcReadTx read_tx,
+                      XslRpcSubmitTx submit_tx, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
     rpc->wake[0] = rpc->wake[1] = -1;
     rpc->listener = bind_rpc(host, port, bound);
     rpc->net = net;
-    rpc->read_live = read_live;
+    rpc->peer_count = peer_count;
+    rpc->read_pool = read_pool;
     rpc->read_tx = read_tx;
     rpc->submit_tx = submit_tx;
     char *path = cookie_path(database);

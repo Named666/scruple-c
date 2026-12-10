@@ -534,6 +534,47 @@ static int is_requested(const BodyRequest *pending, const uint8_t *payload, size
     return !memcmp(id, pending->requested, XSL_HASH_SIZE);
 }
 
+static XslMempoolStatus admit_current_tx(XslNetwork net, XslStore *store,
+                                            const uint8_t *bytes, size_t size,
+                                            XslHash id, uint64_t *fee,
+                                            XslBlockStatus *validation, int *stale)
+{
+    XslIndexedHeader tip, current;
+    XslMempoolPreflight *candidate = NULL;
+    *validation = XSL_BLOCK_BACKEND;
+    *stale = 0;
+    XslMempoolStatus status = XSL_MEMPOOL_BACKEND;
+
+    if (!xsl_store_read_begin(store)) return XSL_MEMPOOL_BACKEND;
+    if (xsl_store_tip(store, &tip) && tip.height < UINT64_MAX)
+        status = xsl_mempool_preflight(net, bytes, size, tip.height + 1,
+                                       xsl_store_utxo, store, validation, &candidate);
+    if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
+    if (status == XSL_MEMPOOL_ACCEPTED)
+        status = xsl_mempool_verify(candidate, xsl_verify_signature_reference, NULL, validation);
+
+    if (status == XSL_MEMPOOL_ACCEPTED) {
+        int64_t now = clock_ms();
+        if (now < 0 || !xsl_store_tip_guard_begin(store)) status = XSL_MEMPOOL_BACKEND;
+        else {
+            if (!xsl_store_tip(store, &current)) status = XSL_MEMPOOL_BACKEND;
+            else if (memcmp(current.id, tip.id, XSL_HASH_SIZE)) {
+                *stale = 1;
+                status = XSL_MEMPOOL_BACKEND;
+            } else {
+                pthread_mutex_lock(&mempool_mutex);
+                (void)xsl_mempool_prune_expired(mempool, (uint64_t)(now / 1000));
+                status = xsl_mempool_commit(mempool, candidate, (uint64_t)(now / 1000),
+                                             validation, id, fee);
+                pthread_mutex_unlock(&mempool_mutex);
+            }
+            if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
+        }
+    }
+    xsl_mempool_preflight_free(candidate);
+    return status;
+}
+
 static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer,
                        HeaderRequest *ancestry, BodyRequest *download, Heartbeat *heartbeat,
                        uint8_t *payload)
@@ -724,20 +765,12 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                    (frame.kind == XSL_P2P_MSG_TX_STEM || frame.kind == XSL_P2P_MSG_TX_FLUFF)) {
             if (frame.payload_len > XSL_MAX_TRANSACTION_BYTES) break;
             if (!take_request(&window, frame.kind)) continue;
-            XslIndexedHeader tip;
-            if (!xsl_store_tip(store, &tip) || tip.height == UINT64_MAX) break;
-            int64_t now = clock_ms();
-            if (now < 0) break;
-            pthread_mutex_lock(&mempool_mutex);
-            (void)xsl_mempool_prune_expired(mempool, (uint64_t)(now / 1000));
             XslBlockStatus validation;
             XslHash txid;
             uint64_t fee;
-            XslMempoolStatus accepted = xsl_mempool_add(
-                mempool, payload, frame.payload_len, tip.height + 1,
-                (uint64_t)(now / 1000), xsl_store_utxo, store,
-                xsl_verify_signature_reference, NULL, &validation, txid, &fee);
-            pthread_mutex_unlock(&mempool_mutex);
+            int stale;
+            XslMempoolStatus accepted = admit_current_tx(net, store, payload, frame.payload_len,
+                                                        txid, &fee, &validation, &stale);
             if (accepted == XSL_MEMPOOL_ACCEPTED ||
                 (accepted == XSL_MEMPOOL_ALREADY_KNOWN &&
                  frame.kind == XSL_P2P_MSG_TX_FLUFF))
@@ -812,8 +845,10 @@ static int parse_rpc_address(const char *text, const char **host, const char **p
 
 static int rpc_read_tx(const XslHash hash, XslMempoolSnapshot *snapshot)
 {
+    int64_t now = clock_ms();
+    if (now < 0) return -1;
     pthread_mutex_lock(&mempool_mutex);
-    int found = xsl_mempool_snapshot(mempool, hash, snapshot);
+    int found = xsl_mempool_snapshot(mempool, hash, (uint64_t)(now / 1000), snapshot);
     pthread_mutex_unlock(&mempool_mutex);
     return found;
 }
@@ -821,40 +856,12 @@ static int rpc_read_tx(const XslHash hash, XslMempoolSnapshot *snapshot)
 static const char *rpc_submit_tx(XslNetwork net, XslStore *store, const uint8_t *bytes,
                                   size_t size, int fast_fluff, XslHash id, uint64_t *fee)
 {
-    static const char unavailable[] = "Could not validate transaction against active chain";
-    XslIndexedHeader tip, current;
-    XslMempoolPreflight *candidate = NULL;
+    const char *unavailable = "Could not validate transaction against active chain";
+    int stale;
     XslBlockStatus validation;
-    XslMempoolStatus status = XSL_MEMPOOL_BACKEND;
-
-    if (!xsl_store_read_begin(store)) return unavailable;
-    if (xsl_store_tip(store, &tip) && tip.height < UINT64_MAX)
-        status = xsl_mempool_preflight(net, bytes, size, tip.height + 1,
-                                       xsl_store_utxo, store, &validation, &candidate);
-    if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
-    if (status == XSL_MEMPOOL_ACCEPTED)
-        status = xsl_mempool_verify(candidate, xsl_verify_signature_reference, NULL, &validation);
-
-    const char *failure = NULL;
-    if (status == XSL_MEMPOOL_ACCEPTED) {
-        int64_t now = clock_ms();
-        if (now < 0 || !xsl_store_tip_guard_begin(store)) status = XSL_MEMPOOL_BACKEND;
-        else {
-            if (!xsl_store_tip(store, &current)) status = XSL_MEMPOOL_BACKEND;
-            else if (memcmp(current.id, tip.id, XSL_HASH_SIZE))
-                failure = "active chain changed during transaction verification; retry";
-            else {
-                pthread_mutex_lock(&mempool_mutex);
-                (void)xsl_mempool_prune_expired(mempool, (uint64_t)(now / 1000));
-                status = xsl_mempool_commit(mempool, candidate, (uint64_t)(now / 1000),
-                                             &validation, id, fee);
-                pthread_mutex_unlock(&mempool_mutex);
-            }
-            if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
-        }
-    }
-    xsl_mempool_preflight_free(candidate);
-    if (failure) return failure;
+    XslMempoolStatus status = admit_current_tx(net, store, bytes, size, id, fee,
+                                               &validation, &stale);
+    if (stale) return "active chain changed during transaction verification; retry";
     if (status == XSL_MEMPOOL_ACCEPTED || status == XSL_MEMPOOL_ALREADY_KNOWN) {
         xsl_relay_tx(0, fast_fluff ? XSL_P2P_MSG_TX_FLUFF : XSL_P2P_MSG_TX_STEM, bytes, size, 0);
         return NULL;
@@ -872,13 +879,16 @@ static const char *rpc_submit_tx(XslNetwork net, XslStore *store, const uint8_t 
     }
 }
 
-static void rpc_read_live(XslRpcLive *out)
+static int rpc_read_pool(XslStore *store, uint64_t next_height, XslMempoolSummary **rows,
+                          size_t *count, size_t *bytes)
 {
+    int64_t now = clock_ms();
+    if (now < 0) return 0;
     pthread_mutex_lock(&mempool_mutex);
-    out->mempool_len = xsl_mempool_count(mempool);
-    out->mempool_bytes = xsl_mempool_bytes(mempool);
+    int ok = xsl_mempool_summarize(mempool, (uint64_t)(now / 1000), next_height,
+                                   xsl_store_utxo, store, rows, count, bytes);
     pthread_mutex_unlock(&mempool_mutex);
-    out->connected_peers = xsl_relay_connected();
+    return ok;
 }
 
 static int parse_miner_peer(const char *text, XslNumericPeer *out)
@@ -1291,7 +1301,7 @@ int main(int argc, char **argv)
     int rpc_failed = 0;
     if (rpc_host && !stopping) {
         char bound[6];
-        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, rpc_read_live, rpc_read_tx, rpc_submit_tx, bound);
+        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;
