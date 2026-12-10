@@ -141,14 +141,18 @@ def main(rust, binary, sync):
                     wait_tip(database, second)
                     rust_cli(port, "send", "--wallet", str(alice), "--to", payee, "--amount", "0.25",
                              "--coin", "1:0:0")
-                    # Now that the node relays transactions, consume and verify
-                    # the unsolicited TX_FLUFF rather than mistaking it for BLOCK.
+                    # Rust first forwards a stem to one epoch peer, then
+                    # fluffs it at the 20-second embargo unless another fluff
+                    # arrives first. Observe that exact two-phase contract.
                     mined_later = rpc(port, cookie, "mempool")["txs"]
                     assert len(mined_later) == 1
                     txid = mined_later[0]["txid"]
-                    signed = rpc(port, cookie, "get_tx", txid=txid)["raw_hex"]
+                    signed = bytes.fromhex(rpc(port, cookie, "get_tx", txid=txid)["raw_hex"])
                     witness_socket.settimeout(30)
-                    assert receive(witness) == (7, bytes.fromhex(signed))
+                    kind, relayed = receive(witness)
+                    assert relayed == signed and kind in (6, 7)
+                    if kind == 6:
+                        assert receive(witness) == (7, signed)
                     wait_until(lambda: any(tx["txid"] == txid
                                            for tx in rpc(sink_port, sink_auth, "mempool")["txs"]))
                     rust_cli(port, "mine", "--blocks", "1", "--to", own)
