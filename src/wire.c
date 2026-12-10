@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-enum { MAX_TX_IO = 1024, MAX_KEYS = 15, PK_LEN = 83, SIG_LEN = 176 };
+enum { MAX_KEYS = 15, PK_LEN = XSL_SQISIGN_KEY_BYTES, SIG_LEN = XSL_SQISIGN_SIG_BYTES };
 
 typedef struct {
     const uint8_t *data;
@@ -128,11 +128,12 @@ XslWireStatus xsl_header_decode(const uint8_t *data, size_t len, XslHeader *out)
     return r.error;
 }
 
-static void read_auth(Reader *r)
+static void read_auth(Reader *r, XslWireAuth *out)
 {
     unsigned tag = (unsigned)read_le(r, 1);
     if (tag == 1) {
-        (void)take(r, PK_LEN + SIG_LEN);
+        const uint8_t *p = take(r, PK_LEN + SIG_LEN);
+        if (out && p) *out = (XslWireAuth){p, p + PK_LEN, 1, 1, 1};
     } else if (tag == 2) {
         unsigned m = (unsigned)read_le(r, 1);
         unsigned n = (unsigned)read_le(r, 1);
@@ -163,12 +164,13 @@ static void read_auth(Reader *r)
             }
             previous = signer;
         }
+        if (out) *out = (XslWireAuth){bytes, signers, 2, (uint8_t)m, (uint8_t)n};
     } else {
         reject(r, XSL_WIRE_BOUNDS);
     }
 }
 
-static XslTxWire read_tx(Reader *r)
+static XslTxWire read_tx(Reader *r, XslTxFields *fields)
 {
     XslTxWire tx = {0};
     size_t start = r->pos;
@@ -177,34 +179,47 @@ static XslTxWire read_tx(Reader *r)
         tx.is_coinbase = 1;
         tx.height = read_varint(r, UINT64_MAX);
     } else if (flag == 0) {
-        tx.input_count = (size_t)read_varint(r, MAX_TX_IO);
+        tx.input_count = (size_t)read_varint(r, XSL_MAX_TX_IO);
         for (size_t i = 0; i < tx.input_count && r->error == XSL_WIRE_OK; ++i) {
-            (void)read_varint(r, UINT64_MAX);
-            (void)read_varint(r, UINT32_MAX);
-            (void)read_varint(r, UINT32_MAX);
+            XslOutPoint input;
+            input.height = read_varint(r, UINT64_MAX);
+            input.tx_index = (uint32_t)read_varint(r, UINT32_MAX);
+            input.out_index = (uint32_t)read_varint(r, UINT32_MAX);
+            if (fields && fields->inputs) fields->inputs[i] = input;
         }
     } else {
         reject(r, XSL_WIRE_BOUNDS);
     }
-    tx.output_count = (size_t)read_varint(r, MAX_TX_IO);
+    tx.output_count = (size_t)read_varint(r, XSL_MAX_TX_IO);
     for (size_t i = 0; i < tx.output_count && r->error == XSL_WIRE_OK; ++i) {
-        (void)take(r, 33);
-        (void)read_varint(r, UINT64_MAX);
+        const uint8_t *p = take(r, 33);
+        uint64_t amount = read_varint(r, UINT64_MAX);
+        if (fields && fields->outputs && p) {
+            fields->outputs[i].amount = amount;
+            fields->outputs[i].version = p[0];
+            memcpy(fields->outputs[i].address, p + 1, 32);
+        }
     }
     tx.body_len = r->pos - start;
     if (!tx.is_coinbase) {
-        tx.auth_count = (size_t)read_varint(r, MAX_TX_IO);
-        for (size_t i = 0; i < tx.auth_count && r->error == XSL_WIRE_OK; ++i) read_auth(r);
+        tx.auth_count = (size_t)read_varint(r, XSL_MAX_TX_IO);
+        for (size_t i = 0; i < tx.auth_count && r->error == XSL_WIRE_OK; ++i)
+            read_auth(r, fields && fields->authors ? &fields->authors[i] : NULL);
     }
     return tx;
 }
 
-XslWireStatus xsl_tx_inspect(const uint8_t *data, size_t len, XslTxWire *out)
+XslWireStatus xsl_read_tx_fields(const uint8_t *data, size_t len, XslTxFields *fields, XslTxWire *out)
 {
     Reader r = {data, len, 0, XSL_WIRE_OK};
-    XslTxWire tx = read_tx(&r);
+    XslTxWire tx = read_tx(&r, fields);
     if (finish(&r) == XSL_WIRE_OK) *out = tx;
     return r.error;
+}
+
+XslWireStatus xsl_tx_inspect(const uint8_t *data, size_t len, XslTxWire *out)
+{
+    return xsl_read_tx_fields(data, len, NULL, out);
 }
 
 XslWireStatus xsl_scan_block(const uint8_t *data, size_t len, XslBlockWire *out,
@@ -216,7 +231,7 @@ XslWireStatus xsl_scan_block(const uint8_t *data, size_t len, XslBlockWire *out,
     block.tx_count = (size_t)read_varint(&r, XSL_MAX_BLOCK_TX);
     for (size_t i = 0; i < block.tx_count && r.error == XSL_WIRE_OK; ++i) {
         size_t start = r.pos;
-        XslTxWire tx = read_tx(&r);
+        XslTxWire tx = read_tx(&r, NULL);
         if (visit && r.error == XSL_WIRE_OK)
             visit(context, data + start, tx.body_len, r.pos - start);
     }

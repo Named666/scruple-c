@@ -37,4 +37,5 @@ jobs:
           cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --bin scruple
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob mine
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob header-probe
-          python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe
+          ./nob body-probe
+          python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe build/body-probe upstream/target/release/examples/c_parity_oracle

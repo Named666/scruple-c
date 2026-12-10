@@ -15,12 +15,20 @@ rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -
 rx_dir=$(dirname "$(dirname "$rx_header")")
 RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob mine
 RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob header-probe
-python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe
+./nob body-probe
+python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple \
+  build/scruple-c-mine build/header-probe build/body-probe \
+  upstream/target/release/examples/c_parity_oracle
 ```
 
 The end-to-end test uses a disposable devnet data directory and ephemeral
 wallets. It mines blocks 1–3, spends the matured first coinbase using the Rust
-wallet, mines the signed spend in block 4, verifies the accepted header chain independently in C, and checks that both the tip and recipient UTXO survive a daemon restart. It has no public peers.
+wallet, mines the signed spend in block 4, verifies the accepted header chain independently in C, and checks that both the tip and recipient UTXO survive a daemon restart. It also replays the four block bodies
+through the C validator, compares the entire resulting UTXO set and fees
+with Rust, and checks that reversing each C delta restores the preceding
+state. Only the signature verdict comes from the pinned Rust oracle in this
+test; the C production library has no Rust dependency and does not accept
+spends without a verifier. It has no public peers.
 
 To use the C miner against your own isolated Rust devnet:
 

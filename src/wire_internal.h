@@ -1,7 +1,7 @@
 #ifndef SCRUPLE_WIRE_INTERNAL_H
 #define SCRUPLE_WIRE_INTERNAL_H
 
-#include "wire.h"
+#include "commitment.h"
 
 enum { XSL_HEADER_TIMESTAMP_OFFSET = 65, XSL_MAX_BLOCK_TX = 10000 };
 
@@ -9,5 +9,24 @@ enum { XSL_HEADER_TIMESTAMP_OFFSET = 65, XSL_MAX_BLOCK_TX = 10000 };
  * It can receive valid prefixes of an invalid block. Keep effects local. */
 typedef void (*XslTxVisitor)(void *, const uint8_t *, size_t, size_t);
 XslWireStatus xsl_scan_block(const uint8_t *, size_t, XslBlockWire *, XslTxVisitor, void *);
+
+/* Private materialized transaction view. All non-NULL arrays provide
+ * XSL_MAX_TX_IO slots. Auth pointers borrow the validated wire buffer. */
+typedef struct {
+    const uint8_t *keys, *signatures;
+    uint8_t version, threshold, key_count;
+} XslWireAuth;
+typedef struct {
+    XslOutPoint *inputs;
+    XslOutput *outputs;
+    XslWireAuth *authors;
+} XslTxFields;
+
+XslWireStatus xsl_read_tx_fields(const uint8_t *, size_t, XslTxFields *, XslTxWire *);
+XslWireStatus xsl_block_summary(const uint8_t *, size_t, XslBlockWire *, uint8_t root[32]);
+void xsl_wire_spend_sighash(const uint8_t *, size_t body_len,
+                            const XslSpentOutput *, size_t, XslHash out);
+void xsl_wire_txid(const uint8_t *, size_t body_len, XslHash out);
+void xsl_wire_auth_hash(const XslWireAuth *, uint8_t out[32]);
 
 #endif

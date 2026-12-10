@@ -14,9 +14,25 @@ static void hash(const char *domain, const uint8_t *bytes, size_t len, XslHash o
     blake3_hasher_finalize(&h, out, XSL_HASH_SIZE);
 }
 
+void xsl_wire_auth_hash(const XslWireAuth *auth, XslHash out)
+{
+    if (auth->version == 1) {
+        hash("scruple-addr-v1", auth->keys, XSL_SQISIGN_KEY_BYTES, out);
+    } else {
+        /* The immediately preceding wire bytes are threshold and key count. */
+        hash("scruple-addr-v2", auth->keys - 2,
+             2 + auth->key_count * XSL_SQISIGN_KEY_BYTES, out);
+    }
+}
+
+void xsl_wire_txid(const uint8_t *data, size_t body_len, XslHash out)
+{
+    hash("scruple-txid-v1", data, body_len, out);
+}
+
 static void ids(const uint8_t *data, size_t body_len, size_t len, XslTxIds *out)
 {
-    hash("scruple-txid-v1", data, body_len, out->txid);
+    xsl_wire_txid(data, body_len, out->txid);
     hash("scruple-wtxid-v1", data, len, out->wtxid);
 }
 
@@ -43,10 +59,17 @@ XslWireStatus xsl_spend_sighash(const uint8_t *data, size_t len,
     if (status != XSL_WIRE_OK) return status;
     if (tx.is_coinbase || tx.input_count != count) return XSL_WIRE_BOUNDS;
 
+    xsl_wire_spend_sighash(data, tx.body_len, spent, count, out);
+    return XSL_WIRE_OK;
+}
+
+void xsl_wire_spend_sighash(const uint8_t *data, size_t body_len,
+                            const XslSpentOutput *spent, size_t count, XslHash out)
+{
     XslHash txid;
     blake3_hasher h;
     static const char domain[] = "scruple-sighash-v1";
-    hash("scruple-txid-v1", data, tx.body_len, txid);
+    xsl_wire_txid(data, body_len, txid);
     blake3_hasher_init(&h);
     blake3_hasher_update(&h, domain, sizeof domain - 1);
     blake3_hasher_update(&h, txid, sizeof txid);
@@ -59,7 +82,6 @@ XslWireStatus xsl_spend_sighash(const uint8_t *data, size_t len,
         blake3_hasher_update(&h, amount, n);
     }
     blake3_hasher_finalize(&h, out, XSL_HASH_SIZE);
-    return XSL_WIRE_OK;
 }
 
 typedef struct {
@@ -123,11 +145,10 @@ static void visit_tx(void *context, const uint8_t *data, size_t body_len, size_t
     append(&trees->witness, digest.wtxid);
 }
 
-XslWireStatus xsl_block_root(const uint8_t *data, size_t len, XslHash out)
+XslWireStatus xsl_block_summary(const uint8_t *data, size_t len, XslBlockWire *block, XslHash out)
 {
     BlockTrees trees = {0};
-    XslBlockWire block;
-    XslWireStatus status = xsl_scan_block(data, len, &block, visit_tx, &trees);
+    XslWireStatus status = xsl_scan_block(data, len, block, visit_tx, &trees);
     if (status == XSL_WIRE_OK) {
         uint8_t roots[2 * XSL_HASH_SIZE];
         root(&trees.tx, roots);
@@ -137,12 +158,18 @@ XslWireStatus xsl_block_root(const uint8_t *data, size_t len, XslHash out)
     return status;
 }
 
+XslWireStatus xsl_block_root(const uint8_t *data, size_t len, XslHash out)
+{
+    XslBlockWire block;
+    return xsl_block_summary(data, len, &block, out);
+}
+
 const XslNetworkParams *xsl_network_params(XslNetwork network)
 {
     static const XslNetworkParams values[] = {
-        {"scruple-mainnet-genesis-v1", 1796421600, 0x1e0fffff, 0x1f7fffff},
-        {"scruple-testnet-genesis-v1", 1796256000, 0x1f0fffff, 0x207fffff},
-        {"scruple-devnet-genesis-v1", 1796256000, 0x200fffff, 0x207fffff}
+        {"scruple-mainnet-genesis-v1", 1796421600, 0x1e0fffff, 0x1f7fffff, 24},
+        {"scruple-testnet-genesis-v1", 1796256000, 0x1f0fffff, 0x207fffff, 6},
+        {"scruple-devnet-genesis-v1", 1796256000, 0x200fffff, 0x207fffff, 2}
     };
     return (unsigned)network <= XSL_DEVNET ? &values[network] : NULL;
 }

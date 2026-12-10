@@ -5,7 +5,7 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 | Scope | Evidence / follow-up |
 | --- | --- |
 | Wire syntax and commitments | Differential corpus exercises the Rust decoder and hash functions directly. It compares success values, canonical bytes, and error categories, including truncation, malformed inputs, multisig layouts, odd Merkle trees all genesis networks, and the reorg-safe spend digest. This does not cover signature or consensus validation. |
-| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, epoch selection, and light-mode RandomX digests and declared-target results. C checks header ancestry, MTP-11, future drift, expected difficulty, branch epoch seed, cumulative work, and light-mode proof against a supplied validated index. Next: native SQIsign interoperability and block-body/UTXO transitions. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
+| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, epoch selection, and light-mode RandomX digests and declared-target results. C checks header ancestry, MTP-11, future drift, expected difficulty, branch epoch seed, cumulative work, and light-mode proof against a supplied validated index. C block validation now stages reversible UTXO changes and requests signature checks through an explicit callback. The devnet test matches fees and UTXOs against Rust and restores the parent state using the inverse delta. A native signature verifier and a durable fork-aware index are still required. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
 | Mempool and persistence | Match policy decisions and observable state, including replacement, restarts, undo and pruning. Do not require identical database internals. |
 | Node and wallet | Compare P2P messages and RPC contracts using local Rust↔C peers, then wallet derivation, signing, encryption, CLI and desktop behavior. Track Rust GUI tests separately, not as silently excluded cases. |
 
@@ -27,6 +27,23 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
    resource bounds, and valid mining without public RPC exposure. Only then
    consider mainnet. A matching wire parser or a miner backed by Rust does
    not satisfy this gate. Wallet and policy parity stay separately tracked.
+
+## Full port scope
+
+The pinned Rust node, CLI, and desktop GUI define the feature inventory.
+“Pending” means not shipped, not removed from scope. Match observable behavior;
+the C node does not have to open a Rust redb file.
+
+| Upstream area | C99 status and release criteria |
+| --- | --- |
+| Consensus and chain | Wire, commitments, header validation, and reversible body deltas have targeted parity tests. Native compressed SQIsign, persisted header/body indexes, side branches, fork choice, atomic reorgs, header-invalidity semantics, and restart parity are pending. |
+| Persistence | Pending: durable active chain/UTXO/undo transactions, pruning, txindex, wallet address discovery on pruned nodes, and recovery from interrupted writes. |
+| Networking | Pending: wire frames, peer handshake/network magic, discovery/DNS seeds, IPv4/IPv6 and LAN behavior, headers-first sync, rate limits, scoring/bans, and transaction/block relay. |
+| Mempool | Pending: fees and dust policy, expiry, capacity and eviction, reorg re-admission, double-spend proofs, relay scheduling, and ownership-proven first-seen-safe replacement. |
+| RPC and CLI | Pending: the same authenticated request/response contracts and command groups (`node`, `genesis`, `info`, `mine`, `balance`, `send`, `bump-fee`, `wallet`, `multisig`). The existing mining bridge is not an implementation of the C node's RPC. |
+| Mining | C99 light-mode nonce search was verified against Rust devnet. Pending: C template construction/validation, continuous and parallel mining, full-memory mode, pool protocol, refresh/cancellation, reward address rotation, and network mining tests. |
+| Wallet and multisig | Pending: BIP39/BYOE, exact HD derivation, address codecs, encryption/locking, recovery/rescan, sends and fees, pending spends, coin control, multisig vaults, offline/QR cosigning, and compatibility with pinned Rust vectors. |
+| Desktop GUI workflows | Port in a separate `gui/` WebCross/BaseDOM project. Its feature manifest tracks the official GUI, not just node RPC. No GUI runtime dependency in the C daemon. |
 
 ## Design constraints
 

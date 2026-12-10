@@ -17,6 +17,12 @@ Implemented: strict wire decoding of headers, transactions, authorization struct
 A [devnet mining walkthrough](docs/MINING.md) runs the C99 nonce miner against
 a local Rust node and verifies accepted blocks and a confirmed spend.
 
-Not implemented: full transaction/block construction, block-body and spend validation, persistent C chain state, mempool, storage, network/RPC, or wallet. Wire acceptance and commitment computation are not signatures or consensus verification.
+The C block-body validator stages reversible UTXO changes against a supplied
+parent snapshot. It fails closed on spends without an exact SQIsign verifier.
+Rust supplies signature verification **only in the interoperability test**.
+
+Not implemented: native compressed SQIsign verification, full transaction/block
+construction, persistent C chain state and fork switching, mempool, network/RPC,
+or wallet. The port is not a standalone node.
 
 See [design and parity gates](docs/PARITY.md) and [vendored dependencies](vendor/README.md).

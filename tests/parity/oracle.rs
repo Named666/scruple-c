@@ -37,6 +37,15 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "signature" => {
+            let key = buf[..83].try_into().unwrap();
+            let sig = buf[115..].try_into().unwrap();
+            if scruple::crypto::verify_signature(&key, &buf[83..115], &sig).is_ok() {
+                "yes".into()
+            } else {
+                "no".into()
+            }
+        }
         "sighash" => {
             let len = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
             let tx = Transaction::from_bytes(&buf[4..4 + len])?;

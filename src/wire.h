@@ -19,6 +19,18 @@ typedef struct {
     uint64_t nonce;
 } XslHeader;
 
+enum { XSL_MAX_TX_IO = 1024, XSL_SQISIGN_KEY_BYTES = 83, XSL_SQISIGN_SIG_BYTES = 176 };
+
+typedef struct {
+    uint64_t height;
+    uint32_t tx_index, out_index;
+} XslOutPoint;
+
+typedef struct {
+    uint64_t amount;
+    uint8_t version, address[32];
+} XslOutput;
+
 typedef struct {
     /* Offsets into caller-owned wire bytes; body_len excludes spend authorizations. */
     size_t body_len;

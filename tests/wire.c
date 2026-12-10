@@ -1,4 +1,5 @@
 #include "header_index.h"
+#include "block.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -249,6 +250,37 @@ static void spend_commitment(void)
     assert(xsl_spend_sighash(coinbase, sizeof coinbase, NULL, 0, before) == XSL_WIRE_BOUNDS);
 }
 
+static void coinbase_delta(void)
+{
+    uint8_t bytes[XSL_GENESIS_SIZE];
+    XslHash seed, id;
+    XslHeader header;
+    XslBlockDelta *out = NULL;
+    size_t count;
+    assert(xsl_genesis(XSL_DEVNET, bytes, seed));
+    assert(xsl_header_decode(bytes, XSL_HEADER_SIZE, &header) == XSL_WIRE_OK);
+    xsl_header_id(&header, id);
+    assert(xsl_validate_block_body(XSL_DEVNET, bytes, sizeof bytes, id, 0,
+                                  NULL, NULL, NULL, NULL, &out) == XSL_BLOCK_COINBASE);
+    assert(!out);
+
+    /* Reuse only the wire shape for a valid height-one coinbase fixture. */
+    bytes[XSL_HEADER_SIZE + 2] = 1;
+    assert(xsl_block_root(bytes, sizeof bytes, header.merkle_root) == XSL_WIRE_OK);
+    xsl_header_encode(&header, bytes);
+    assert(xsl_validate_block_body(XSL_DEVNET, bytes, sizeof bytes, id, 1,
+                                  NULL, NULL, NULL, NULL, &out) == XSL_BLOCK_HEADER);
+    xsl_header_id(&header, id);
+    assert(xsl_validate_block_body(XSL_DEVNET, bytes, sizeof bytes, id, 1,
+                                  NULL, NULL, NULL, NULL, &out) == XSL_BLOCK_OK);
+    const XslUtxo *created = xsl_block_created(out, &count);
+    assert(count == 1 && created[0].coinbase && created[0].point.height == 1);
+    assert(created[0].output.amount == 100000000 && xsl_block_fees(out) == 0);
+    (void)xsl_block_spent(out, &count);
+    assert(count == 0);
+    xsl_block_delta_free(out);
+}
+
 int main(void)
 {
     varints();
@@ -260,6 +292,7 @@ int main(void)
     header_context();
     epoch_context();
     spend_commitment();
-    puts("wire, commitments, difficulty and header context: 9 groups passed");
+    coinbase_delta();
+    puts("wire, commitments, difficulty, header context and block body: 10 groups passed");
     return 0;
 }

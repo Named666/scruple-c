@@ -2,8 +2,8 @@
 #define SCRUPLE_MINING_H
 
 #include "proof.h"
+#include "block.h"
 
-enum { XSL_MAX_BLOCK_BYTES = 1000000 };
 
 typedef enum {
     XSL_MINE_FOUND, XSL_MINE_EXHAUSTED, XSL_MINE_BAD_TEMPLATE, XSL_MINE_RESOURCE

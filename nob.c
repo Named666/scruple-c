@@ -19,6 +19,7 @@ int main(int argc, char **argv)
     bool proof = strcmp(task, "proof-probe") == 0;
     bool miner = strcmp(task, "mine") == 0;
     bool headers = strcmp(task, "header-probe") == 0;
+    bool bodies = strcmp(task, "body-probe") == 0;
     const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
     const char *rx_library = getenv("RANDOMX_LIBRARY");
     const char *cxx = getenv("CXX");
@@ -26,25 +27,25 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
     const char *sources[] = {
-        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c",
+        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c",
         "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
-        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o",
+        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o",
         "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
     for (size_t i = 0; i < sizeof sources / sizeof sources[0]; ++i) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-Wall", "-Wextra",
                        "-Werror", "-O2", "-Isrc", "-Ivendor/blake3");
-        if (i < 4) nob_cmd_append(&cmd, "-pedantic");
+        if (i < 5) nob_cmd_append(&cmd, "-pedantic");
         else nob_cmd_append(&cmd, "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41",
                             "-DBLAKE3_NO_AVX2", "-DBLAKE3_NO_AVX512", "-DBLAKE3_USE_NEON=0");
         if (sanitize)
@@ -82,14 +83,14 @@ int main(int argc, char **argv)
                        "build/proof-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
-    if (!test && !parity) return 0;
+    if (!test && !parity && !bodies) return 0;
     nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                    "-Wall", "-Wextra", "-Werror", "-Isrc");
     if (sanitize) nob_cmd_append(&cmd, "-fsanitize=address,undefined");
-    nob_cmd_append(&cmd, parity ? "tests/parity/probe.c" : "tests/wire.c",
-                   "build/libscruple.a", "-o", parity ? "build/parity-probe" : "build/wire-test");
+    nob_cmd_append(&cmd, parity ? "tests/parity/probe.c" : bodies ? "tests/devnet/body_probe.c" : "tests/wire.c",
+                   "build/libscruple.a", "-o", parity ? "build/parity-probe" : bodies ? "build/body-probe" : "build/wire-test");
     if (!nob_cmd_run(&cmd)) return 1;
-    if (parity) return 0;
+    if (parity || bodies) return 0;
     nob_cmd_append(&cmd, "build/wire-test");
     return nob_cmd_run(&cmd) ? 0 : 1;
 }

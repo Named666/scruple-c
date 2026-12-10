@@ -73,8 +73,60 @@ def mine(port, data, address, miner, count):
     return [json.loads(line) for line in p.stdout.splitlines()]
 
 
+def c_replay(probe, oracle, blocks):
+    signatures = 0
+    with subprocess.Popen([probe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="ascii") as proc:
+        try:
+            for block in blocks:
+                proc.stdin.write(block["raw_hex"] + "\n")
+                proc.stdin.flush()
+                while True:
+                    line = proc.stdout.readline().strip().split()
+                    if not line:
+                        raise RuntimeError("C body replay failed")
+                    if line[0] == "accepted":
+                        assert int(line[1]) == block["height"]
+                        assert int(line[2]) == sum(tx["fee"] for tx in block["txs"])
+                        break
+                    assert line[0] == "signature"
+                    verdict = subprocess.run([oracle], input=f"signature {line[1]}\n",
+                                             text=True, capture_output=True, check=True,
+                                             timeout=30).stdout.strip()
+                    assert verdict == "yes", "Rust rejected signature over C digest"
+                    signatures += 1
+                    proc.stdin.write(verdict + "\n")
+                    proc.stdin.flush()
+            proc.stdin.close()
+            result = set()
+            for row in proc.stdout:
+                tag, height, tx_index, out_index, txid, ver, addr, amount, coinbase = row.split()
+                assert tag == "utxo"
+                result.add((int(height), int(tx_index), int(out_index), txid, int(ver),
+                            addr, int(amount), int(coinbase)))
+            assert proc.wait(timeout=30) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    assert signatures > 0, "expected Rust to verify at least one signature"
+    return result
+
+
+def rust_utxo_set(port, cookie, blocks):
+    address_hashes = sorted({o["addr_hash"] for b in blocks for tx in b["txs"] for o in tx["outputs"]})
+    records = rpc(port, cookie, "utxos", addr_hashes=address_hashes)
+    ans = set()
+    for record in records:
+        point, item = record["outpoint"], record["utxo"]
+        o = item["output"]
+        ans.add((point["height"], point["tx_index"], point["out_index"], bytes(item["txid"]).hex(),
+                 o["addr_version"], bytes(o["addr_hash"]).hex(), o["amount"], int(item["is_coinbase"])))
+    return ans
+
+
 def main():
-    binary, miner, checker = (str(Path(x).resolve()) for x in sys.argv[1:])
+    binary, miner, checker, body_probe, oracle = (str(Path(x).resolve()) for x in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="scruple-devnet-") as temp:
         root = Path(temp)
         data = root / "node"
@@ -97,19 +149,20 @@ def main():
             assert rpc(port, cookie, "info")["mempool_len"] == 0
             recipient_utxos = rpc(port, cookie, "utxos", addr_hashes=[recipient.split(":")[1]])
             assert len(recipient_utxos) == 1, recipient_utxos
-            stored = [rpc(port, cookie, "get_block", height=i) for i in range(1, 5)]
+            stored = [rpc(port, cookie, "get_block", height=i, verbose=True) for i in range(1, 5)]
             headers = b"".join(bytes.fromhex(b["raw_hex"][:170]) for b in stored)
             verified = subprocess.run([checker, str(int(time.time()))], input=headers,
                                       capture_output=True, timeout=60, check=True)
             assert verified.stdout.decode().splitlines() == [
                 f"{b['height']} {b['hash']}" for b in stored
             ]
+            assert c_replay(body_probe, oracle, stored) == rust_utxo_set(port, cookie, stored)
         with node(binary, data) as (port, cookie):
             state = rpc(port, cookie, "info")
             assert state["height"] == 4 and state["tip_hash"] == mined["hash"]
             assert rpc(port, cookie, "utxos", addr_hashes=[recipient.split(":")[1]]) == recipient_utxos
         print(f"Rust accepted C-mined blocks 1–4; C verified all four accepted headers; block 4 included the signed spend.")
-        print(f"Tip and recipient UTXO persisted across Rust restart: {mined['hash']}")
+        print(f"C UTXO replay and undo matched Rust; Rust tip and spend persisted: {mined['hash']}")
 
 
 if __name__ == "__main__":
