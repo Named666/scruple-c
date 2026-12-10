@@ -12,7 +12,7 @@ cc -std=c99 -O2 nob.c -o nob
 
 The base C build requires a C compiler and `ar`, not Cargo. The optional proof adapter calls the upstream RandomX C API, backed by its native C++ library. `CC=clang ./nob test` selects Clang. The Rust oracle is used only to check cross-language compatibility: [reproduce the differential suite](docs/PARITY.md).
 
-Implemented: strict wire decoding of headers, transactions, authorization structures, and blocks; canonical header/varint encoding; transaction IDs, witness IDs, header IDs, and dual Merkle commitments; deterministic genesis blocks and epoch-zero seeds for all three networks; compact targets, work, LWMA, and RandomX epoch selection. The optional RandomX adapter also verifies headers against an explicit header index, including the branch's expected target and epoch seed.
+Implemented: strict wire decoding of headers, transactions, authorization structures, and blocks; canonical header/varint encoding; transaction IDs, witness IDs, header IDs, and dual Merkle commitments; UTXO-bound spend sighashes; deterministic genesis blocks and epoch-zero seeds for all three networks; compact targets, work, LWMA, and RandomX epoch selection. The optional RandomX adapter also verifies headers against an explicit header index, including the branch's expected target and epoch seed.
 
 A [devnet mining walkthrough](docs/MINING.md) runs the C99 nonce miner against
 a local Rust node and verifies accepted blocks and a confirmed spend.

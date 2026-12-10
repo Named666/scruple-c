@@ -4,10 +4,29 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 
 | Scope | Evidence / follow-up |
 | --- | --- |
-| Wire syntax and commitments | Differential corpus exercises the Rust decoder and hash functions directly. It compares success values, canonical bytes, and error categories, including truncation, malformed inputs, multisig layouts, odd Merkle trees and all genesis networks. This does not cover signature or consensus validation. |
-| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, epoch selection, and light-mode RandomX digests and declared-target results. C checks header ancestry, MTP-11, future drift, expected difficulty, branch epoch seed, cumulative work, and light-mode proof against a supplied validated index. Next: SQIsign interoperability and block-body/UTXO transitions. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
+| Wire syntax and commitments | Differential corpus exercises the Rust decoder and hash functions directly. It compares success values, canonical bytes, and error categories, including truncation, malformed inputs, multisig layouts, odd Merkle trees all genesis networks, and the reorg-safe spend digest. This does not cover signature or consensus validation. |
+| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, epoch selection, and light-mode RandomX digests and declared-target results. C checks header ancestry, MTP-11, future drift, expected difficulty, branch epoch seed, cumulative work, and light-mode proof against a supplied validated index. Next: native SQIsign interoperability and block-body/UTXO transitions. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
 | Mempool and persistence | Match policy decisions and observable state, including replacement, restarts, undo and pruning. Do not require identical database internals. |
 | Node and wallet | Compare P2P messages and RPC contracts using local Rust↔C peers, then wallet derivation, signing, encryption, CLI and desktop behavior. Track Rust GUI tests separately, not as silently excluded cases. |
+
+## Gates before running on a public network
+
+1. **Spend verification:** verify v1 single-sig and v2 multisig with the exact
+   83-byte key/176-byte compressed signature format accepted by Rust. The
+   standard Round-3 Level I reference uses 200-byte signatures, so its API is
+   not an interchangeable backend. Require byte-level vectors and real
+   Rust-signed spends before using the verifier in block acceptance.
+2. **State transition:** validate full bodies and coinbase, resolve inputs,
+   check maturity, fees, and distinct transaction IDs, and apply an atomic
+   UTXO diff. Both implementations must produce the same tip, UTXOs, and
+   accept/reject results through competing forks, reorgs, and restart.
+3. **Standalone devnet:** persist headers and UTXOs in C, sync with Rust over
+   P2P, produce C templates, and mine blocks without a Rust RPC backend.
+   Repeat with two implementations exchanging blocks in both directions.
+4. **Public testnet:** prove fresh sync, steady tip agreement, reorg recovery,
+   resource bounds, and valid mining without public RPC exposure. Only then
+   consider mainnet. A matching wire parser or a miner backed by Rust does
+   not satisfy this gate. Wallet and policy parity stay separately tracked.
 
 ## Design constraints
 

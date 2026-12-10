@@ -39,6 +39,26 @@ static XslWireStatus run(const char *mode, char *value)
     }
     size_t len = unhex(value);
     const uint8_t *data = (const uint8_t *)value;
+    if (!strcmp(mode, "sighash")) {
+        XslSpentOutput spent[1024];
+        assert(len >= 4);
+        size_t tx_len = 0;
+        for (size_t i = 0; i < 4; ++i) tx_len = (tx_len << 8) | data[i];
+        assert(tx_len <= len - 4 && (len - 4 - tx_len) % 73 == 0);
+        size_t n = (len - 4 - tx_len) / 73;
+        assert(n <= sizeof spent / sizeof *spent);
+        for (size_t i = 0; i < n; ++i) {
+            const uint8_t *row = data + 4 + tx_len + i * 73;
+            memcpy(spent[i].creating_txid, row, 32);
+            spent[i].address_version = row[32];
+            memcpy(spent[i].address_hash, row + 33, 32);
+            spent[i].amount = 0;
+            for (size_t j = 0; j < 8; ++j) spent[i].amount |= (uint64_t)row[65 + j] << (8 * j);
+        }
+        s = xsl_spend_sighash(data + 4, tx_len, spent, n, id);
+        if (s == XSL_WIRE_OK) hex(id, sizeof id);
+        return s;
+    }
     if (!strcmp(mode, "compact") || !strcmp(mode, "work")) {
         uint32_t bits = 0;
         int work = !strcmp(mode, "work");

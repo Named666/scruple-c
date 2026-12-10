@@ -35,6 +35,33 @@ XslWireStatus xsl_tx_ids(const uint8_t *data, size_t len, XslTxIds *out)
     return status;
 }
 
+XslWireStatus xsl_spend_sighash(const uint8_t *data, size_t len,
+                                const XslSpentOutput *spent, size_t count, XslHash out)
+{
+    XslTxWire tx;
+    XslWireStatus status = xsl_tx_inspect(data, len, &tx);
+    if (status != XSL_WIRE_OK) return status;
+    if (tx.is_coinbase || tx.input_count != count) return XSL_WIRE_BOUNDS;
+
+    XslHash txid;
+    blake3_hasher h;
+    static const char domain[] = "scruple-sighash-v1";
+    hash("scruple-txid-v1", data, tx.body_len, txid);
+    blake3_hasher_init(&h);
+    blake3_hasher_update(&h, domain, sizeof domain - 1);
+    blake3_hasher_update(&h, txid, sizeof txid);
+    for (size_t i = 0; i < count; ++i) {
+        uint8_t amount[XSL_VARINT_MAX];
+        size_t n = xsl_varint_encode(spent[i].amount, amount);
+        blake3_hasher_update(&h, spent[i].creating_txid, XSL_HASH_SIZE);
+        blake3_hasher_update(&h, &spent[i].address_version, 1);
+        blake3_hasher_update(&h, spent[i].address_hash, XSL_HASH_SIZE);
+        blake3_hasher_update(&h, amount, n);
+    }
+    blake3_hasher_finalize(&h, out, XSL_HASH_SIZE);
+    return XSL_WIRE_OK;
+}
+
 typedef struct {
     /* A slot exists for each set bit in the leaf count, lowest height first.
      * 15 slots suffice for the maximum decoded count (10,000). */

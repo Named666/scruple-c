@@ -3,7 +3,7 @@ use scruple::{
     codec::{CodecError, Decoder},
     params::{Network, NetworkParams},
     pow::{bits_to_target, genesis_randomx_seed, next_target_bits, randomx_seed_height, target_to_bits, work_from_bits, RandomXEngine, U256},
-    types::{Block, BlockHeader, Transaction},
+    types::{Block, BlockHeader, Output, Transaction, Utxo},
 };
 use std::io::{self, BufRead};
 
@@ -37,6 +37,21 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "sighash" => {
+            let len = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
+            let tx = Transaction::from_bytes(&buf[4..4 + len])?;
+            let outputs: Vec<_> = buf[4 + len..].chunks_exact(73).map(|row| Utxo {
+                txid: row[..32].try_into().unwrap(),
+                output: Output::new(row[32], row[33..65].try_into().unwrap(),
+                                    u64::from_le_bytes(row[65..73].try_into().unwrap())),
+                is_coinbase: false,
+            }).collect();
+            if tx.is_coinbase() || tx.inputs.len() != outputs.len() {
+                "bounds".into()
+            } else {
+                hex::encode(tx.sighash(&outputs))
+            }
+        }
         "proof" => {
             let seed = buf[..32].try_into().unwrap();
             let mut d = Decoder::new(&buf[32..]);

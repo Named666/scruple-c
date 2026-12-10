@@ -17,6 +17,19 @@ void xsl_header_id(const XslHeader *, XslHash out);
 XslWireStatus xsl_tx_ids(const uint8_t *, size_t, XslTxIds *);
 XslWireStatus xsl_block_root(const uint8_t *, size_t, XslHash out);
 
+typedef struct {
+    XslHash creating_txid;
+    XslHash address_hash;
+    uint64_t amount;
+    uint8_t address_version;
+} XslSpentOutput;
+
+/* Bind a canonical transaction body to the creating txid and exact output
+ * of each resolved UTXO, in transaction input order. Does not resolve
+ * outpoints or verify signatures. Leaves out unchanged on failure. */
+XslWireStatus xsl_spend_sighash(const uint8_t *, size_t, const XslSpentOutput *,
+                                size_t, XslHash out);
+
 /* Emit the exact genesis block and epoch-zero seed for one network.
  * Returns zero for an unknown network, leaving outputs unchanged. */
 int xsl_genesis(XslNetwork, uint8_t block[static XSL_GENESIS_SIZE], XslHash seed);

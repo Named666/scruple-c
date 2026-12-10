@@ -79,6 +79,21 @@ def difficulty_fixtures():
             yield "lwma", bytes([network]) + hs
 
 
+def sighash_fixtures():
+    rng = random.Random(0x512A)
+    for count in [0, 1, 2, 3, 15, 32]:
+        for case in range(10):
+            ins = b"".join(encode(i + 1) + b"\x00\x00" for i in range(count))
+            tx = b"\x00" + encode(count) + ins + b"\x01\x01" + bytes(32) + encode(5000) + b"\x00"
+            spent = b"".join(rng.randbytes(32) + bytes([1 + i % 2]) + rng.randbytes(32)
+                             + [1, 127, 128, 16384, 2**64 - 1][(i + case) % 5].to_bytes(8, "little")
+                             for i in range(count))
+            frame = len(tx).to_bytes(4, "big") + tx
+            yield "sighash", frame + spent
+            if count:
+                yield "sighash", frame + spent[:-73]
+
+
 def run(executable, inputs):
     return subprocess.run(
         [executable], input=inputs, capture_output=True, text=True, check=True
@@ -88,7 +103,7 @@ def run(executable, inputs):
 def main():
     c, rust = sys.argv[1:]
     cases = ["genesis 0", "genesis 1", "genesis 2"]
-    cases += [f"{mode} {raw.hex()}" for corpus in (fixtures, difficulty_fixtures)
+    cases += [f"{mode} {raw.hex()}" for corpus in (fixtures, difficulty_fixtures, sighash_fixtures)
               for mode, raw in corpus()]
     initial = run(rust, "\n".join(cases[:3]) + "\n")
     for line in initial:
@@ -100,7 +115,7 @@ def main():
     for i, (left, right) in enumerate(zip(actual, expected)):
         if left != right:
             raise SystemExit(f"case {i}: {cases[i][:160]}\nC: {left}\nRust: {right}")
-    print(f"{len(cases)} wire, commitment and difficulty cases matched Rust byte-for-byte")
+    print(f"{len(cases)} wire, commitment, sighash and difficulty cases matched Rust byte-for-byte")
 
 
 if __name__ == "__main__":

@@ -233,6 +233,22 @@ static void epoch_context(void)
     assert(memcmp(seeds[0], seeds[1], XSL_HASH_SIZE) != 0);
 }
 
+static void spend_commitment(void)
+{
+    const uint8_t spend[] = {0, 1, 1, 0, 0, 0, 0};
+    const uint8_t coinbase[] = {1, 1, 0};
+    XslSpentOutput previous = {0};
+    XslHash before, after;
+    previous.amount = 100000000;
+    previous.address_version = 1;
+    assert(xsl_spend_sighash(spend, sizeof spend, &previous, 1, before) == XSL_WIRE_OK);
+    previous.creating_txid[0] = 1;
+    assert(xsl_spend_sighash(spend, sizeof spend, &previous, 1, after) == XSL_WIRE_OK);
+    assert(memcmp(before, after, sizeof before) != 0);
+    assert(xsl_spend_sighash(spend, sizeof spend, NULL, 0, before) == XSL_WIRE_BOUNDS);
+    assert(xsl_spend_sighash(coinbase, sizeof coinbase, NULL, 0, before) == XSL_WIRE_BOUNDS);
+}
+
 int main(void)
 {
     varints();
@@ -243,6 +259,7 @@ int main(void)
     difficulty();
     header_context();
     epoch_context();
-    puts("wire, commitments, difficulty and header context: 8 groups passed");
+    spend_commitment();
+    puts("wire, commitments, difficulty and header context: 9 groups passed");
     return 0;
 }
