@@ -4,6 +4,10 @@
 
 #include <string.h>
 
+/* Added by tools/patch_sqisign_seeded_keygen.py to the pinned C backend. */
+extern int scruple_sqisign_keypair_from_root_seed(unsigned char *, unsigned char *,
+                                                   const unsigned char *);
+
 enum {
     STANDARD_SIGNATURE_BYTES = 200,
     AUXILIARY_CURVE_BYTES = 82,
@@ -20,6 +24,61 @@ static void wipe(void *ptr, size_t len)
     while (len--) *p++ = 0;
 }
 
+static uint32_t load32_le(const uint8_t p[static 4])
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void store32_le(uint8_t p[static 4], uint32_t x)
+{
+    p[0] = (uint8_t)x;
+    p[1] = (uint8_t)(x >> 8);
+    p[2] = (uint8_t)(x >> 16);
+    p[3] = (uint8_t)(x >> 24);
+}
+
+static uint32_t rotate_left(uint32_t x, unsigned n)
+{
+    return (x << n) | (x >> (32u - n));
+}
+
+#define QR(a, b, c, d) do { \
+    (a) += (b); (d) ^= (a); (d) = rotate_left((d), 16); \
+    (c) += (d); (b) ^= (c); (b) = rotate_left((b), 12); \
+    (a) += (b); (d) ^= (a); (d) = rotate_left((d), 8);  \
+    (c) += (d); (b) ^= (c); (b) = rotate_left((b), 7);  \
+} while (0)
+
+/* rand_chacha::ChaCha20Rng's zero-counter, zero-stream first 48 output bytes. */
+static void chacha20_seed_root(const uint8_t seed[static 32], uint8_t root[static 48])
+{
+    static const uint8_t sigma[16] = "expand 32-byte k";
+    uint32_t state[16], x[16];
+    for (size_t i = 0; i < 4; ++i) state[i] = load32_le(sigma + 4 * i);
+    for (size_t i = 0; i < 8; ++i) state[4 + i] = load32_le(seed + 4 * i);
+    state[12] = 0;
+    state[13] = 0;
+    state[14] = 0;
+    state[15] = 0;
+    memcpy(x, state, sizeof x);
+    for (unsigned i = 0; i < 10; ++i) {
+        QR(x[0], x[4], x[8], x[12]);
+        QR(x[1], x[5], x[9], x[13]);
+        QR(x[2], x[6], x[10], x[14]);
+        QR(x[3], x[7], x[11], x[15]);
+        QR(x[0], x[5], x[10], x[15]);
+        QR(x[1], x[6], x[11], x[12]);
+        QR(x[2], x[7], x[8], x[13]);
+        QR(x[3], x[4], x[9], x[14]);
+    }
+    for (size_t i = 0; i < 16; ++i) x[i] += state[i];
+    for (size_t i = 0; i < 12; ++i) store32_le(root + 4 * i, x[i]);
+    wipe(x, sizeof x);
+    wipe(state, sizeof state);
+}
+#undef QR
+
 int xsl_sqi_keypair(uint8_t public_key[XSL_SQISIGN_KEY_BYTES],
                     uint8_t secret_key[XSL_SQISIGN_SECRET_KEY_BYTES])
 {
@@ -28,6 +87,22 @@ int xsl_sqi_keypair(uint8_t public_key[XSL_SQISIGN_KEY_BYTES],
     wipe(public_key, XSL_SQISIGN_KEY_BYTES);
     wipe(secret_key, XSL_SQISIGN_SECRET_KEY_BYTES);
     return 0;
+}
+
+int xsl_sqi_keypair_from_seed(const uint8_t seed[static 32],
+                              uint8_t public_key[XSL_SQISIGN_KEY_BYTES],
+                              uint8_t secret_key[XSL_SQISIGN_SECRET_KEY_BYTES])
+{
+    if (!seed || !public_key || !secret_key) return 0;
+    uint8_t root_seed[48];
+    chacha20_seed_root(seed, root_seed);
+    const int ok = scruple_sqisign_keypair_from_root_seed(public_key, secret_key, root_seed) == 0;
+    wipe(root_seed, sizeof root_seed);
+    if (!ok) {
+        wipe(public_key, XSL_SQISIGN_KEY_BYTES);
+        wipe(secret_key, XSL_SQISIGN_SECRET_KEY_BYTES);
+    }
+    return ok;
 }
 
 int xsl_sqi_sign(const uint8_t secret_key[XSL_SQISIGN_SECRET_KEY_BYTES],
