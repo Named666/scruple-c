@@ -43,14 +43,16 @@ struct XslPeerInbox {
     XslCommittedTip on_tip;
     XslInboxProgress on_progress;
     XslActiveChanged active_changed;
+    XslCommittedReorg on_reorg;
 };
 
 static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHeader *checked)
 {
     int became_tip = 0;
-    XslStoreStatus status = xsl_store_submit(inbox->store, checked, candidate.bytes,
-                                            candidate.len, xsl_verify_signature_reference,
-                                            NULL, NULL, &became_tip);
+    XslDisconnectedBranch detached;
+    XslStoreStatus status = xsl_store_submit_tracked(inbox->store, checked, candidate.bytes,
+                                                    candidate.len, xsl_verify_signature_reference,
+                                                    NULL, NULL, &became_tip, &detached);
     if (status == XSL_STORE_OK && inbox->on_progress)
         inbox->on_progress(candidate.origin, NULL, 0, 0);
     if (status == XSL_STORE_OK && became_tip) {
@@ -61,6 +63,8 @@ static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHea
         if (inbox->on_tip && xsl_store_best_header(inbox->store, &head, NULL) &&
             checked->height >= head.height)
             inbox->on_tip(candidate.origin, checked);
+        if (inbox->on_reorg && detached.previous_tip.height)
+            inbox->on_reorg(inbox->network, inbox->store, &detached);
     } else if (status == XSL_STORE_IO) {
         fputs("Could not persist announced block.\n", stderr);
     }
@@ -200,7 +204,8 @@ static void *consume(void *opaque)
 }
 
 XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslCommittedTip on_tip,
-                                   XslInboxProgress on_progress, XslActiveChanged active_changed)
+                                   XslInboxProgress on_progress, XslActiveChanged active_changed,
+                                   XslCommittedReorg on_reorg)
 {
     XslPeerInbox *inbox = calloc(1, sizeof *inbox);
     if (!inbox) return NULL;
@@ -208,6 +213,7 @@ XslPeerInbox *xsl_peer_inbox_start(XslNetwork net, const char *database, XslComm
     inbox->on_tip = on_tip;
     inbox->on_progress = on_progress;
     inbox->active_changed = active_changed;
+    inbox->on_reorg = on_reorg;
     if (xsl_store_open(database, net, &inbox->store) != XSL_STORE_OK) goto fail;
     inbox->proof = xsl_proof_create();
     if (!inbox->proof || pthread_mutex_init(&inbox->lock, NULL) != 0) goto fail;

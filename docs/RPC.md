@@ -77,7 +77,7 @@ confirmation count. Detached blocks remain readable via `get_block`;
 The RPC copies just the matching pending entry under the pool lock and
 checks its recorded inputs against the active chain before returning it.
 This keeps a mined or invalidated spend from incorrectly appearing pending
-after a chain change. It does not yet implement pool readmission on reorg or double-spend proofs; `double_spend_detected` is false.
+after a chain change. Double-spend proofs are not implemented; `double_spend_detected` is false.
 
 ### List the mempool
 
@@ -91,8 +91,12 @@ also excluded. `info` uses the same totals.
 On native peer or miner tip changes, the daemon evicts expired or invalidated
 entries in one pass. Admission also rechecks after the active tip changes
 through another process, so a stale entry cannot keep a replaced outpoint
-reserved. The daemon does not yet readmit still-valid spends from disconnected
-blocks.
+reserved. After a native peer reorg commits, the daemon rechecks valid
+non-coinbase spends from detached blocks against the new active chain and
+re-announces newly readmitted transactions. It visits at most 4,096 old
+bodies and 4,096 candidate spends per reorg using one block buffer.
+An independent offline sync process does not notify a running daemon of
+detached spends.
 
 ### Submit a signed transaction
 
@@ -131,3 +135,7 @@ detached headers are not returned.
 checks Rust-compatible acceptance, conflict and request handling, and
 verifies that a separate Rust peer receives and mines the exact spends. It
 also compares mempool metadata and totals with Rust before and after mining.
+
+`tests/p2p/reorg_mempool_roundtrip.py` compares a native reorg with Rust:
+a shared-ancestor spend is restored and re-announced after the new tip,
+while a spend using a detached-only input is not restored.

@@ -49,6 +49,8 @@ void xsl_relay_tx_free(XslRelayTx *);
  * stems always enter the stem phase when a peer is available. */
 void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *, size_t, int forwarded);
 /* Advance bounded Dandelion embargo and fluff timers from a session loop. */
+/* Re-announce only a transaction newly re-admitted after an actual reorg. */
+void xsl_relay_requeued(const XslHash, const uint8_t *, size_t);
 void xsl_relay_tick(void);
 
 #endif

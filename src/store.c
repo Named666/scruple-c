@@ -1185,10 +1185,12 @@ static XslStoreStatus replay_side(XslStore *s, const XslHash id, uint8_t *data,
     return stage_extend(s, &h, data, (size_t)len, verify, ctx, why, NULL);
 }
 
-XslStoreStatus xsl_store_submit(XslStore *s, const XslIndexedHeader *h,
+XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
                                 const uint8_t *data, size_t len, XslVerifySignature verify,
-                                void *ctx, XslBlockStatus *body_status, int *became_tip)
+                                void *ctx, XslBlockStatus *body_status, int *became_tip,
+                                XslDisconnectedBranch *disconnected)
 {
+    if (disconnected) *disconnected = (XslDisconnectedBranch){0};
     if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
     XslStoreStatus eligible = header_eligible(s, h);
     if (eligible != XSL_STORE_OK) return finish(s, eligible);
@@ -1206,6 +1208,7 @@ XslStoreStatus xsl_store_submit(XslStore *s, const XslIndexedHeader *h,
         if (status == XSL_STORE_OK && became_tip) *became_tip = 1;
         return status;
     }
+    XslIndexedHeader previous = tip;
     Branch branch = {0};
     XslStoreStatus status = branch_from(s, h, &branch);
     if (status != XSL_STORE_OK) { free(branch.ids); return finish(s, status); }
@@ -1234,6 +1237,15 @@ done:
     free(buffer);
     free(branch.ids);
     status = finish_body(s, h->id, promote_body(s, h, status), conclusive);
+    if (status == XSL_STORE_OK && wins && disconnected && previous.height > branch.fork_height)
+        *disconnected = (XslDisconnectedBranch){previous, branch.fork_height};
     if (status == XSL_STORE_OK && became_tip) *became_tip = wins;
     return status;
+}
+
+XslStoreStatus xsl_store_submit(XslStore *s, const XslIndexedHeader *h, const uint8_t *data,
+                                size_t len, XslVerifySignature verify, void *ctx,
+                                XslBlockStatus *body_status, int *became_tip)
+{
+    return xsl_store_submit_tracked(s, h, data, len, verify, ctx, body_status, became_tip, NULL);
 }
