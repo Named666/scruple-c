@@ -112,12 +112,15 @@ serves, relays, mines, or exposes through the headless interface.
 | `tests/p2p/compare.sh` and Python roundtrips | Selected P2P framing, Rust peer oracle, live sync/serve/relay/recovery and persistent-store behavior. | Internet-scale discovery, public peer policy, DNS seeds, bans/scoring, all race and backpressure conditions. |
 | `.github/workflows/ci.yml` | Native C tests/sanitizers, Rust differential probes, P2P integration, and GUI tests/build are wired into CI. | A passing old commit does not verify the current head; Rust’s full workspace test suite and GUI tests are not all run by the C workflow. |
 
-A parity claim must name the commit and the exact successful jobs. The code inventory was read at C head
-`4f875f3190e7bfadaeb9910996af0b0d35c40c3a`. Its workflow #260 was still
-running at the time of the source audit. This documentation update is a later
-commit and triggers its own workflow; neither head is called fully verified
-until the Rust parity job completes successfully. Run #259 had passed native
-and GUI jobs while parity was still in progress.
+A parity claim must name the commit and the exact successful jobs. The code
+inventory was read at C head `4f875f3190e7bfadaeb9910996af0b0d35c40c3a`.
+Workflow #259 and #260 later failed in the parity job at
+`tests/p2p/relay_queue.c`: the test encoded a cross-sender route assumption
+that the pinned Rust selector does not make. The native and GUI jobs passed on
+those runs. Commit `d037c17c15b7645c2b56f157309f03f41b16165a` changes that test
+to isolate same-sender route stability from the random continuation decision;
+workflow #265 was queued when this note was written. The latest code is not
+considered verified until its Rust parity job completes successfully.
 
 ## GUI parity boundary
 
