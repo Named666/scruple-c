@@ -38,6 +38,11 @@ int xsl_store_seen_address(XslStore *, const XslHash address_hash);
  * returns 1 on success and 0 on storage/format failure. */
 int xsl_store_address_utxos(XslStore *, const XslHash address_hash,
                             XslUtxo *out, size_t capacity, size_t *count);
+/* Enable/backfill or disable the persistent transaction index. */
+int xsl_store_txindex_enable(XslStore *, int enabled);
+/* 1 = indexed location returned, 0 = absent, -1 = storage error, -2 = disabled. */
+int xsl_store_tx_location(XslStore *, const XslHash txid,
+                          uint64_t *height, uint32_t *tx_index);
 /* Missing bodies along the best header path, earliest first. Writes at most
  * capacity IDs, with count zero if the query fails. */
 int xsl_store_missing_bodies(XslStore *, XslHash *ids, size_t capacity, size_t *count);
