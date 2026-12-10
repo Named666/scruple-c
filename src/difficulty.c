@@ -136,6 +136,11 @@ int xsl_work_from_bits(uint32_t bits, XslHash out)
     return 1;
 }
 
+void xsl_add_chain_work(const XslHash a, const XslHash b, XslHash out)
+{
+    save(add(load(a), load(b)), out);
+}
+
 uint64_t xsl_epoch_seed_height(uint64_t height)
 {
     return height < 2048 + 64 ? 0 : ((height - 64) / 2048) * 2048;

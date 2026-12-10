@@ -74,7 +74,7 @@ def mine(port, data, address, miner, count):
 
 
 def main():
-    binary, miner = (str(Path(x).resolve()) for x in sys.argv[1:])
+    binary, miner, checker = (str(Path(x).resolve()) for x in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="scruple-devnet-") as temp:
         root = Path(temp)
         data = root / "node"
@@ -97,11 +97,18 @@ def main():
             assert rpc(port, cookie, "info")["mempool_len"] == 0
             recipient_utxos = rpc(port, cookie, "utxos", addr_hashes=[recipient.split(":")[1]])
             assert len(recipient_utxos) == 1, recipient_utxos
+            stored = [rpc(port, cookie, "get_block", height=i) for i in range(1, 5)]
+            headers = b"".join(bytes.fromhex(b["raw_hex"][:170]) for b in stored)
+            verified = subprocess.run([checker, str(int(time.time()))], input=headers,
+                                      capture_output=True, timeout=60, check=True)
+            assert verified.stdout.decode().splitlines() == [
+                f"{b['height']} {b['hash']}" for b in stored
+            ]
         with node(binary, data) as (port, cookie):
             state = rpc(port, cookie, "info")
             assert state["height"] == 4 and state["tip_hash"] == mined["hash"]
             assert rpc(port, cookie, "utxos", addr_hashes=[recipient.split(":")[1]]) == recipient_utxos
-        print(f"Rust accepted C-mined blocks 1–4; block 4 included the signed spend.")
+        print(f"Rust accepted C-mined blocks 1–4; C verified all four accepted headers; block 4 included the signed spend.")
         print(f"Tip and recipient UTXO persisted across Rust restart: {mined['hash']}")
 
 

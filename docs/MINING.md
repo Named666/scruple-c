@@ -14,13 +14,13 @@ cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --
 rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -print -quit)
 rx_dir=$(dirname "$(dirname "$rx_header")")
 RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob mine
-python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine
+RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob header-probe
+python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe
 ```
 
 The end-to-end test uses a disposable devnet data directory and ephemeral
 wallets. It mines blocks 1–3, spends the matured first coinbase using the Rust
-wallet, mines the signed spend in block 4, and checks that both the tip and
-recipient UTXO survive a daemon restart. It has no public peers.
+wallet, mines the signed spend in block 4, verifies the accepted header chain independently in C, and checks that both the tip and recipient UTXO survive a daemon restart. It has no public peers.
 
 To use the C miner against your own isolated Rust devnet:
 

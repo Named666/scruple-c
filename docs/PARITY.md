@@ -5,7 +5,7 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 | Scope | Evidence / follow-up |
 | --- | --- |
 | Wire syntax and commitments | Differential corpus exercises the Rust decoder and hash functions directly. It compares success values, canonical bytes, and error categories, including truncation, malformed inputs, multisig layouts, odd Merkle trees and all genesis networks. This does not cover signature or consensus validation. |
-| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, epoch selection, and light-mode RandomX digests and declared-target results. Next: SQIsign interoperability vectors and contextual header rules. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
+| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, epoch selection, and light-mode RandomX digests and declared-target results. C checks header ancestry, MTP-11, future drift, expected difficulty, branch epoch seed, cumulative work, and light-mode proof against a supplied validated index. Next: SQIsign interoperability and block-body/UTXO transitions. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
 | Mempool and persistence | Match policy decisions and observable state, including replacement, restarts, undo and pruning. Do not require identical database internals. |
 | Node and wallet | Compare P2P messages and RPC contracts using local Rust↔C peers, then wallet derivation, signing, encryption, CLI and desktop behavior. Track Rust GUI tests separately, not as silently excluded cases. |
 
@@ -48,7 +48,7 @@ python3 tests/parity/compare_proof.py build/proof-probe upstream/target/release/
 
 Each case compares the full 32-byte digest and target verdict. The C test also
 changes seeds across the two-entry cache. This only covers light-mode verification;
-mining, full-memory mode, and context-dependent block acceptance aren't implemented.
+full-memory mining and context-dependent block-body acceptance aren't implemented.
 
 ## Baseline observed at v0.0.6
 

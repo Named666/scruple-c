@@ -1,4 +1,4 @@
-#include "difficulty.h"
+#include "header_index.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -142,6 +142,97 @@ static void difficulty(void)
     assert(xsl_epoch_seed_height(2112) == 2048);
 }
 
+typedef struct {
+    XslIndexedHeader *records;
+    size_t count;
+} TestView;
+
+static int find_header(void *opaque, const XslHash hash, XslIndexedHeader *out)
+{
+    TestView *view = opaque;
+    for (size_t i = view->count; i--;) {
+        if (memcmp(view->records[i].id, hash, XSL_HASH_SIZE) == 0) {
+            *out = view->records[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void header_context(void)
+{
+    XslIndexedHeader genesis;
+    assert(xsl_genesis_entry(XSL_DEVNET, &genesis));
+    TestView view = {&genesis, 1};
+    XslHeader h = {0};
+    XslHeaderContext result = {0};
+    h.version = 1;
+    h.timestamp = genesis.header.timestamp + 1;
+    h.target_bits = genesis.header.target_bits;
+    memcpy(h.prev_hash, genesis.id, sizeof h.prev_hash);
+    assert(xsl_check_header_context(XSL_DEVNET, &h, h.timestamp, find_header, &view, &result)
+           == XSL_HEADER_OK);
+    assert(result.entry.height == 1 && genesis.chain_work[31] == 1);
+    assert(result.entry.chain_work[31] == 17);
+    h.timestamp = genesis.header.timestamp;
+    assert(xsl_check_header_context(XSL_DEVNET, &h, h.timestamp, find_header, &view, &result)
+           == XSL_HEADER_TIME);
+    h.timestamp = genesis.header.timestamp + 1201;
+    assert(xsl_check_header_context(XSL_DEVNET, &h, genesis.header.timestamp,
+                                    find_header, &view, &result) == XSL_HEADER_TIME);
+    h.timestamp--;
+    assert(xsl_check_header_context(XSL_DEVNET, &h, genesis.header.timestamp,
+                                    find_header, &view, &result) == XSL_HEADER_OK);
+    h.target_bits = 0x207fffff;
+    assert(xsl_check_header_context(XSL_DEVNET, &h, h.timestamp, find_header, &view, &result)
+           == XSL_HEADER_BITS);
+    view.count = 0;
+    assert(xsl_check_header_context(XSL_DEVNET, &h, h.timestamp, find_header, &view, &result)
+           == XSL_HEADER_PARENT);
+}
+
+static void epoch_context(void)
+{
+    /* Two forks have the same height and time schedule, but distinct seeds. */
+    enum { FORK_START = 2047, TIP = 2111, N = TIP - FORK_START + 1 };
+    XslIndexedHeader records[2 * N];
+    memset(records, 0, sizeof records);
+    TestView view = {records, 2 * N};
+    XslHash seeds[2];
+    for (size_t fork = 0; fork < 2; ++fork) {
+        XslHeader recent[61];
+        for (size_t i = 0; i < N; ++i) {
+            XslIndexedHeader *e = &records[fork * N + i];
+            e->height = FORK_START + i;
+            e->header.timestamp = 2000000 + i * 300;
+            e->header.version = 1;
+            e->header.target_bits = 0x200fffff;
+            e->header.nonce = fork;
+            if (i) memcpy(e->header.prev_hash, records[fork * N + i - 1].id, XSL_HASH_SIZE);
+            xsl_header_id(&e->header, e->id);
+            if (i >= N - 61) recent[i - (N - 61)] = e->header;
+        }
+        XslIndexedHeader *tip = &records[fork * N + N - 1];
+        XslHeader next = tip->header;
+        memcpy(next.prev_hash, tip->id, sizeof next.prev_hash);
+        next.timestamp += 300;
+        next.target_bits = xsl_next_target(XSL_DEVNET, recent, 61);
+        XslHeaderContext context;
+        assert(xsl_check_header_context(XSL_DEVNET, &next, next.timestamp, find_header, &view,
+                                        &context) == XSL_HEADER_OK);
+        assert(context.entry.height == 2112);
+        assert(memcmp(context.seed, records[fork * N + 1].id, XSL_HASH_SIZE) == 0);
+        memcpy(seeds[fork], context.seed, sizeof context.seed);
+        /* Losing the required epoch ancestor is an availability error, not
+         * an instruction to verify using the wrong seed. */
+        records[fork * N + 1].id[0] ^= 1;
+        assert(xsl_check_header_context(XSL_DEVNET, &next, next.timestamp, find_header, &view,
+                                        &context) == XSL_HEADER_HISTORY);
+        records[fork * N + 1].id[0] ^= 1;
+    }
+    assert(memcmp(seeds[0], seeds[1], XSL_HASH_SIZE) != 0);
+}
+
 int main(void)
 {
     varints();
@@ -150,6 +241,8 @@ int main(void)
     blocks();
     commitments();
     difficulty();
-    puts("wire, commitments and difficulty: 6 groups passed");
+    header_context();
+    epoch_context();
+    puts("wire, commitments, difficulty and header context: 8 groups passed");
     return 0;
 }

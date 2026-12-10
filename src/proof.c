@@ -87,3 +87,19 @@ XslProofStatus xsl_proof_verify(XslProof *ctx, const XslHash seed, const XslHead
     if (!xsl_proof_hash(ctx, seed, header, hash)) return XSL_PROOF_RESOURCE;
     return memcmp(hash, target, XSL_HASH_SIZE) <= 0 ? XSL_PROOF_VALID : XSL_PROOF_TOO_HIGH;
 }
+
+XslHeaderStatus xsl_verify_header(XslProof *proof, XslNetwork network,
+                                  const XslHeader *header, uint64_t now,
+                                  XslHeaderLookup lookup, void *view, XslIndexedHeader *out)
+{
+    XslHeaderContext context;
+    XslHeaderStatus status = xsl_check_header_context(network, header, now, lookup, view, &context);
+    if (status != XSL_HEADER_OK) return status;
+    switch (xsl_proof_verify(proof, context.seed, header)) {
+    case XSL_PROOF_VALID: *out = context.entry; return XSL_HEADER_OK;
+    case XSL_PROOF_BAD_TARGET: return XSL_HEADER_BITS;
+    case XSL_PROOF_TOO_HIGH: return XSL_HEADER_LOW_WORK;
+    case XSL_PROOF_RESOURCE: return XSL_HEADER_RESOURCE;
+    }
+    return XSL_HEADER_RESOURCE;
+}

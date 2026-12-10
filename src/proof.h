@@ -1,7 +1,7 @@
 #ifndef SCRUPLE_PROOF_H
 #define SCRUPLE_PROOF_H
 
-#include "commitment.h"
+#include "header_index.h"
 
 typedef struct XslProof XslProof;
 typedef enum {
@@ -20,5 +20,10 @@ int xsl_proof_hash(XslProof *, const XslHash seed, const XslHeader *, XslHash ou
 /* Only compares RandomX output with the declared target. Chain-level callers
  * must separately enforce the expected difficulty and seed for this height. */
 XslProofStatus xsl_proof_verify(XslProof *, const XslHash seed, const XslHeader *);
+
+/* Full header verification against an already validated header index. A
+ * successful header is not a validated block body or active-chain decision. */
+XslHeaderStatus xsl_verify_header(XslProof *, XslNetwork, const XslHeader *, uint64_t now,
+                                  XslHeaderLookup, void *, XslIndexedHeader *);
 
 #endif
