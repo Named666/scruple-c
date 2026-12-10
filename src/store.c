@@ -39,6 +39,27 @@ static void encode_value(uint8_t p[VALUE], const XslUtxo *u)
     for (size_t i = 0; i < 8; ++i) p[66+i] = (uint8_t)(u->output.amount >> (8*i));
 }
 
+static int decode_value(const uint8_t data[VALUE], const XslOutPoint *point, XslUtxo *out)
+{
+    if (data[32] > 1) return 0;
+    XslUtxo u = {0};
+    u.point = *point;
+    memcpy(u.output.creating_txid, data, 32);
+    u.coinbase = data[32];
+    u.output.address_version = data[33];
+    memcpy(u.output.address_hash, data + 34, 32);
+    for (size_t i = 0; i < 8; ++i) u.output.amount |= (uint64_t)data[66+i] << (8*i);
+    *out = u;
+    return 1;
+}
+
+static void decode_key(const uint8_t p[KEY], XslOutPoint *op)
+{
+    op->height = decode_be(p, 8);
+    op->tx_index = (uint32_t)decode_be(p + 8, 4);
+    op->out_index = (uint32_t)decode_be(p + 12, 4);
+}
+
 static int exec_sql(XslStore *s, const char *sql)
 {
     return sqlite3_exec(s->db, sql, NULL, NULL, NULL) == SQLITE_OK;
@@ -321,6 +342,40 @@ int xsl_store_seen_address(XslStore *s, const XslHash address_hash)
     return step == SQLITE_ROW ? 1 : step == SQLITE_DONE ? 0 : -1;
 }
 
+int xsl_store_address_utxos(XslStore *s, const XslHash address_hash,
+                            XslUtxo *out, size_t capacity, size_t *count)
+{
+    if (!s || !address_hash || !count || (capacity && !out) || capacity > INT64_MAX) return 0;
+    *count = 0;
+    if (!capacity) return 1;
+    uint8_t first[48] = {0}, last[48];
+    memcpy(first, address_hash, XSL_HASH_SIZE);
+    memcpy(last, address_hash, XSL_HASH_SIZE);
+    memset(last + XSL_HASH_SIZE, 0xff, KEY);
+    sqlite3_stmt *q = NULL;
+    if (sqlite3_prepare_v2(s->db,
+        "SELECT u.k,u.v FROM addr_utxo a JOIN utxo u ON u.k=substr(a.k,33,16)"
+        " WHERE a.k>=?1 AND a.k<=?2 ORDER BY a.k LIMIT ?3", -1, &q, NULL) != SQLITE_OK)
+        return 0;
+    int ok = sqlite3_bind_blob(q, 1, first, sizeof first, SQLITE_TRANSIENT) == SQLITE_OK &&
+             sqlite3_bind_blob(q, 2, last, sizeof last, SQLITE_TRANSIENT) == SQLITE_OK &&
+             sqlite3_bind_int64(q, 3, (sqlite3_int64)capacity) == SQLITE_OK;
+    size_t n = 0;
+    int step = SQLITE_DONE;
+    while (ok && (step = sqlite3_step(q)) == SQLITE_ROW) {
+        uint8_t key[KEY], value[VALUE];
+        XslOutPoint point;
+        if (!blob(q, 0, key, KEY) || !blob(q, 1, value, VALUE)) { ok = 0; break; }
+        decode_key(key, &point);
+        if (!decode_value(value, &point, &out[n])) { ok = 0; break; }
+        ++n;
+    }
+    if (ok && step != SQLITE_DONE) ok = 0;
+    sqlite3_finalize(q);
+    if (ok) *count = n;
+    return ok;
+}
+
 int xsl_store_missing_bodies(XslStore *s, XslHash *ids, size_t capacity, size_t *count)
 {
     *count = 0;
@@ -450,7 +505,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
             "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6) {
+    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -502,6 +557,10 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
     if (version <= 5 && (!exec_sql(s,
         "CREATE TABLE seen_addr(hash BLOB PRIMARY KEY NOT NULL CHECK(length(hash)=32)) WITHOUT ROWID;"
         "PRAGMA user_version=6") || !backfill_seen_addresses(s))) goto fail;
+    if (version <= 6 && !exec_sql(s,
+        "CREATE TABLE addr_utxo(k BLOB PRIMARY KEY NOT NULL CHECK(length(k)=48)) WITHOUT ROWID;"
+        "INSERT INTO addr_utxo SELECT CAST(substr(v,35,32)||k AS BLOB) FROM utxo;"
+        "PRAGMA user_version=7")) goto fail;
     XslIndexedHeader best;
     if (!xsl_store_best_header(s, &best, NULL)) { status = XSL_STORE_FORMAT; goto fail; }
     status = finish(s, XSL_STORE_OK);
@@ -519,16 +578,21 @@ void xsl_store_close(XslStore *s)
 
 static int apply_coin(XslStore *s, const uint8_t height[HEIGHT], const XslUtxo *u, int spent)
 {
-    uint8_t key[KEY], data[VALUE];
+    uint8_t key[KEY], data[VALUE], address_key[48];
     encode_key(key, &u->point);
     encode_value(data, u);
-    const Bytes args[] = {{height, HEIGHT}, {key, KEY}, {data, VALUE}};
+    memcpy(address_key, u->output.address_hash, XSL_HASH_SIZE);
+    memcpy(address_key + XSL_HASH_SIZE, key, KEY);
+    const Bytes args[] = {{height, HEIGHT}, {key, KEY}, {data, VALUE},
+                          {address_key, sizeof address_key}};
     if (spent)
         return insert(s, "INSERT INTO undo VALUES(?1,?2,?3)", args, 3) &&
                insert(s, "DELETE FROM utxo WHERE k=?1 AND v=?2", args + 1, 2) &&
-               sqlite3_changes(s->db) == 1;
+               sqlite3_changes(s->db) == 1 &&
+               insert(s, "DELETE FROM addr_utxo WHERE k=?1", args + 3, 1);
     return insert(s, "INSERT INTO undo VALUES(?1,?2,NULL)", args, 2) &&
-           insert(s, "INSERT INTO utxo VALUES(?1,?2)", args + 1, 2);
+           insert(s, "INSERT INTO utxo VALUES(?1,?2)", args + 1, 2) &&
+           insert(s, "INSERT INTO addr_utxo VALUES(?1)", args + 3, 1);
 }
 
 int xsl_store_invalid_header(XslStore *s, const XslHash id)
@@ -669,9 +733,14 @@ static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
     if (n == 0) return XSL_STORE_FORMAT;
     int ok = insert(s, "INSERT INTO side SELECT h,id,header,body FROM active WHERE h=?1", &height, 1) &&
              sqlite3_changes(s->db) == 1 &&
+             insert(s, "DELETE FROM addr_utxo WHERE substr(k,33,16) IN"
+                       " (SELECT k FROM undo WHERE h=?1 AND v IS NULL)", &height, 1) &&
              insert(s, "DELETE FROM utxo WHERE k IN(SELECT k FROM undo WHERE h=?1 AND v IS NULL)",
                     &height, 1) && sqlite3_changes(s->db) == n &&
              insert(s, "INSERT INTO utxo SELECT k,v FROM undo WHERE h=?1 AND v IS NOT NULL", &height, 1) &&
+             insert(s, "INSERT OR IGNORE INTO addr_utxo"
+                       " SELECT CAST(substr(v,35,32)||k AS BLOB) FROM undo"
+                       " WHERE h=?1 AND v IS NOT NULL", &height, 1) &&
              insert(s, "DELETE FROM active WHERE h=?1", &height, 1) && sqlite3_changes(s->db) == 1;
     return ok ? XSL_STORE_OK : XSL_STORE_IO;
 }
