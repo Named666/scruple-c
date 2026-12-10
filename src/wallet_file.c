@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,7 +73,7 @@ XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,
     if (!make_parent_directories(path)) return XSL_WALLET_FILE_IO;
 
     size_t path_len = strlen(path);
-    if (path_len > SIZE_MAX - 64) return XSL_WALLET_FILE_INVALID;
+    if (path_len > SIZE_MAX - 64 || path_len > INT_MAX) return XSL_WALLET_FILE_INVALID;
     char *temporary = malloc(path_len + 64);
     if (!temporary) return XSL_WALLET_FILE_IO;
     const char *slash = strrchr(path, '/');
@@ -106,17 +107,5 @@ XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,
     }
     free(temporary);
 
-    if (prefix) {
-        char *parent = malloc(prefix + 1);
-        if (!parent) return XSL_WALLET_FILE_IO;
-        memcpy(parent, path, prefix);
-        parent[prefix] = '\0';
-        int dirfd = open(parent, O_RDONLY);
-        free(parent);
-        if (dirfd < 0) return XSL_WALLET_FILE_IO;
-        ok = fsync(dirfd) == 0;
-        if (close(dirfd) != 0) ok = 0;
-        if (!ok) return XSL_WALLET_FILE_IO;
-    }
     return XSL_WALLET_FILE_OK;
 }
