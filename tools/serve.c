@@ -609,7 +609,9 @@ static void serve_peer(const PeerTask *task, XslStore *store)
                 (uint64_t)(now / 1000), xsl_store_utxo, store,
                 xsl_verify_signature_reference, NULL, &validation, txid, &fee);
             pthread_mutex_unlock(&mempool_mutex);
-            if (accepted == XSL_MEMPOOL_ACCEPTED)
+            if (accepted == XSL_MEMPOOL_ACCEPTED ||
+                (accepted == XSL_MEMPOOL_ALREADY_KNOWN &&
+                 frame.kind == XSL_P2P_MSG_TX_FLUFF))
                 xsl_relay_tx(xsl_relay_id(relay), frame.kind,
                              payload, frame.payload_len);
 #endif
