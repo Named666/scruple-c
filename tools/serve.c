@@ -1,0 +1,208 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "store.h"
+#include "p2p_wire.h"
+
+#include <errno.h>
+#include <netdb.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+enum { HEADER_BATCH = 512, LOCATOR_MAX = 64, IO_TIMEOUT_MS = 30000 };
+static volatile sig_atomic_t stopping;
+
+static void stop_server(int signal_number)
+{
+    (void)signal_number;
+    stopping = 1;
+}
+
+static int transfer(int fd, void *buffer, size_t length, int writing)
+{
+    uint8_t *bytes = buffer;
+    while (length) {
+        struct pollfd p = {fd, writing ? POLLOUT : POLLIN, 0};
+        int ready;
+        do { ready = poll(&p, 1, IO_TIMEOUT_MS); } while (ready < 0 && errno == EINTR && !stopping);
+        if (ready <= 0 || !(p.revents & p.events)) return 0;
+        ssize_t n = writing ? send(fd, bytes, length, 0) : recv(fd, bytes, length, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        bytes += (size_t)n;
+        length -= (size_t)n;
+    }
+    return 1;
+}
+
+static int send_frame(int fd, XslNetwork net, uint8_t kind, const uint8_t *payload, size_t length)
+{
+    uint8_t header[XSL_P2P_FRAME_HEADER_SIZE];
+    return xsl_p2p_frame_header_encode(net, kind, length, header, sizeof header) == XSL_P2P_OK &&
+           transfer(fd, header, sizeof header, 1) &&
+           (!length || transfer(fd, (void *)payload, length, 1));
+}
+
+static int send_hello(int fd, XslNetwork net, XslStore *store)
+{
+    XslIndexedHeader tip;
+    uint8_t payload[XSL_P2P_HELLO_FIXED_SIZE];
+    size_t length;
+    if (!xsl_store_tip(store, &tip)) return 0;
+    XslP2pHello hello = {tip.height, {0}, NULL, 0};
+    memcpy(hello.tip, tip.id, sizeof hello.tip);
+    return xsl_p2p_hello_encode(&hello, payload, sizeof payload, &length) == XSL_P2P_OK &&
+           send_frame(fd, net, XSL_P2P_MSG_HELLO, payload, length);
+}
+
+static int send_headers(int fd, XslNetwork net, XslStore *store,
+                        const uint8_t *payload, size_t length)
+{
+    if (length < 2) return 0;
+    size_t count = (size_t)payload[0] | ((size_t)payload[1] << 8);
+    if (count > LOCATOR_MAX || length != 2 + count * XSL_HASH_SIZE) return 0;
+    uint64_t start = 1;
+    for (size_t i = 0; i < count; ++i) {
+        XslIndexedHeader entry;
+        const uint8_t *hash = payload + 2 + i * XSL_HASH_SIZE;
+        if (xsl_store_header(store, hash, &entry)) {
+            XslHash canonical;
+            int found = xsl_store_best_hash_at(store, entry.height, canonical);
+            if (found < 0) return 0;
+            if (found == 1 && !memcmp(canonical, hash, XSL_HASH_SIZE)) {
+                start = entry.height == UINT64_MAX ? UINT64_MAX : entry.height + 1;
+                break;
+            }
+        }
+    }
+    XslIndexedHeader best;
+    if (!xsl_store_best_header(store, &best, NULL)) return 0;
+    uint8_t answer[2 + HEADER_BATCH * XSL_HEADER_SIZE];
+    size_t written = 2;
+    size_t n = 0;
+    while (start <= best.height && n < HEADER_BATCH) {
+        XslHash id;
+        XslIndexedHeader entry;
+        int found = xsl_store_best_hash_at(store, start, id);
+        if (found < 0 || (found == 1 && !xsl_store_header(store, id, &entry))) return 0;
+        if (!found) break;
+        xsl_header_encode(&entry.header, answer + written);
+        written += XSL_HEADER_SIZE;
+        ++n;
+        ++start;
+    }
+    answer[0] = (uint8_t)n;
+    answer[1] = (uint8_t)(n >> 8);
+    return send_frame(fd, net, XSL_P2P_MSG_HEADERS, answer, written);
+}
+
+static int serve_peer(int fd, XslNetwork net, XslStore *store)
+{
+    uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
+    if (!payload) return 0;
+    int handshaken = 0, ok = send_hello(fd, net, store);
+    uint8_t header[XSL_P2P_FRAME_HEADER_SIZE];
+    while (ok && !stopping) {
+        XslP2pFrameHeader frame;
+        if (!transfer(fd, header, sizeof header, 0) ||
+            xsl_p2p_frame_header_decode(net, header, sizeof header, &frame) != XSL_P2P_OK) break;
+        if (frame.payload_len > XSL_P2P_MAX_FRAME_PAYLOAD ||
+            (frame.kind == XSL_P2P_MSG_BLOCK && frame.payload_len > XSL_MAX_BLOCK_BYTES)) break;
+        if (frame.payload_len && !transfer(fd, payload, frame.payload_len, 0)) break;
+        if (frame.kind == XSL_P2P_MSG_HELLO) {
+            XslP2pHello peer;
+            if (xsl_p2p_hello_decode(payload, frame.payload_len, &peer) != XSL_P2P_OK) break;
+            handshaken = 1;
+        } else if (frame.kind == XSL_P2P_MSG_PING) {
+            if (frame.payload_len != 8 || !send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
+        } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_HEADERS) {
+            if (!send_headers(fd, net, store, payload, frame.payload_len)) break;
+        } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_BLOCK) {
+            if (frame.payload_len != XSL_HASH_SIZE) break;
+            uint8_t *block = malloc(XSL_MAX_BLOCK_BYTES);
+            size_t block_len = 0;
+            if (!block) break;
+            int found = xsl_store_block(store, payload, block, XSL_MAX_BLOCK_BYTES, &block_len);
+            ok = found >= 0;
+            if (found == 1) ok = send_frame(fd, net, XSL_P2P_MSG_BLOCK, block, block_len);
+            free(block);
+        } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
+            static const uint8_t empty_peers[2] = {0, 0};
+            if (frame.payload_len || !send_frame(fd, net, XSL_P2P_MSG_PEERS,
+                                                 empty_peers, sizeof empty_peers)) break;
+        }
+    }
+    free(payload);
+    return ok;
+}
+
+static int listen_on(const char *host, const char *service)
+{
+    struct addrinfo hints = {0}, *list = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV;
+    if (getaddrinfo(host, service, &hints, &list) != 0) return -1;
+    int fd = -1;
+    for (struct addrinfo *ai = list; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        int yes = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+        if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(fd, 16) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(list);
+    return fd;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 5) {
+        fprintf(stderr, "Usage: %s mainnet|testnet|devnet CHAIN_DB BIND_ADDRESS PORT\n", argv[0]);
+        return 2;
+    }
+    XslNetwork net;
+    if (!strcmp(argv[1], "mainnet")) net = XSL_MAINNET;
+    else if (!strcmp(argv[1], "testnet")) net = XSL_TESTNET;
+    else if (!strcmp(argv[1], "devnet")) net = XSL_DEVNET;
+    else return 2;
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGINT, stop_server);
+    signal(SIGTERM, stop_server);
+    XslStore *store = NULL;
+    if (xsl_store_open(argv[2], net, &store) != XSL_STORE_OK) {
+        fputs("Could not open chain store.\n", stderr);
+        return 1;
+    }
+    int listener = listen_on(argv[3], argv[4]);
+    if (listener < 0) {
+        fputs("Could not bind P2P listener.\n", stderr);
+        xsl_store_close(store);
+        return 1;
+    }
+    fprintf(stderr, "Serving stored headers and blocks on %s:%s; one peer at a time.\n",
+            argv[3], argv[4]);
+    while (!stopping) {
+        struct pollfd p = {listener, POLLIN, 0};
+        int ready = poll(&p, 1, 500);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0 || !(p.revents & POLLIN)) continue;
+        int peer = accept(listener, NULL, NULL);
+        if (peer < 0) { if (errno == EINTR) continue; break; }
+        (void)serve_peer(peer, net, store);
+        close(peer);
+    }
+    close(listener);
+    xsl_store_close(store);
+    return 0;
+}
+
