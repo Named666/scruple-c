@@ -3,7 +3,8 @@
 
 #include "block.h"
 
-typedef struct XslMempool XslMempool;
+enum { XSL_DEFAULT_MEMPOOL_BYTES = 50000000 };
+#define XSL_DEFAULT_MEMPOOL_TTL_SECONDS UINT64_C(259200)\n\ntypedef struct XslMempool XslMempool;
 
 typedef enum {
     XSL_MEMPOOL_ACCEPTED,
