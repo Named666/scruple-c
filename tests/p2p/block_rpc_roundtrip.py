@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 
+from announce_roundtrip import frame, peer_session, ping_pong
 from follow_roundtrip import following
 from rpc_roundtrip import request, rpc_address
 from sync_roundtrip import node, rpc, wallet, wait_peer
@@ -25,7 +26,7 @@ def main(rust, binary, sync):
                             "--data-dir", str(data), "--blocks", str(blocks), "--to", who],
                            check=True, capture_output=True, timeout=45)
 
-        with node(rust, rust_dir, p2p=True) as (rport, rtoken):
+        with node(rust, rust_dir, p2p=True, txindex=True) as (rport, rtoken):
             peer = wait_peer(rust_dir)
 
             def pull(limit=None):
@@ -40,19 +41,67 @@ def main(rust, binary, sync):
                             "--data-dir", str(rust_dir), "--wallet", str(root / "alice.json"),
                             "--to", bob, "--amount", "0.25", "--coin", "2:0:0"],
                            check=True, capture_output=True, timeout=45)
-            mine(rport, rust_dir, alice, 1)
-            old = [rpc(rport, rtoken, "get_block", height=h) for h in range(5)]
+            pending_ids = rpc(rport, rtoken, "mempool")["txs"]
+            assert len(pending_ids) == 1
+            txid = pending_ids[0]["txid"]
+            pending_tx = rpc(rport, rtoken, "get_tx", txid=txid)
+            assert pending_tx["status"] == "mempool"
+            warm = rpc(rport, rtoken, "get_block", height=3)
             pull()
-            with following(binary, db, [], log, extra=("--rpc", "127.0.0.1:0")):
+
+            def query(port, token, method, **params):
+                body = json.dumps({"method": method, "params": params}).encode()
+                return request("127.0.0.1", port, payload=body, token=token)[:2]
+
+            def deliver(port):
+                with peer_session(port, warm["hash"], height=3) as (publisher, stream):
+                    publisher.sendall(frame(7, bytes.fromhex(pending_tx["raw_hex"])))
+                    ping_pong(publisher, stream)
+
+            disabled = ("transaction not found in mempool; start the node with --txindex "
+                        "to look up confirmed transactions")
+            with following(binary, db, [], log, extra=("--rpc", "127.0.0.1:0")) as (_, port):
+                cport = rpc_address(log)
+                ctoken = (c_dir / ".cookie").read_text().strip()
+                (rust_dir / "unindexed").mkdir()
+                with node(rust, rust_dir / "unindexed") as (uport, utoken):
+                    missing = query(uport, utoken, "get_tx", txid=txid)
+                    assert missing[1] == {"ok": False, "error": disabled}
+                    assert query(cport, ctoken, "get_tx", txid=txid) == missing
+                deliver(port)
+                assert query(cport, ctoken, "get_tx", txid=txid)[1]["result"] == pending_tx
+
+            with following(binary, db, [], log, extra=("--rpc", "127.0.0.1:0", "--txindex")) as (_, port):
                 cport = rpc_address(log)
                 ctoken = (c_dir / ".cookie").read_text().strip()
 
-                def matches(**params):
-                    body = json.dumps({"method": "get_block", "params": params}).encode()
-                    expected = request("127.0.0.1", rport, payload=body, token=rtoken)[:2]
-                    actual = request("127.0.0.1", cport, payload=body, token=ctoken)[:2]
-                    assert actual == expected, (params, actual, expected)
+                def compare(method, **params):
+                    expected = query(rport, rtoken, method, **params)
+                    actual = query(cport, ctoken, method, **params)
+                    assert actual == expected, (method, params, actual, expected)
                     return actual[1]
+
+                def matches(**params):
+                    return compare("get_block", **params)
+
+                deliver(port)
+                assert compare("get_tx", txid=txid.upper())["result"] == pending_tx
+                for args in ({}, {"txid": None}, {"txid": 12}, {"txid": ["x"]},
+                             {"txid": ""}, {"txid": "a"}, {"txid": "zz"},
+                             {"txid": "aa"}, {"txid": "AA"*32}):
+                    assert compare("get_tx", **args)["ok"] is False
+
+                # Keep the C daemon (and its pending entry) alive across the
+                # commit so a mined spend cannot still look pending.
+                mine(rport, rust_dir, alice, 1)
+                old = [rpc(rport, rtoken, "get_block", height=h) for h in range(5)]
+                pull()
+                confirmed = compare("get_tx", txid=txid)["result"]
+                assert confirmed["confirmations"] == 1 and confirmed["status"] == "confirmed"
+                for h, block in enumerate(old):
+                    coinbase = compare("get_tx", txid=block["txids"][0])["result"]
+                    assert coinbase["is_coinbase"] and coinbase["confirmations"] == 5-h
+                    assert not coinbase["inputs"] and coinbase["fee"] == 0
 
                 for h, block in enumerate(old):
                     assert matches(height=h)["result"] == block
@@ -83,6 +132,9 @@ def main(rust, binary, sync):
                 for side in old[2:]:
                     assert matches(hash=side["hash"])["result"] == side
                     assert matches(height=side["height"])["result"]["hash"] != side["hash"]
+                for stale in (txid, old[4]["txids"][0]):
+                    assert compare("get_tx", txid=stale)["ok"] is False
+                assert compare("get_tx", txid=fork[-1]["txids"][0])["result"]["confirmations"] == 1
                 # The spend's coin came from old block 2; that block is now
                 # also a side block. Looking up active height 2 would pick
                 # Bob's coin, even though its OutPoint indices are the same.
@@ -101,7 +153,7 @@ def main(rust, binary, sync):
                         "ok": False, "error": msg}
                 pull()
                 assert matches(height=6)["result"] == pending
-    print("Native block RPC matched Rust for genesis, active and side blocks, selector errors and signed-spend prevouts/fees.")
+    print("Native block RPC matched Rust for genesis, active and side blocks, selector errors and signed-spend prevouts/fees. Transaction RPC matched pending (with and without an index), confirmed and reorg lookups.")
 
 
 if __name__ == "__main__":

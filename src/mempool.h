@@ -58,4 +58,16 @@ size_t xsl_mempool_count(const XslMempool *);
 size_t xsl_mempool_bytes(const XslMempool *);
 int xsl_mempool_get(const XslMempool *, size_t index, XslMempoolTx *);
 
+/* Copy one admitted entry under the caller's pool lock; raw and spent are
+ * owned by the snapshot and valid until cleared. Returns 1, 0 missing, -1 OOM. */
+typedef struct {
+    uint8_t *raw;
+    size_t size;
+    XslUtxo *spent;
+    size_t spent_count;
+    uint64_t fee;
+} XslMempoolSnapshot;
+int xsl_mempool_snapshot(const XslMempool *, const XslHash, XslMempoolSnapshot *);
+void xsl_mempool_snapshot_clear(XslMempoolSnapshot *);
+
 #endif
