@@ -19,7 +19,7 @@ static void print_hex(const uint8_t *p, size_t n)
 
 int main(void)
 {
-    char line[256], mode;
+    char line[256];
     unsigned network, version;
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'F') {
@@ -53,7 +53,6 @@ int main(void)
         } else {
             return 2;
         }
-        (void)mode;
     }
     return ferror(stdin) ? 1 : 0;
 }
