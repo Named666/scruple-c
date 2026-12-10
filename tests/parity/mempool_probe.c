@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "block.h"
 #include "sqi_verify_ref.h"
 #include <stdio.h>
