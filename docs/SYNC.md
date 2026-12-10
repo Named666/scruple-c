@@ -33,7 +33,7 @@ peer ban/scoring policy. Public testnet sync and block relay are unverified.
 ## Isolated mining and relay
 
 After sync, the same C executable can mine one bounded nonce batch and relay
-the block on **loopback devnet only**. Use a disposable v1 payout hash (the
+the block with **devnet or testnet rules over loopback only**. Use a disposable v1 payout hash (the
 64 hex digits after `xsl1:`):
 
 ```sh
@@ -48,7 +48,30 @@ completed, not that a remote node accepted it. The integration test observes
 a separate Rust node independently accepting the new tip, and checks that
 the two UTXO sets still match.
 
+A 32-byte payout hash and a nonce budget are required. You can also give
+a starting nonce and, for fixture runs, a Unix timestamp. The budget is
+1–65,536 hashes per call; exit code 3 means the budget was exhausted,
+not that a new block was committed. At about 30 light-mode hashes/sec, 4,096
+hashes take about 2¼ minutes; measured speed will vary. A fixture timestamp
+still has to satisfy actual wall-clock consensus checks. Mining rejects
+non-loopback addresses before opening a store.
+
+```sh
+python3 tests/p2p/testnet_roundtrip.py /path/to/pinned-rust/scruple build/scruple-c-sync
+```
+
+The testnet fixture starts a fresh Rust node with public peers and DNS disabled,
+relays the first C-mined block, then uses a fresh C store to sync that block and
+mine a second one from its synced tip. Test fixture windows keep CI bounded;
+both candidates are built, hashed and fully validated at runtime.
+
 This is coinbase-only, single-peer and one-shot. Block acceptance may race a
 peer tip update after the refresh. Full transaction selection, in-flight
 mining cancellation, persistent relay, and the public testnet mining gate
 remain open.
+
+For the public-network acceptance gate, use a host with outbound Scruple P2P
+TCP access (the official testnet default port is 28333). Confirm the synced
+tip against another independently connected node before mining and confirm
+peer acceptance of the mined block separately from local storage or a
+successful send. The isolated test is not evidence of public reachability.

@@ -48,13 +48,20 @@ static int open_peer(const char *address, const char *port)
     return fd;
 }
 
-static int number(const char *s, unsigned max, unsigned *out)
+typedef struct {
+    unsigned attempts;
+    uint64_t start_nonce;
+    uint64_t fixture_time;
+    int fixed_clock;
+} MineBudget;
+
+static int number(const char *s, uint64_t max, uint64_t *out)
 {
     if (!*s || strspn(s, "0123456789") != strlen(s)) return 0;
     errno = 0;
-    unsigned long v = strtoul(s, NULL, 10);
+    uintmax_t v = strtoumax(s, NULL, 10);
     if (errno || v > max) return 0;
-    *out = (unsigned)v;
+    *out = (uint64_t)v;
     return 1;
 }
 
@@ -91,7 +98,7 @@ static int active_ready(XslStore *store, XslIndexedHeader *tip)
 }
 
 static int mine_once(XslNetwork net, XslStore *store, XslProof *proof,
-                     const char *address, const char *port, const XslHash payout, unsigned limit,
+                     const char *address, const char *port, const XslHash payout, const MineBudget *budget,
                      const XslSyncProgress *initial)
 {
     XslIndexedHeader parent, current, mined;
@@ -104,10 +111,18 @@ static int mine_once(XslNetwork net, XslStore *store, XslProof *proof,
     uint8_t raw[XSL_COINBASE_TEMPLATE_MAX];
     XslHeaderContext ready;
     size_t len = now < 0 ? 0 : xsl_prepare_coinbase_template(net, &parent, xsl_store_header,
-                store, (uint64_t)now, 1, payout, raw, &ready);
+                store, budget->fixed_clock ? budget->fixture_time : (uint64_t)now, 1, payout, raw, &ready);
     if (!len) { fputs("Could not build a contextual template.\n", stderr); return 1; }
+    XslHeader candidate = ready.entry.header;
+    if (budget->fixed_clock && xsl_check_header_context(net, &candidate, (uint64_t)now,
+                                         xsl_store_header, store, &ready) != XSL_HEADER_OK) {
+        fputs("Fixture timestamp fails the current wall-clock consensus rules.\n", stderr);
+        return 1;
+    }
+    candidate.nonce = budget->start_nonce;
+    xsl_header_encode(&candidate, raw);
     XslHash id;
-    XslMineStatus solved = xsl_mine_block(proof, ready.seed, raw, len, limit, id);
+    XslMineStatus solved = xsl_mine_block(proof, ready.seed, raw, len, budget->attempts, id);
     if (solved == XSL_MINE_EXHAUSTED) { puts("nonce budget exhausted"); return 3; }
     if (solved != XSL_MINE_FOUND) { fputs("Mining failed.\n", stderr); return 1; }
 
@@ -148,25 +163,30 @@ done:
 
 int main(int argc, char **argv)
 {
-    unsigned port, limit = XSL_SYNC_MAX_BODIES, nonce_limit = 0;
+    uint64_t port, limit = XSL_SYNC_MAX_BODIES, attempts = 0;
     XslHash payout;
-    int mining = argc == 8 && !strcmp(argv[5], "--mine-once");
+    MineBudget budget = {0};
+    int mining = argc >= 8 && argc <= 10 && !strcmp(argv[5], "--mine-once");
     XslNetwork net;
     if (argc < 5 || (argc > 6 && !mining) || !number(argv[4], 65535, &port) || !port ||
         (argc == 6 && !number(argv[5], XSL_SYNC_MAX_BODIES, &limit)) ||
-        (mining && (!read_hash(argv[6], payout) || !number(argv[7], 8192, &nonce_limit) || !nonce_limit))) {
+        (mining && (!read_hash(argv[6], payout) || !number(argv[7], 65536, &attempts) || !attempts ||
+                    (argc >= 9 && !number(argv[8], UINT64_MAX - (attempts - 1), &budget.start_nonce)) ||
+                    (argc == 10 && !number(argv[9], UINT64_MAX, &budget.fixture_time))))) {
         fputs("Usage: scruple-c-sync devnet|testnet CHAIN_DB IP PORT [MAX_BODIES]\n"
-              "       scruple-c-sync devnet CHAIN_DB LOOPBACK PORT --mine-once PAYOUT_HASH MAX_NONCES\n", stderr);
+              "       scruple-c-sync devnet|testnet CHAIN_DB LOOPBACK PORT --mine-once"
+              " PAYOUT_HASH MAX_NONCES [START_NONCE [FIXTURE_TIME]]\n", stderr);
         return 2;
     }
     if (!strcmp(argv[1], "devnet")) net = XSL_DEVNET;
     else if (!strcmp(argv[1], "testnet")) net = XSL_TESTNET;
     else return 2;
-    if (mining && (net != XSL_DEVNET ||
-                   (strcmp(argv[3], "127.0.0.1") && strcmp(argv[3], "::1")))) {
-        fputs("Mining and relay are enabled only for isolated loopback devnet.\n", stderr);
+    if (mining && strcmp(argv[3], "127.0.0.1") && strcmp(argv[3], "::1")) {
+        fputs("Mining and relay are enabled only for isolated loopback.\n", stderr);
         return 2;
     }
+    budget.attempts = (unsigned)attempts;
+    budget.fixed_clock = argc == 10;
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
     XslStore *store = NULL;
     XslStoreStatus opened = xsl_store_open(argv[2], net, &store);
@@ -185,7 +205,7 @@ int main(int argc, char **argv)
         };
         XslSyncProgress progress;
         XslSyncStatus status = xsl_peer_sync(fd, net, store, proof,
-                                             xsl_verify_signature_reference, NULL, limit, &progress);
+                                             xsl_verify_signature_reference, NULL, (unsigned)limit, &progress);
         XslIndexedHeader tip, best;
         if (status == XSL_SYNC_AT_PEER_END || status == XSL_SYNC_MORE) {
             if (xsl_store_tip(store, &tip) && xsl_store_best_header(store, &best, NULL)) {
@@ -198,7 +218,7 @@ int main(int argc, char **argv)
         close(fd);
         if (mining && result == 0) {
             if (status == XSL_SYNC_AT_PEER_END)
-                result = mine_once(net, store, proof, argv[3], argv[4], payout, nonce_limit, &progress);
+                result = mine_once(net, store, proof, argv[3], argv[4], payout, &budget, &progress);
             else {
                 fputs("Finish syncing before mining.\n", stderr);
                 result = 1;
