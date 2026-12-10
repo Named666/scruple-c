@@ -61,6 +61,16 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(hex::encode(out));
     }
+    if mode == "wallet_hd_seed" {
+        let mut parts = input.split(':');
+        let master: [u8; 64] = hex::decode(parts.next().unwrap()).unwrap().try_into().unwrap();
+        let account: u32 = parts.next().unwrap().parse().unwrap();
+        let index: u32 = parts.next().unwrap().parse().unwrap();
+        assert!(parts.next().is_none());
+        let single = scruple::crypto::derive_child_seed(&master, index);
+        let multi = scruple::crypto::derive_multisig_child_seed(&master, account, index);
+        return Ok(format!("{} {}", hex::encode(single), hex::encode(multi)));
+    }
     if mode == "sqi_key_seed" {
         let seed: [u8; 32] = hex::decode(input).unwrap().try_into().unwrap();
         let (pk, _) = scruple::crypto::generate_keypair_from_seed(seed);
