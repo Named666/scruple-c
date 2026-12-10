@@ -54,6 +54,8 @@ jobs:
           export SQISIGN_LIBRARY="$PWD/sqisign-ref/build/src/libsqisign_p324_3.so"
           export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
           ./nob signature-probe
+          ./nob mempool-probe
+          python3 tests/parity/compare_mempool.py build/mempool-probe upstream/target/release/examples/c_parity_oracle
           ./nob wallet-sqi
           python3 tests/parity/compare_wallet_sqi.py build/wallet-sqi-probe build/wallet-sqi-verify upstream/target/release/examples/c_parity_oracle
           ./nob body-native-probe
