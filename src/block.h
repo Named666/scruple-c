@@ -13,6 +13,7 @@ typedef struct {
 } XslUtxo;
 
 typedef struct XslBlockDelta XslBlockDelta;
+typedef struct XslMempoolCheck XslMempoolCheck;
 typedef enum {
     XSL_BLOCK_OK, XSL_BLOCK_WIRE, XSL_BLOCK_SIZE, XSL_BLOCK_HEADER, XSL_BLOCK_MERKLE,
     XSL_BLOCK_COINBASE, XSL_BLOCK_TX_RULE, XSL_BLOCK_DUPLICATE_TX,
@@ -40,6 +41,13 @@ XslBlockStatus xsl_check_block_body_commitment(const uint8_t *, size_t, const Xs
 XslBlockStatus xsl_validate_mempool_tx(XslNetwork, const uint8_t *, size_t,
                                       uint64_t next_height, XslUtxoLookup, void *,
                                       XslVerifySignature, void *, XslBlockDelta **);
+XslBlockStatus xsl_mempool_check_preflight(XslNetwork, const uint8_t *, size_t,
+                                           uint64_t next_height, XslUtxoLookup, void *,
+                                           XslMempoolCheck **);
+XslBlockStatus xsl_mempool_check_verify(XslMempoolCheck *, XslVerifySignature, void *);
+const XslBlockDelta *xsl_mempool_check_delta(const XslMempoolCheck *);
+const XslUtxo *xsl_mempool_check_spent(const XslMempoolCheck *, size_t *);
+void xsl_mempool_check_free(XslMempoolCheck *);
 
 /* Validate body against an already accepted header ID and its parent-state UTXOs.
  * Does not validate header ancestry or proof, write state, or decide whether
