@@ -14,10 +14,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { HEADER_BATCH = 512, LOCATOR_MAX = 64, IO_TIMEOUT_MS = 30000 };
+enum { RATE_WINDOW_SECONDS = 10, GET_HEADERS_LIMIT = 32, GET_BLOCK_LIMIT = 512,
+       GET_PEERS_LIMIT = 8 };
 static volatile sig_atomic_t stopping;
+
+typedef struct {
+    time_t start;
+    unsigned get_headers, get_block, get_peers;
+} RequestWindow;
 
 static void stop_server(int signal_number)
 {
@@ -103,11 +111,38 @@ static int send_headers(int fd, XslNetwork net, XslStore *store,
     return send_frame(fd, net, XSL_P2P_MSG_HEADERS, answer, written);
 }
 
+static int take_request(RequestWindow *window, uint8_t kind)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    if (!window->start || now.tv_sec - window->start >= RATE_WINDOW_SECONDS) {
+        window->start = now.tv_sec;
+        window->get_headers = 0;
+        window->get_block = 0;
+        window->get_peers = 0;
+    }
+    unsigned *count, limit;
+    if (kind == XSL_P2P_MSG_GET_HEADERS) {
+        count = &window->get_headers;
+        limit = GET_HEADERS_LIMIT;
+    } else if (kind == XSL_P2P_MSG_GET_BLOCK) {
+        count = &window->get_block;
+        limit = GET_BLOCK_LIMIT;
+    } else {
+        count = &window->get_peers;
+        limit = GET_PEERS_LIMIT;
+    }
+    if (*count >= limit) return 0;
+    ++*count;
+    return 1;
+}
+
 static int serve_peer(int fd, XslNetwork net, XslStore *store)
 {
     uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
     if (!payload) return 0;
     int handshaken = 0, ok = send_hello(fd, net, store);
+    RequestWindow window = {0};
     uint8_t header[XSL_P2P_FRAME_HEADER_SIZE];
     while (ok && !stopping) {
         XslP2pFrameHeader frame;
@@ -123,9 +158,14 @@ static int serve_peer(int fd, XslNetwork net, XslStore *store)
         } else if (frame.kind == XSL_P2P_MSG_PING) {
             if (frame.payload_len != 8 || !send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_HEADERS) {
+            if (frame.payload_len < 2) break;
+            size_t n = (size_t)payload[0] | ((size_t)payload[1] << 8);
+            if (n > LOCATOR_MAX || frame.payload_len != 2 + n * XSL_HASH_SIZE) break;
+            if (!take_request(&window, frame.kind)) continue;
             if (!send_headers(fd, net, store, payload, frame.payload_len)) break;
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_BLOCK) {
             if (frame.payload_len != XSL_HASH_SIZE) break;
+            if (!take_request(&window, frame.kind)) continue;
             uint8_t *block = malloc(XSL_MAX_BLOCK_BYTES);
             size_t block_len = 0;
             if (!block) break;
@@ -134,9 +174,10 @@ static int serve_peer(int fd, XslNetwork net, XslStore *store)
             if (found == 1) ok = send_frame(fd, net, XSL_P2P_MSG_BLOCK, block, block_len);
             free(block);
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
+            if (frame.payload_len) break;
+            if (!take_request(&window, frame.kind)) continue;
             static const uint8_t empty_peers[2] = {0, 0};
-            if (frame.payload_len || !send_frame(fd, net, XSL_P2P_MSG_PEERS,
-                                                 empty_peers, sizeof empty_peers)) break;
+            if (!send_frame(fd, net, XSL_P2P_MSG_PEERS, empty_peers, sizeof empty_peers)) break;
         }
     }
     free(payload);
