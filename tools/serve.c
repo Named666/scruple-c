@@ -777,8 +777,8 @@ int main(int argc, char **argv)
     else return 2;
     const char *external_addr = NULL;
     int txindex = 0;
-    size_t peer_count = 0;
 #ifndef XSL_FOLLOW_ENABLED
+    size_t peer_count = 0;
     const char *peers[PEERS_MAX];
 #endif
     for (int i = 5; i < argc; ++i) {
