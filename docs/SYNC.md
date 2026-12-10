@@ -26,8 +26,9 @@ missing bodies. It does **not** establish the global network tip.
 
 The loopback integration test fetches five Rust blocks including a signed
 spend, exits and resumes from disk between batches, and compares the full
-UTXO set with Rust. The outbound invocation is one-shot. For a combined
-process see [persistent local node](#persistent-local-node). Public testnet sync and block relay are unverified.
+UTXO set with Rust. The command does not listen, discover peers, serve blocks,
+relay transactions, manage persistent peer pools, or implement Rust
+peer ban/scoring policy. Public testnet sync and block relay are unverified.
 
 ## Isolated mining and relay
 
@@ -118,33 +119,3 @@ This development step exposes only already stored chain data. It does not yet
 validate inbound blocks, accept or relay transactions, dial discovered peers,
 discover peers automatically, score or ban peers, or persist peer health/ban
 metadata. The existing outbound `sync` command remains separate.
-
-## Persistent local node
-
-Build with the same native RandomX, SQIsign and SQLite inputs as the sync
-command. Run one process that both follows configured peers and serves its
-committed chain:
-
-```sh
-./nob node
-build/scruple-c-node devnet chain.sqlite3 127.0.0.1 18333 \
-  --sync-peer 127.0.0.1:18334 --sync-peer 127.0.0.1:18335
-```
-
-Specify one to eight explicit loopback endpoints (use brackets for IPv6).
-The listener and outbound peer list are loopback-only on devnet and testnet;
-no gossip-supplied address is dialed. Use listener port `0` to pick a free
-one and read the actual port from the startup log. The existing concurrent
-serving limits apply. Header replies use one SQLite read snapshot, and
-block lookup searches active and side storage in one query, so a concurrent
-chain change cannot mix parts of two committed views within a reply.
-
-One background writer rotates between due peers using bounded sync rounds.
-It retries immediately on startup, after one second when more work remains,
-or after five seconds on a peer with no more work. Failed rounds back off
-for 30, 60, 120, 240, then 480 seconds, borrowing the failed-dial schedule
-from Rust v0.0.6. This is a polling implementation, not a port of Rust's
-long-lived outbound sessions, discovery, bans, or relay. The same process
-keeps serving its last validated tip when all outbound peers are offline.
-Mining still runs separately; authenticated RPC and transaction relay remain
-unimplemented.
