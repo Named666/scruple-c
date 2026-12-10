@@ -87,9 +87,11 @@ int main(void)
         if (first == XSL_MEMPOOL_ACCEPTED || first == XSL_MEMPOOL_ALREADY_KNOWN)
             second = xsl_mempool_add(pool, tx, len, 2, 101,
                 lookup, &f, xsl_verify_signature_reference, NULL, &pool_validation, id, &pool_fee);
-        printf("%s %s %u %u %u %zu %llu\n", name, status_name(status),
+        size_t expired = xsl_mempool_prune_expired(pool, 86500);
+        printf("%s %s %u %u %u %zu %llu %zu %u\n", name, status_name(status),
             (unsigned)first, (unsigned)second, (unsigned)xsl_mempool_count(pool),
-            xsl_mempool_bytes(pool), (unsigned long long)pool_fee);
+            xsl_mempool_bytes(pool), (unsigned long long)pool_fee, expired,
+            (unsigned)xsl_mempool_count(pool));
         xsl_mempool_free(pool);
         xsl_block_delta_free(delta);
     }
