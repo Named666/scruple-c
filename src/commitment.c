@@ -36,6 +36,14 @@ static void ids(const uint8_t *data, size_t body_len, size_t len, XslTxIds *out)
     hash("scruple-wtxid-v1", data, len, out->wtxid);
 }
 
+void xsl_rbf_shrink_sighash(const XslHash old_txid, const XslHash new_txid, XslHash out)
+{
+    uint8_t ids[2 * XSL_HASH_SIZE];
+    memcpy(ids, old_txid, XSL_HASH_SIZE);
+    memcpy(ids + XSL_HASH_SIZE, new_txid, XSL_HASH_SIZE);
+    hash("scruple-rbf-shrink-v1", ids, sizeof ids, out);
+}
+
 void xsl_header_id(const XslHeader *header, XslHash out)
 {
     uint8_t bytes[XSL_HEADER_SIZE];

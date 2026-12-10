@@ -9,6 +9,8 @@ typedef struct { XslHash txid, wtxid; } XslTxIds;
 typedef enum { XSL_MAINNET, XSL_TESTNET, XSL_DEVNET } XslNetwork;
 enum { XSL_GENESIS_SIZE = 126 };
 
+/* Off-chain authorization message for a specific old/replacement txid pair. */
+void xsl_rbf_shrink_sighash(const XslHash old_txid, const XslHash new_txid, XslHash out);
 void xsl_header_id(const XslHeader *, XslHash out);
 
 /* Compute commitments to canonical wire bytes, without checking consensus.

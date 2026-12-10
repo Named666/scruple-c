@@ -270,6 +270,27 @@ static XslWireStatus run(const char *mode, char *value)
         }
         return s;
     }
+    if (!strcmp(mode, "bump")) {
+        XslTxBumpWire bump;
+        s = xsl_tx_bump_inspect(data, len, &bump);
+        if (s == XSL_WIRE_OK) {
+            XslTxIds txids;
+            if (xsl_tx_ids(data, bump.tx_len, &txids) != XSL_WIRE_OK) return XSL_WIRE_BOUNDS;
+            printf("%zu %zu ", bump.tx_len, bump.proof_count);
+            hex(txids.txid, sizeof txids.txid);
+            for (size_t i = 0; i < bump.proof_count; ++i) {
+                XslRbfShrinkProof *p = &bump.proofs[i];
+                xsl_rbf_shrink_sighash(p->old_txid, txids.txid, id);
+                putchar(' ');
+                hex(p->old_txid, sizeof p->old_txid);
+                putchar(':');
+                hex(id, sizeof id);
+                putchar(':');
+                hex(p->auth, p->auth_len);
+            }
+        }
+        return s;
+    }
     if (!strcmp(mode, "tx")) {
         XslTxIds tx;
         s = xsl_tx_ids(data, len, &tx);

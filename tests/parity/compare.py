@@ -46,6 +46,31 @@ def fixtures():
         yield mode, case[:rng.randrange(len(case))]
 
 
+def bump_fixtures():
+    rng = random.Random(0x524246)
+    # Canonical wire only; these zero signatures intentionally prove nothing.
+    single = b"\x01" + bytes(83 + 176)
+    multi = b"\x02\x02\x03" + b"".join(bytes([i]) * 83 for i in range(3))
+    multi += b"\x02\x00" + bytes(176) + b"\x02" + bytes(176)
+    tx = b"\x00\x01\x09\x00\x01\x01\x01" + rng.randbytes(32) + encode(9000) + b"\x01" + single
+    proofs = [rng.randbytes(32) + auth for auth in (single, multi, single, multi)]
+    bundles = [tx + bytes([n]) + b"".join(proofs[:n]) for n in range(5)]
+    for bundle in bundles:
+        yield "bump", bundle
+        yield "bump", bundle + b"\x00"
+        for i in range(len(bundle)):
+            yield "bump", bundle[:i]
+    for count in (b"\x05", b"\xff" * 10, b"\x80\x00"):
+        yield "bump", tx + count
+    for bad_auth in (b"\x03", b"\x02\x00\x01", multi[:-177] + b"\x00" + multi[-176:]):
+        yield "bump", tx + b"\x01" + bytes(32) + bad_auth
+    for _ in range(80):
+        bundle = bytearray(rng.choice(bundles))
+        for _ in range(rng.randrange(1, 5)):
+            bundle[rng.randrange(len(bundle))] = rng.randrange(256)
+        yield "bump", bundle
+
+
 def difficulty_fixtures():
     rng = random.Random(0x2048)
     edge_bits = [0, 0x01010000, 0x01800000, 0x01000100, 0x03000001,
@@ -103,8 +128,11 @@ def run(executable, inputs):
 def main():
     c, rust = sys.argv[1:]
     cases = ["genesis 0", "genesis 1", "genesis 2"]
-    cases += [f"{mode} {raw.hex()}" for corpus in (fixtures, difficulty_fixtures, sighash_fixtures)
+    cases += [f"{mode} {raw.hex()}" for corpus in (fixtures, difficulty_fixtures, sighash_fixtures, bump_fixtures)
               for mode, raw in corpus()]
+    [signed] = run(rust, "rbf_signed_fixture fixture\n")
+    old, bump = signed.split()
+    cases.extend([f"tx {old}", f"bump {bump}"])
     initial = run(rust, "\n".join(cases[:3]) + "\n")
     for line in initial:
         genesis = line.split()[0]
