@@ -34,6 +34,10 @@ int xsl_store_peers(XslStore *, char (*out)[129], size_t capacity, size_t *count
 /* Returns 1 if this address hash has appeared in an active-chain output, 0 if
  * unseen, and -1 on storage or decode failure. */
 int xsl_store_seen_address(XslStore *, const XslHash address_hash);
+/* Copy unspent outputs for an address hash. `count` is the number copied;
+ * returns 1 on success and 0 on storage/format failure. */
+int xsl_store_address_utxos(XslStore *, const XslHash address_hash,
+                            XslUtxo *out, size_t capacity, size_t *count);
 /* Missing bodies along the best header path, earliest first. Writes at most
  * capacity IDs, with count zero if the query fails. */
 int xsl_store_missing_bodies(XslStore *, XslHash *ids, size_t capacity, size_t *count);
