@@ -70,11 +70,40 @@ peer tip update after the refresh. Full transaction selection, in-flight
 mining cancellation, persistent relay, and the public testnet mining gate
 remain open.
 
-For the public-network acceptance gate, use a host with outbound Scruple P2P
-TCP access (the official testnet default port is 28333). Confirm the synced
-tip against another independently connected node before mining and confirm
-peer acceptance of the mined block separately from local storage or a
-successful send. The isolated test is not evidence of public reachability.
+## Bounded testnet mining with a second peer
+
+`--mine-testnet-once` is an explicit testnet-only command; it does not relax
+the loopback guard on `--mine-once`. It uses real wall time and an OS-random
+starting nonce, with a range of 1–65,536 hashes. There are no clock/nonce
+overrides. Give it two separate testnet nodes that can relay blocks to one
+another, preferably run by different operators. Use numeric IPv4 or IPv6
+addresses (pass a raw IPv6 literal without brackets). The same endpoint
+cannot be specified twice, but that alone does not prove independence.
+
+```sh
+build/scruple-c-sync testnet chain.sqlite3 "$RELAY_IP" "$RELAY_PORT" \
+  --mine-testnet-once "$PAYOUT_HASH" 8192 "$OBSERVER_IP" "$OBSERVER_PORT"
+```
+
+First bring the C database up to date; the one-shot initial sync downloads
+at most 512 bodies. Both peers must advertise the locally validated active
+tip, with no higher-work pending headers. C checks again after solving and
+refuses to relay stale work. The coinbase-only block is validated and stored
+by C, and sent only to the relay. No Rust RPC or wallet service is used.
+`announced` means the write completed. `observer-tip HEIGHT HASH` means a fresh
+HELLO from the second peer reported the exact block as its active tip.
+Exit 3 is a spent nonce budget. Exit 4 means the block was stored and sent
+but the observer didn't report that exact tip in the bounded observation
+window. It is not a rejection: the observer might be behind or already ahead.
+Verify acceptance against the independent node's active chain by height,
+not by asking whether it has the block body. Tip claims are not authenticated.
+
+`tests/p2p/testnet_observer_roundtrip.py` runs the production command with
+two separate pinned Rust daemons and checks exact active-chain adoption and
+UTXOs via their local authenticated RPC. It also checks wrong-network,
+duplicate endpoint, forbidden override, and stale observer cases. Real public
+testnet sync and mining remain unverified. Continuous mining, mempool-selected
+templates, cancellation during work, and daemon mining controls are separate gaps.
 
 ## Inbound header and block serving
 

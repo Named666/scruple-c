@@ -41,6 +41,10 @@ XslSyncStatus xsl_peer_sync(int fd, XslNetwork, XslStore *, XslProof *,
                             XslVerifySignature, void *, unsigned body_limit,
                             XslSyncProgress *);
 
+/* Exchange only HELLO on a fresh connection; reports a peer's active-tip
+ * claim, not proof of acceptance or validated chain data. */
+XslSyncStatus xsl_peer_read_tip(int fd, XslNetwork, XslStore *, XslSyncProgress *);
+
 /* Send a locally validated, committed full block on the negotiated session.
  * A successful TCP write is not a peer acceptance acknowledgement. */
 int xsl_peer_announce_block(int fd, XslNetwork, const uint8_t *, size_t);
