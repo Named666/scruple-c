@@ -34,20 +34,24 @@ def main():
             )
     print(f"C and Rust BIP39 English codec match ({len(vectors)} vectors).")
 
-    phrase = c_rows[0].rsplit(" ", 1)[0]
     passphrases = ["", "TREZOR", "é", "e\u0301", "ＴＲＥＺＯＲ"]
-    phrases = [phrase, "  " + phrase.replace(" ", "\u00a0") + "  ",
-               " ".join(word.translate(str.maketrans(
-                   "abcdefghijklmnopqrstuvwxyz", "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ"))
-                        for word in phrase.split())]
+    phrases = [c_rows[i * 4].rsplit(" ", 1)[0] for i in range(5)]
+    phrase = phrases[-1]
+    phrases.extend([
+        "  " + phrase.replace(" ", "\u00a0") + "  ",
+        " ".join(word.translate(str.maketrans(
+            "abcdefghijklmnopqrstuvwxyz", "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ"))
+                 for word in phrase.split()),
+    ])
     pairs = [(phr, pwd) for phr in phrases for pwd in passphrases]
     c_seeds = run(seed_probe, [f"{phr}|{pwd}" for phr, pwd in pairs])
     rust_seeds = run(rust, [f"wallet_bip39_seed {phr}|{pwd}" for phr, pwd in pairs])
     if c_seeds != rust_seeds:
         raise RuntimeError(f"BIP39 NFKD seed mismatch: C={c_seeds}, Rust={rust_seeds}")
-    if c_seeds[2] != c_seeds[3]:
+    n = len(passphrases)
+    if c_seeds[4*n+2] != c_seeds[4*n+3]:
         raise RuntimeError("canonically equivalent Unicode passphrases produced different seeds")
-    if c_seeds[0] != c_seeds[len(passphrases)] or c_seeds[0] != c_seeds[2*len(passphrases)]:
+    if c_seeds[4*n] != c_seeds[5*n] or c_seeds[4*n] != c_seeds[6*n]:
         raise RuntimeError("NFKD-equivalent mnemonic phrases produced different seeds")
     print(f"C and Rust BIP39 NFKD seed derivation match ({len(pairs)} vectors).")
 
