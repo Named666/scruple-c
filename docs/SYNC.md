@@ -143,14 +143,17 @@ disables the built-ins, and repeatable `--seed HOST:PORT` supplies explicit
 bootstrap names or IPs even when built-ins are disabled. Seed slots are not
 rotated or reclaimed yet. An explicit `--external-addr IP:PORT` is included in
 outbound and inbound HELLO messages; it must be a numeric address, with
-brackets around IPv6. The node does not yet dial addresses received in peer
-gossip. Use listener port `0` to pick a free one and read the actual port from
-the startup log. The existing concurrent serving limits apply. Header replies use one SQLite
-read snapshot, and block lookup searches active and side storage in one query,
-so a concurrent chain change cannot mix parts of two committed views within a
-reply.
+brackets around IPv6. The node requests peer lists at handshake and every 30
+seconds, stores valid numeric addresses in SQLite, and dials learned addresses
+when an outbound slot is available. Saved peer hints are retried after restart;
+configured peers take precedence. Candidate selection is still first-seen and
+slots are not reclaimed or re-ranked. Use listener port `0` to pick a free
+one and read the actual port from the startup log. The existing concurrent
+serving limits apply. Header replies use one SQLite read snapshot, and block
+lookup searches active and side storage in one query, so a concurrent chain
+change cannot mix parts of two committed views within a reply.
 
-Each configured endpoint has one persistent outbound session; it negotiates
+Each active outbound endpoint has one persistent session; it negotiates
 HELLO, requests headers, and downloads missing bodies on that same socket.
 After catch-up it stays connected and receives live block and transaction
 announcements while also answering peer requests. An idle connection uses
@@ -159,7 +162,10 @@ dials back off for 30, 60, 120, 240, then 480 seconds; successful negotiation
 resets that schedule. Every 15 seconds the node checks for missed headers on
 outbound sockets and up-to-date inbound sockets, and checks for missing bodies
 within the peer's verified range. It keeps the original socket and doesn't
-overlap header requests. Gossip-driven peer discovery, peer scoring, and bans remain unimplemented.
+overlap header requests. Peer gossip is compared with pinned Rust in the
+loopback fixture, including learning a second peer and restoring the saved
+peer book after C restarts. Rust-equivalent seed-slot rotation, peer scoring,
+bans and public-network policy remain unimplemented.
 The node still serves its last validated tip when all peers are offline.
 Mining still runs separately; authenticated RPC remains unimplemented. Mainnet daemon mode remains disabled pending the public-testnet acceptance gate.
 
