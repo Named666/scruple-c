@@ -22,6 +22,7 @@ int main(int argc, char **argv)
     bool headers = strcmp(task, "header-probe") == 0;
     bool bodies = strcmp(task, "body-probe") == 0;
     bool wallet = strcmp(task, "wallet-crypto") == 0;
+    bool wallet_sqi = strcmp(task, "wallet-sqi") == 0;
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
@@ -51,8 +52,8 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -65,6 +66,20 @@ int main(int argc, char **argv)
         nob_cmd_append(&cmd, "src/wallet_crypto.c", "-lcrypto");
         if (separate) nob_cmd_append(&cmd, "-largon2");
         nob_cmd_append(&cmd, "-o", "build/libwallet_crypto.so");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
+    if (wallet_sqi) {
+        const char *sqi_include = getenv("SQISIGN_INCLUDE_DIR");
+        const char *sqi_library = getenv("SQISIGN_LIBRARY");
+        if (!sqi_include || !sqi_library) {
+            nob_log(NOB_ERROR, "wallet-sqi requires SQISIGN_INCLUDE_DIR and SQISIGN_LIBRARY from a pinned ENABLE_SIGN=ON p324_3 build");
+            return 2;
+        }
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC",
+                       "-DSQISIGN_VARIANT=p324_3", "-DSQISIGN_BUILD_TYPE_REF",
+                       "-Isrc", "-I", sqi_include, "src/wallet_sqi.c", sqi_library,
+                       "-o", "build/libwallet_sqi.so");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     const char *sources[] = {
