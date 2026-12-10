@@ -682,6 +682,39 @@ int xsl_mempool_visit_outputs(const XslMempool *pool, uint64_t now, uint64_t nex
     return 1;
 }
 
+static int compare_entries_by_txid(const void *a, const void *b)
+{
+    const Entry *const *left = a, *const *right = b;
+    return memcmp((*left)->txid, (*right)->txid, XSL_HASH_SIZE);
+}
+
+int xsl_mempool_visit_history(const XslMempool *pool, uint64_t now, uint64_t next_height,
+                              XslUtxoLookup lookup, void *view,
+                              XslMempoolHistoryVisitor visit, void *context)
+{
+    const XslNetworkParams *params = xsl_network_params(pool->network);
+    if (!params) return 0;
+    if (!pool->len) return 1;
+    if (pool->len > SIZE_MAX / sizeof(Entry *)) return 0;
+    const Entry **entries = malloc(pool->len * sizeof *entries);
+    if (!entries) return 0;
+    for (size_t i = 0; i < pool->len; ++i) entries[i] = &pool->entries[i];
+    qsort(entries, pool->len, sizeof *entries, compare_entries_by_txid);
+    int ok = 1;
+    for (size_t i = 0; i < pool->len; ++i) {
+        const Entry *e = entries[i];
+        size_t n;
+        int valid = current_entry(pool, e, now, next_height, params->coinbase_maturity, lookup, view, &n);
+        if (valid < 0) { ok = 0; break; }
+        if (!valid) continue;
+        const XslUtxo *spent = xsl_block_spent(e->delta, &n);
+        int action = visit(context, e->bytes, e->size, spent, n);
+        if (action <= 0) { ok = action == 0; break; }
+    }
+    free(entries);
+    return ok;
+}
+
 int xsl_mempool_summarize(const XslMempool *pool, uint64_t now, uint64_t next_height,
                           XslUtxoLookup lookup, void *view, XslMempoolSummary **rows,
                           size_t *count, size_t *bytes)

@@ -184,8 +184,10 @@ static int params_object(Json *j, XslRpcParams *params)
     if (take(j, '}')) return 1;
     do {
         ws(j);
-        char key[16];
-        if (!string(j, key, sizeof key)) return 0;
+        char key[32];
+        size_t key_len;
+        if (!string_with_size(j, key, sizeof key, &key_len)) return 0;
+        if (key_len >= sizeof key || strlen(key) != key_len) key[0] = 0;
         ws(j);
         if (!take(j, ':')) return 0;
         ws(j);
@@ -215,6 +217,14 @@ static int params_object(Json *j, XslRpcParams *params)
             }
         } else if (!strcmp(key, "tx_hex")) {
             params->tx_hex = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
+        } else if (!strcmp(key, "include_mempool")) {
+            params->include_mempool_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
+                                           type == BOOLEAN ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            params->include_mempool = type == BOOLEAN && *start == 't';
+        } else if (!strcmp(key, "limit")) {
+            params->limit_type = unsigned_field(type, start, j->p, &params->limit);
+        } else if (!strcmp(key, "offset")) {
+            params->offset_type = unsigned_field(type, start, j->p, &params->offset);
         } else if (!strcmp(key, "addr_hashes")) {
             params->addr_hashes_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
                                        type == ARRAY ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
@@ -310,5 +320,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "get_block_template")) return XSL_RPC_JSON_GET_BLOCK_TEMPLATE;
     if (!strcmp(method, "seen_addresses")) return XSL_RPC_JSON_SEEN_ADDRESSES;
     if (!strcmp(method, "utxos")) return XSL_RPC_JSON_UTXOS;
+    if (!strcmp(method, "address_history")) return XSL_RPC_JSON_ADDRESS_HISTORY;
     return XSL_RPC_JSON_UNKNOWN;
 }

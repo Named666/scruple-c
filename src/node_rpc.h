@@ -17,6 +17,7 @@ typedef const char *(*XslRpcSubmitBlock)(XslNetwork, XslStore *, XslProof **,
                                           XslIndexedHeader *, int *);
 
 typedef struct { XslHash hash; int seen; } XslRpcAddress;
+typedef int (*XslRpcPoolHistory)(XslStore *, uint64_t, XslMempoolHistoryVisitor, void *);
 typedef int (*XslRpcSeenPool)(XslStore *, uint64_t, XslRpcAddress *, size_t);
 
 /* Read the pool and construct a canonical candidate under the worker's active snapshot. */
@@ -29,7 +30,8 @@ typedef size_t (*XslRpcTemplate)(XslNetwork, XslStore *, const XslIndexedHeader 
  * SQLite handle and invokes read_pool within a committed read snapshot. */
 XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const char *port,
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcSubmitTx,
-                      XslRpcSubmitBlock, XslRpcTemplate, XslRpcSeenPool, char bound_port[6]);
+                      XslRpcSubmitBlock, XslRpcTemplate, XslRpcSeenPool, XslRpcPoolHistory,
+                      char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 
 #endif

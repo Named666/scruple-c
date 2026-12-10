@@ -65,6 +65,21 @@ def main(rust, binary):
                 assert result(method, []) == []
                 assert result(method, [alice_hash] * 1000) == []
 
+            assert query(port, None, "address_history", {})[0] == 401
+            for opts in ({}, {"addr_hashes": None}, {"addr_hashes": []},
+                         {"addr_hashes": [], "ignore_unrelated_field": True},
+                         {"addr_hashes": [], "include_mempool_suffix_field": 1}):
+                assert compare("address_history", opts) == {"ok": True, "result": []}
+            for opts in ({"include_mempool": 0}, {"limit": 0}, {"limit": 1.5}, {"offset": -1},
+                         {"addr_hashes": "bad"}, {"addr_hashes": [None] * 1001},
+                         {"include_mempool": [], "limit": 0}):
+                assert not compare("address_history", opts)["ok"]
+
+            def history(hashes, **page):
+                out = compare("address_history", {"addr_hashes": hashes, **page})
+                assert out["ok"], out
+                return out["result"]
+
             cli(ref, reference, "mine", "--blocks", "3", "--to", alice)
             prefix = [rpc(ref, auth, "get_block", height=h, verbose=True) for h in (1, 2, 3)]
             for block in prefix:
@@ -82,10 +97,36 @@ def main(rust, binary):
             assert result("utxos", [bob_hash]) == []
             assert result("utxos", [alice_hash])[0] == first  # pending spends don't hide confirmed coins
 
+            [received] = history([bob_hash])
+            assert (received["direction"], received["amount"], received["fee"]) == (
+                "received", 25_000_000, spend["fee"])
+            assert received["block_height"] is None and received["confirmations"] == 0
+            assert received["raw_hex"] == spend["raw_hex"]
+            [received_without_duplicates] = history([bob_hash, bob_hash.upper()])
+            assert received_without_duplicates == received
+            sent = history([alice_hash])[0]
+            assert sent["direction"] == "sent"
+            assert sent["amount"] == sum(o["amount"] for o in sent["wallet_outputs"]) - 100_000_000
+            assert history([bob_hash], include_mempool=False) == []
+            change_hashes = [row["addr_hash"] for row in spend["outputs"]]
+            owned = [alice_hash, *change_hashes]
+            self_payment = history(owned, limit=1)[0]
+            assert self_payment["direction"] == "self" and self_payment["amount"] == -spend["fee"]
+            coinbases = history([alice_hash], offset=1, limit=3)
+            assert [row["block_height"] for row in coinbases] == [3, 2, 1]
+            assert all(row["coinbase"] and row["direction"] == "mined" for row in coinbases)
+            assert history([alice_hash], limit=2000) == history([alice_hash])
+            assert history([alice_hash], offset=18446744073709551615) == []
+
             cli(ref, reference, "mine", "--blocks", "1", "--to", incumbent)
             old = rpc(ref, auth, "get_block", height=4, verbose=True)
             connect(old, True)
             assert result("seen_addresses", keys) == [bob_hash, alice_hash, old_hash]
+            confirmed = history(keys, limit=2)
+            assert [row["txid"] for row in confirmed] == list(reversed(old["txids"]))
+            assert confirmed[0]["block_height"] == 4 and confirmed[0]["confirmations"] == 1
+            assert confirmed[0]["timestamp"] == old["timestamp"]
+            assert history(keys, limit=1, offset=1) == confirmed[1:]
             coins = result("utxos", keys)
             assert coins[0]["utxo"]["output"]["addr_hash"] == list(bytes.fromhex(bob_hash))
             assert all(c["outpoint"]["height"] != 1 for c in coins)
@@ -107,6 +148,10 @@ def main(rust, binary):
             assert result("utxos", [bob_hash, old_hash]) == []
             assert [x["mature"] for x in result("utxos", [fork_hash])] == [True, False]
             assert result("utxos", [alice_hash])[0] == first
+            assert history([old_hash]) == []
+            assert history([bob_hash]) == [received]
+            assert history([bob_hash], include_mempool=False) == []
+            assert [row["block_height"] for row in history([fork_hash])] == [5, 4]
 
             with node(rust, observer, peer=f"127.0.0.1:{peer}", txindex=True) as (obs, witness):
                 wait_until(lambda: rpc(obs, witness, "info")["tip_hash"] == competing[-1]["hash"])
@@ -126,8 +171,26 @@ def main(rust, binary):
                 balance = cli(port, native, "balance", "--wallet", str(bob_file))
                 assert balance == cli(obs, observer, "balance", "--wallet", str(bob_file))
                 assert "25000000 grains, 1 UTXOs" in balance, balance
-                print("Rust wallet RPC matched on devnet across a signed spend and reorg; "
-                      "official solo miner rotated payouts across two blocks against C.")
+                # Make two genuine pending entries through Rust; copy their exact
+                # bytes to C. Reference witness and C now share the final chain.
+                [bob_coin] = rpc(obs, witness, "utxos", addr_hashes=[bob_hash])
+                point = bob_coin["outpoint"]
+                bob_point = f"{point['height']}:{point['tx_index']}:{point['out_index']}"
+                cli(obs, observer, "send", "--wallet", str(bob_file), "--to", alice,
+                    "--amount", "0.10", "--coin", bob_point)
+                cli(obs, observer, "send", "--wallet", str(alice_file), "--to", bob,
+                    "--amount", "0.20", "--coin", "2:0:0")
+                pending = rpc(obs, witness, "mempool")["txs"]
+                assert len(pending) == 2
+                for tx in pending:
+                    value = rpc(obs, witness, "get_tx", txid=tx["txid"])
+                    rpc(port, token, "submit_tx", tx_hex=value["raw_hex"], fast_fluff=True)
+                page = {"addr_hashes": [alice_hash, bob_hash], "limit": 2}
+                got = query(port, token, "address_history", page)[1]
+                assert got == query(obs, witness, "address_history", page)[1]
+                assert [v["txid"] for v in got["result"]] == sorted(e["txid"] for e in pending)
+                print("Wallet history matched pinned Rust for all four directions, exact signed bytes, "
+                      "pagination, pending order and reorg; balance and payout rotation still passed.")
 
 
 

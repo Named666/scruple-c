@@ -43,6 +43,7 @@ struct XslRpc {
     XslRpcSubmitBlock submit_block;
     XslRpcTemplate prepare_template;
     XslRpcSeenPool seen_pool;
+    XslRpcPoolHistory pool_history;
     XslProof *block_proof;
     char token[TOKEN_LEN + 1];
 };
@@ -1176,6 +1177,244 @@ static void wallet_addresses(Exchange *x, const XslRpcParams *params, int seen_o
     free(out.allocation);
 }
 
+typedef struct {
+    const XslRpcAddress *addresses;
+    size_t address_count, remaining;
+    uint64_t skip, tip;
+    Exchange *exchange;
+    Output *out;
+    int comma;
+} AddressHistory;
+
+static int history_address_cmp(const void *a, const void *b)
+{
+    const XslRpcAddress *left = a, *right = b;
+    return memcmp(left->hash, right->hash, XSL_HASH_SIZE);
+}
+
+static int history_matches(const AddressHistory *history, const XslHash hash)
+{
+    XslRpcAddress key;
+    memcpy(key.hash, hash, XSL_HASH_SIZE);
+    return bsearch(&key, history->addresses, history->address_count, sizeof key,
+                   history_address_cmp) != NULL;
+}
+
+static int history_can_continue(const AddressHistory *history)
+{
+    int64_t now = millis();
+    struct pollfd wake = {history->exchange->server->wake[0], POLLIN, 0};
+    return now >= 0 && now < history->exchange->deadline && poll(&wake, 1, 0) == 0;
+}
+
+static int64_t net_amount(uint64_t in, uint64_t out)
+{
+    if (out >= in) {
+        uint64_t value = out - in;
+        return value > INT64_MAX ? INT64_MAX : (int64_t)value;
+    }
+    uint64_t value = in - out;
+    return value > INT64_MAX ? INT64_MIN : -(int64_t)value;
+}
+
+static void history_outputs(Output *out, const XslOutput *outputs, const uint8_t *owned,
+                            size_t count, int include_owned)
+{
+    int comma = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (owned[i] != include_owned) continue;
+        char hash[65];
+        hexstr(outputs[i].address, XSL_HASH_SIZE, hash);
+        print(out, "%s{\"out_index\":%zu,\"addr_hash\":\"%s\",\"amount\":%" PRIu64 "}",
+              comma ? "," : "", i, hash, outputs[i].amount);
+        comma = 1;
+    }
+}
+
+/* Pending inputs are the exact coins captured at admission. Confirmed inputs
+ * are resolved from the historical block, never the wallet's current UTXOs. */
+static int history_transaction(AddressHistory *history, const uint8_t *bytes, size_t len,
+                               const XslUtxo *spent, size_t spent_count,
+                               const XslIndexedHeader *block, XslRpcPrevouts *view)
+{
+    XslOutPoint inputs[XSL_MAX_TX_IO];
+    XslOutput outputs[XSL_MAX_TX_IO], prevs[XSL_MAX_TX_IO];
+    uint8_t owned_in[XSL_MAX_TX_IO], owned_out[XSL_MAX_TX_IO];
+    XslTxFields fields = {.inputs = inputs, .outputs = outputs};
+    XslTxWire summary;
+    if (xsl_read_tx_fields(bytes, len, &fields, &summary) != XSL_WIRE_OK) return 0;
+
+    uint64_t total_in = 0, total_out = 0, wallet_in = 0, wallet_out = 0;
+    size_t wallet_inputs = 0, wallet_outputs = 0;
+    int resolved = 1;
+    for (size_t i = 0; !summary.is_coinbase && i < summary.input_count; ++i) {
+        int found = 0;
+        if (block) found = view ? xsl_rpc_prevout(view, &inputs[i], &prevs[i]) : -1;
+        else if (i < spent_count) {
+            const XslSpentOutput *coin = &spent[i].output;
+            prevs[i].amount = coin->amount;
+            memcpy(prevs[i].address, coin->address_hash, XSL_HASH_SIZE);
+            found = 1;
+        }
+        if (found < 0) return 0;
+        owned_in[i] = 0;
+        if (!found) { resolved = 0; continue; }
+        total_in = add_saturating(total_in, prevs[i].amount);
+        if (history_matches(history, prevs[i].address)) {
+            wallet_in = add_saturating(wallet_in, prevs[i].amount);
+            owned_in[i] = 1;
+            ++wallet_inputs;
+        }
+    }
+    for (size_t i = 0; i < summary.output_count; ++i) {
+        total_out = add_saturating(total_out, outputs[i].amount);
+        owned_out[i] = (uint8_t)history_matches(history, outputs[i].address);
+        if (owned_out[i]) {
+            wallet_out = add_saturating(wallet_out, outputs[i].amount);
+            ++wallet_outputs;
+        }
+    }
+    if (!wallet_inputs && !wallet_outputs) return 1;
+    if (history->skip) { --history->skip; return 1; }
+
+    const char *direction = summary.is_coinbase ? "mined" :
+                            wallet_inputs ? (wallet_outputs == summary.output_count ? "self" : "sent") :
+                            "received";
+    uint64_t fee = !summary.is_coinbase && resolved && total_in >= total_out ? total_in - total_out : 0;
+    XslHash txid;
+    char txid_hex[65];
+    xsl_wire_txid(bytes, summary.body_len, txid);
+    hexstr(txid, XSL_HASH_SIZE, txid_hex);
+    Output *out = history->out;
+    print(out, "%s{\"txid\":\"%s\",\"direction\":\"%s\",\"amount\":%" PRId64 ",\"fee\":%" PRIu64,
+          history->comma ? "," : "", txid_hex, direction, net_amount(wallet_in, wallet_out), fee);
+    if (block)
+        print(out, ",\"block_height\":%" PRIu64 ",\"timestamp\":%" PRIu64 ",\"confirmations\":%" PRIu64,
+              block->height, block->header.timestamp, add_saturating(history->tip - block->height, 1));
+    else print(out, ",\"block_height\":null,\"timestamp\":null,\"confirmations\":0");
+    print(out, ",\"coinbase\":%s,\"wallet_outputs\":[", summary.is_coinbase ? "true" : "false");
+    history_outputs(out, outputs, owned_out, summary.output_count, 1);
+    print(out, "],\"wallet_inputs\":[");
+    int comma = 0;
+    for (size_t i = 0; !summary.is_coinbase && i < summary.input_count; ++i) {
+        if (!owned_in[i]) continue;
+        char hash[65];
+        hexstr(prevs[i].address, XSL_HASH_SIZE, hash);
+        print(out, "%s{\"outpoint\":{\"height\":%" PRIu64 ",\"tx_index\":%" PRIu32
+                   ",\"out_index\":%" PRIu32 "},\"addr_hash\":\"%s\",\"amount\":%" PRIu64 "}",
+              comma ? "," : "", inputs[i].height, inputs[i].tx_index, inputs[i].out_index,
+              hash, prevs[i].amount);
+        comma = 1;
+    }
+    print(out, "],\"external_outputs\":[");
+    history_outputs(out, outputs, owned_out, summary.output_count, 0);
+    print(out, "],\"raw_hex\":\"");
+    if (!reserve(out, 2 * len + sizeof "\"}")) return 0;
+    hexstr(bytes, len, out->p);
+    out->p += 2 * len;
+    out->left -= 2 * len;
+    print(out, "\"}");
+    history->comma = 1;
+    --history->remaining;
+    return out->ok;
+}
+
+static int history_pending(void *opaque, const uint8_t *bytes, size_t len,
+                            const XslUtxo *spent, size_t spent_count)
+{
+    AddressHistory *history = opaque;
+    if (!history_can_continue(history) ||
+        !history_transaction(history, bytes, len, spent, spent_count, NULL, NULL)) return -1;
+    return history->remaining != 0;
+}
+
+typedef struct { const uint8_t *bytes; size_t len; } HistorySlice;
+typedef struct { HistorySlice items[XSL_MAX_BLOCK_TX]; size_t count; } HistoryBlock;
+
+static void history_slice(void *opaque, const uint8_t *bytes, size_t body_len, size_t len)
+{
+    (void)body_len;
+    HistoryBlock *block = opaque;
+    if (block->count < XSL_MAX_BLOCK_TX) block->items[block->count++] = (HistorySlice){bytes, len};
+}
+
+static int history_confirmed(XslStore *store, AddressHistory *history, XslIndexedHeader block)
+{
+    if (!history->remaining) return 1;
+    uint8_t *raw = malloc(XSL_MAX_BLOCK_BYTES);
+    HistoryBlock *slices = malloc(sizeof *slices);
+    int ok = raw && slices;
+    while (ok && history->remaining) {
+        size_t length;
+        XslBlockWire info;
+        slices->count = 0;
+        if (!history_can_continue(history) ||
+            xsl_store_block(store, block.id, raw, XSL_MAX_BLOCK_BYTES, &length) != 1 ||
+            xsl_scan_block(raw, length, &info, history_slice, slices) != XSL_WIRE_OK) {
+            ok = 0;
+            break;
+        }
+        XslRpcPrevouts *view = info.tx_count > 1 ? xsl_rpc_prevouts_open(store, &block) : NULL;
+        if (info.tx_count > 1 && !view) { ok = 0; break; }
+        for (size_t i = slices->count; i && ok && history->remaining; --i) {
+            const HistorySlice *row = &slices->items[i - 1];
+            ok = history_transaction(history, row->bytes, row->len, NULL, 0, &block, view);
+        }
+        xsl_rpc_prevouts_close(view);
+        if (!ok || !history->remaining || !block.height) break;
+        XslIndexedHeader previous;
+        ok = xsl_store_header(store, block.header.prev_hash, &previous) &&
+             previous.height == block.height - 1;
+        if (ok) block = previous;
+    }
+    free(slices);
+    free(raw);
+    return ok;
+}
+
+static void address_history(Exchange *x, const XslRpcParams *params)
+{
+    XslRpcAddress rows[ADDR_FILTER_MAX];
+    size_t count = 0;
+    char error[192];
+    const char *failure = params->addr_hashes_type == XSL_RPC_ABSENT ? NULL :
+                          wallet_filter(params, rows, &count, error);
+    if (!failure) {
+        if (params->include_mempool_type == XSL_RPC_WRONG_TYPE) failure = "'include_mempool' must be a boolean";
+        else if (params->limit_type == XSL_RPC_WRONG_TYPE) failure = "'limit' must be a positive integer";
+        else if (params->limit_type == XSL_RPC_VALID && !params->limit) failure = "'limit' must be at least 1";
+        else if (params->offset_type == XSL_RPC_WRONG_TYPE) failure = "'offset' must be a non-negative integer";
+    }
+    if (failure) { error_reply(x, "200 OK", "", failure); return; }
+    if (!count) { reply(x, "200 OK", "", "{\"ok\":true,\"result\":[]}"); return; }
+    qsort(rows, count, sizeof *rows, history_address_cmp);
+
+    size_t limit = params->limit_type == XSL_RPC_ABSENT ? 100 :
+                   params->limit > 1000 ? 1000 : (size_t)params->limit;
+    int include_pending = params->include_mempool_type == XSL_RPC_ABSENT || params->include_mempool;
+    XslRpc *rpc = x->server;
+    char *buffer = malloc(4096);
+    Output out = {.p = buffer, .left = 4096, .ok = buffer != NULL, .allocation = buffer};
+    print(&out, "{\"ok\":true,\"result\":[");
+    int ok = out.ok && xsl_store_read_begin(rpc->store);
+    if (ok) {
+        XslIndexedHeader tip;
+        ok = xsl_store_tip(rpc->store, &tip);
+        if (ok) {
+            AddressHistory history = {rows, count, limit, params->offset, tip.height, x, &out, 0};
+            if (include_pending)
+                ok = rpc->pool_history && rpc->pool_history(rpc->store, add_saturating(tip.height, 1),
+                                                            history_pending, &history);
+            if (ok) ok = history_confirmed(rpc->store, &history, tip);
+        }
+        if (!xsl_store_read_end(rpc->store)) ok = 0;
+    }
+    print(&out, "]}");
+    if (ok && out.ok) reply(x, "200 OK", "", out.allocation);
+    else error_reply(x, "200 OK", "", "Could not read address history");
+    free(out.allocation);
+}
+
 static void header_result(Output *out, const XslActiveHeader *row, int comma)
 {
     const XslIndexedHeader *h = &row->indexed;
@@ -1310,10 +1549,12 @@ static void handle(XslRpc *rpc, int fd)
     XslRpcJson method = err == OK ? xsl_rpc_json_request(body, request.length, &params) : XSL_RPC_JSON_INVALID;
     if (method == XSL_RPC_JSON_SUBMIT_TX || method == XSL_RPC_JSON_SUBMIT_BLOCK ||
         method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE ||
-        method == XSL_RPC_JSON_SEEN_ADDRESSES || method == XSL_RPC_JSON_UTXOS) {
+        method == XSL_RPC_JSON_SEEN_ADDRESSES || method == XSL_RPC_JSON_UTXOS ||
+        method == XSL_RPC_JSON_ADDRESS_HISTORY) {
         if (method == XSL_RPC_JSON_SUBMIT_TX) submit_tx(&x, &params);
         else if (method == XSL_RPC_JSON_SUBMIT_BLOCK) submit_block(&x, &params);
         else if (method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE) get_block_template(&x, &params);
+        else if (method == XSL_RPC_JSON_ADDRESS_HISTORY) address_history(&x, &params);
         else wallet_addresses(&x, &params, method == XSL_RPC_JSON_SEEN_ADDRESSES);
         free(body);
         return;
@@ -1472,7 +1713,8 @@ static char *cookie_path(const char *database)
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
                       XslRpcPeerCount peer_count, XslRpcReadPool read_pool, XslRpcReadTx read_tx,
                       XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block,
-                      XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool, char bound[6])
+                      XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool,
+                      XslRpcPoolHistory pool_history, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -1486,6 +1728,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->submit_block = submit_block;
     rpc->prepare_template = prepare_template;
     rpc->seen_pool = seen_pool;
+    rpc->pool_history = pool_history;
     char *path = cookie_path(database);
     int started = path && rpc->listener >= 0 && pipe(rpc->wake) == 0 &&
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&
