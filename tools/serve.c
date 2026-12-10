@@ -337,7 +337,8 @@ static void *peer_worker(void *opaque)
 }
 
 #ifdef XSL_FOLLOW_ENABLED
-enum { HEADER_REPLY_MS = 15000, HEADER_INTERVAL_MS = 5000, HEADER_PAGES_MAX = 256 };
+enum { SYNC_TICK_MS = 15000, HEADER_REPLY_MS = 15000, HEADER_INTERVAL_MS = 5000,
+       HEADER_PAGES_MAX = 256 };
 #ifndef XSL_LIVE_HEADER_PAGE
 #define XSL_LIVE_HEADER_PAGE XSL_HEADERS_MAX
 #endif
@@ -347,8 +348,8 @@ typedef struct {
     XslHash target, cursor;
     size_t len;
     unsigned pages;
-    int64_t expires, retry_after;
-    int validating, continuation, has_target;
+    int64_t expires, retry_after, next_poll;
+    int validating, continuation, has_target, outbound;
 } HeaderRequest;
 
 enum { PING_INTERVAL_MS = 30000, PING_TIMEOUT_MS = 30000 };
@@ -408,8 +409,8 @@ static int advance_headers(int fd, XslNetwork net, XslStore *store, HeaderReques
 }
 
 
-/* The socket thread is the sole writer. Only an unknown BLOCK dependency
- * triggers a request, not the peer's advertised height. */
+/* An unknown announced dependency can request headers before the next
+ * periodic tick. The socket thread remains the only writer. */
 static int request_ancestry(int fd, XslNetwork net, XslStore *store, HeaderRequest *pending,
                             const uint8_t *body, size_t len)
 {
@@ -431,8 +432,8 @@ static int request_ancestry(int fd, XslNetwork net, XslStore *store, HeaderReque
 
 typedef struct {
     XslHash requested, batch_tip;
-    int64_t expires;
-    int paused, submitted;
+    int64_t expires, retry_after;
+    int submitted;
 } BodyRequest;
 
 /* Follow the verified best path, only through this peer's validated batch.
@@ -450,10 +451,11 @@ static int download_body(int fd, XslNetwork net, XslStore *store, XslRelayPeer *
         if (!present && now < pending->expires) return 1;
         pending->expires = 0;
         xsl_relay_release(peer);
-        pending->paused = !present;
+        pending->retry_after = !present ? now + SYNC_TICK_MS : 0;
     }
-    if (pending->paused && !memcmp(pending->batch_tip, peer_tip, XSL_HASH_SIZE)) return 1;
-    pending->paused = 0;
+    if (now < pending->retry_after && !memcmp(pending->batch_tip, peer_tip, XSL_HASH_SIZE))
+        return 1;
+    pending->retry_after = 0;
     int found = xsl_store_next_body_through(store, height, peer_tip, missing);
     if (found <= 0) return found == 0;
     if (!xsl_relay_claim(peer, missing, now, now + BODY_REPLY_MS)) return 1;
@@ -462,6 +464,27 @@ static int download_body(int fd, XslNetwork net, XslStore *store, XslRelayPeer *
     pending->expires = now + BODY_REPLY_MS;
     pending->submitted = 0;
     return send_frame(fd, net, XSL_P2P_MSG_GET_BLOCK, missing, XSL_HASH_SIZE);
+}
+
+/* Poll on Rust's cadence without replacing an ancestry/continuation request.
+ * A lagging inbound peer isn't useful for header repair. An outbound peer is
+ * polled even if its HELLO advertised an old height. */
+static int repair_tick(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer,
+                       HeaderRequest *headers, BodyRequest *body, int64_t now)
+{
+    if (!headers->next_poll || now < headers->next_poll) return 1;
+    headers->next_poll = now + SYNC_TICK_MS;
+    if (!download_body(fd, net, store, peer, body, now)) return 0;
+    if (now < headers->expires || now < headers->retry_after ||
+        headers->validating || headers->continuation) return 1;
+    if (!headers->outbound) {
+        XslIndexedHeader best;
+        if (!xsl_store_best_header(store, &best, NULL)) return 0;
+        if (xsl_relay_height(peer) < best.height) return 1;
+    }
+    headers->has_target = 0;
+    headers->pages = 0;
+    return send_header_request(fd, net, store, headers, now, NULL);
 }
 
 static int is_requested(const BodyRequest *pending, const uint8_t *payload, size_t len)
@@ -487,10 +510,12 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
         xsl_relay_tick();
         if (download->expires && now >= download->expires &&
             !download_body(fd, net, store, peer, download, now)) return 0;
+        if (!repair_tick(fd, net, store, peer, ancestry, download, now)) return 0;
         int64_t deadline = heartbeat->ping_expires ? heartbeat->ping_expires :
                            heartbeat->last_read +
                                (heartbeat->handshaken ? PING_INTERVAL_MS : IO_TIMEOUT_MS);
         if (download->expires && download->expires < deadline) deadline = download->expires;
+        if (ancestry->next_poll && ancestry->next_poll < deadline) deadline = ancestry->next_poll;
         if (ancestry->continuation && ancestry->retry_after < deadline)
             deadline = ancestry->retry_after;
         int wait_ms = (int)(deadline - now);
@@ -542,7 +567,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay = xsl_relay_open();
     if (!relay) return 0;
-    HeaderRequest ancestry = {0};
+    HeaderRequest ancestry = {.outbound = outbound_host != NULL};
     BodyRequest download = {0};
     Heartbeat heartbeat = {0};
     heartbeat.last_read = clock_ms();
@@ -577,16 +602,19 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #ifdef XSL_FOLLOW_ENABLED
             xsl_relay_hello(relay, peer.height);
             heartbeat.handshaken = 1;
-            if (!handshaken && outbound_host) {
-                fprintf(stderr, "Sync peer %s port %s connected.\n", outbound_host, outbound_port);
+            if (!handshaken) {
+                ancestry.next_poll = heartbeat.last_read + SYNC_TICK_MS;
                 /* A resumed body fetch may get an empty HEADERS reply. Use
                  * HELLO only to identify a locally verified header. */
                 XslIndexedHeader known;
                 if (peer.height && xsl_store_header(store, peer.tip, &known) &&
                     known.height == peer.height)
                     xsl_relay_download_from(relay, &known);
-                if (!send_header_request(fd, net, store, &ancestry, heartbeat.last_read, NULL))
-                    break;
+                if (outbound_host) {
+                    fprintf(stderr, "Sync peer %s port %s connected.\n", outbound_host, outbound_port);
+                    if (!send_header_request(fd, net, store, &ancestry, heartbeat.last_read, NULL))
+                        break;
+                }
             }
 #endif
             handshaken = 1;
@@ -636,6 +664,12 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             ancestry.expires = 0;
             if (!xsl_peer_header_reply(payload, frame.payload_len, ancestry.locator, ancestry.len))
                 continue;
+            if (frame.payload_len == 2) {
+                /* Empty is not evidence for a new tip. Retry only within an
+                 * already verified range (for example after a headers-only run). */
+                if (!download_body(fd, net, store, relay, &download, now)) break;
+                continue;
+            }
             pthread_mutex_lock(&sessions_mutex);
             ancestry.validating = inbox && xsl_peer_inbox_headers(inbox, xsl_relay_id(relay),
                                                                     payload, frame.payload_len);

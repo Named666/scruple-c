@@ -147,9 +147,11 @@ After catch-up it stays connected and receives live block and transaction
 announcements while also answering peer requests. An idle connection uses
 Rust's 30-second PING interval and 30-second matching PONG deadline. Failed
 dials back off for 30, 60, 120, 240, then 480 seconds; successful negotiation
-resets that schedule. There is no periodic redial. The node still serves its
-last validated tip when all peers are offline. Automatic peer discovery,
-periodic repair polling, and bans remain separate work.
+resets that schedule. Every 15 seconds the node checks for missed headers on
+outbound sockets and up-to-date inbound sockets, and checks for missing bodies
+within the peer's verified range. It keeps the original socket and doesn't
+overlap header requests. Automatic peer discovery and bans are separate work.
+The node still serves its last validated tip when all peers are offline.
 Mining still runs separately; authenticated RPC remains unimplemented.
 
 ### Live block intake and relay
@@ -181,8 +183,8 @@ bodies in height order on the best path through the batch tip. C keeps one
 requested body per session (Rust allows 16), deduplicates that hash across
 inbound sessions, and advances only when the exact body is committed. An
 unrelated announcement cannot satisfy the request. A 15-second timeout
-releases the claim and pauses that batch on that peer; another eligible peer
-can take over. If a full 512-header reply adds verified headers and the announced
+releases the claim so another qualified peer can take over. The same peer
+can retry that batch on a subsequent repair tick after a 15-second cooldown. If a full 512-header reply adds verified headers and the announced
 tip is still unknown, the node requests the next page on the same connection,
 anchored to the last verified header. An empty, short, invalid, or no-progress
 page stops paging. Each episode is capped at 256 requests, spaced at least

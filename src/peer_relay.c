@@ -133,6 +133,14 @@ void xsl_relay_seen(XslRelayPeer *p, uint64_t height)
     pthread_mutex_unlock(&lock);
 }
 
+uint64_t xsl_relay_height(XslRelayPeer *p)
+{
+    pthread_mutex_lock(&lock);
+    uint64_t height = p->height;
+    pthread_mutex_unlock(&lock);
+    return height;
+}
+
 static void set_download_tip(XslRelayPeer *p, const XslIndexedHeader *tip)
 {
     memcpy(p->batch_tip, tip->id, XSL_HASH_SIZE);
