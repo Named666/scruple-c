@@ -56,6 +56,23 @@ by replacing `--to '<devnet payout address>'` with `--wallet ./wallet.json`
 in the mining command below. The client rotates payouts to unused wallet
 addresses. Its `balance` command also works against the C RPC.
 
+### Read wallet transaction history
+
+Send `{"method":"address_history","params":{"addr_hashes":["<64 hex characters>"]}}`
+for the requested addresses' pending and confirmed history. An omitted,
+null, or empty address list returns no rows. The response puts pending
+transactions first (ordered by transaction ID), then confirmed transactions
+from newest to oldest (reversing transaction order within each block).
+Each row includes direction (`mined`, `received`, `sent`, or `self`), net
+wallet amount in grains, full fee, confirmations, wallet inputs and
+outputs, outputs to other addresses, and the canonical transaction bytes.
+
+Set `include_mempool` to false to exclude pending transactions. Page with
+`offset` (default 0) and `limit` (default 100, capped at 1,000). A single
+committed view supplies the confirmed chain and historical prevouts. C
+returns an error rather than an incomplete page if the local scan deadline
+or response memory limit is exceeded.
+
 ### Read a block
 
 Send `{"method":"get_block","params":{"height":0}}` to read genesis, or

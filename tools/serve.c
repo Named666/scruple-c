@@ -1117,6 +1117,18 @@ static int rpc_seen_pool(XslStore *store, uint64_t next_height, XslRpcAddress *r
     return ok;
 }
 
+static int rpc_pool_history(XslStore *store, uint64_t next_height,
+                            XslMempoolHistoryVisitor visit, void *context)
+{
+    int64_t now = clock_ms();
+    if (now < 0) return 0;
+    pthread_mutex_lock(&mempool_mutex);
+    int ok = xsl_mempool_visit_history(mempool, (uint64_t)(now / 1000), next_height,
+                                       xsl_store_utxo, store, visit, context);
+    pthread_mutex_unlock(&mempool_mutex);
+    return ok;
+}
+
 static int parse_miner_peer(const char *text, XslNumericPeer *out)
 {
     char host[64], port[6];
@@ -1528,7 +1540,7 @@ int main(int argc, char **argv)
     if (rpc_host && !stopping) {
         char bound[6];
         rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_submit_tx,
-                            rpc_submit_block, prepare_mining_template_to, rpc_seen_pool, bound);
+                            rpc_submit_block, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;
