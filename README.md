@@ -36,8 +36,8 @@ can serve locally retained headers and blocks to concurrent peers. The
 [loopback-only node](docs/SYNC.md#persistent-local-node) also keeps syncing
 in the background, validates inbound blocks, and relays newly committed tips
 to connected inbound peers. Rust-to-C-to-Rust relay is tested on loopback.
-Peer discovery, long-lived outbound sessions, orphan recovery, and transaction
-relay and policy are still missing.
+Peer discovery, long-lived outbound sessions, automatic requests for unseen
+headers, and transaction relay and policy are still missing.
 
 The C implementation persists chain state and switches forks atomically.
 [Native SQIsign key generation and signing](docs/CRYPTO.md) work against Rust

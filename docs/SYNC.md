@@ -162,12 +162,20 @@ serve and node modes. Change index settings only while other processes using
 the database are stopped.
 
 Each session can enqueue at most 16 announcements per 10-second window. The
-global FIFO holds at most eight full blocks, plus one under validation. A
-candidate with no retained parent body is dropped; the periodic pull path
-can still fetch it when peers are configured.
+global intake FIFO holds at most eight full blocks, plus one under validation.
+If the parent body is missing but the candidate header is already verified,
+the worker checks the wire shape, the exact header and dual Merkle root,
+and unique transaction IDs before retaining the candidate. The separate
+pending buffer matches Rust's 256-body and 64 MiB caps, keeping lower-height
+candidates when space runs out. A body is fully validated against its parent
+only after the parent commits. The worker drains ready children immediately
+after an announcement and also checks durable state while it has pending
+work, so a separate sync can satisfy a dependency. Unknown-header bodies
+are not buffered; automatic header requests for that case are still open.
 
 When an inbound announcement becomes the active tip, the node notifies
-other inbound sessions **after commit**. As in Rust, only handshaken peers
+other inbound sessions **after commit**, provided the tip reaches the best
+known header height. As in Rust, only handshaken peers
 whose recorded height is within 16 blocks of the new tip are eligible;
 the originating connection is excluded. Each session queues at most eight
 committed block IDs. Its own socket worker reads the body from durable
@@ -178,6 +186,8 @@ existing skip budget.
 A loopback Rust producer and Rust consumer reach the same signed-spend
 UTXO set through the C node alone. A wire witness that never requests
 blocks receives the unsolicited frames, and neither their source nor a
-peer that has not sent HELLO receives an echo. Out-of-order block recovery,
-relay to outbound sockets, and broadcasting blocks from sync or mining
-inside the daemon are not implemented.
+peer that has not sent HELLO receives an echo. A separate regression sends
+three Rust-mined bodies in reverse order after a headers-only pull and checks
+that C reaches the same tip and UTXOs without polling or retransmission.
+Relay to outbound sockets and live broadcasting from sync or mining inside
+the daemon are not implemented.

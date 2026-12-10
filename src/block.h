@@ -27,6 +27,11 @@ typedef int (*XslVerifySignature)(void *, const uint8_t key[XSL_SQISIGN_KEY_BYTE
                                    const XslHash digest,
                                    const uint8_t sig[XSL_SQISIGN_SIG_BYTES]);
 
+/* Check wire shape, the expected header/dual-root binding, a nonempty body
+ * and unique txids without parent state. Used for out-of-order buffering.
+ * This does not authorize spends, accept a block, or invalidate a header. */
+XslBlockStatus xsl_check_block_body_commitment(const uint8_t *, size_t, const XslHash);
+
 /* Validate body against an already accepted header ID and its parent-state UTXOs.
  * Does not validate header ancestry or proof, write state, or decide whether
  * to invalidate a header. Returns an owned, reversible delta only on success.

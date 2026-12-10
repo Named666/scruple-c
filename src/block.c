@@ -244,6 +244,50 @@ static XslBlockStatus finish(Check *c, XslVerifySignature verify, void *sig_ctx)
     return XSL_BLOCK_OK;
 }
 
+static XslBlockStatus committed_body(const uint8_t *data, size_t len, const XslHash expected,
+                                     XslBlockWire *block, int *ambiguous)
+{
+    if (!data || !expected) return XSL_BLOCK_BACKEND;
+    if (len > XSL_MAX_BLOCK_BYTES) return XSL_BLOCK_SIZE;
+    XslHash root, id;
+    if (xsl_block_summary_checked(data, len, block, root, ambiguous) != XSL_WIRE_OK)
+        return XSL_BLOCK_WIRE;
+    xsl_header_id(&block->header, id);
+    if (memcmp(id, expected, XSL_HASH_SIZE)) return XSL_BLOCK_HEADER;
+    if (memcmp(root, block->header.merkle_root, XSL_HASH_SIZE)) return XSL_BLOCK_MERKLE;
+    return block->tx_count ? XSL_BLOCK_OK : XSL_BLOCK_COINBASE;
+}
+
+typedef struct { XslHash *out; size_t used; } IdList;
+
+static void collect_id(void *ctx, const uint8_t *data, size_t body_len, size_t wire_len)
+{
+    (void)wire_len;
+    IdList *list = ctx;
+    xsl_wire_txid(data, body_len, list->out[list->used++]);
+}
+
+XslBlockStatus xsl_check_block_body_commitment(const uint8_t *data, size_t len, const XslHash id)
+{
+    XslBlockWire block;
+    XslBlockStatus result = committed_body(data, len, id, &block, NULL);
+    if (result != XSL_BLOCK_OK) return result;
+    IdList list = {malloc(block.tx_count * sizeof *list.out), 0};
+    if (!list.out) return XSL_BLOCK_BACKEND;
+    if (xsl_scan_block(data, len, &block, collect_id, &list) != XSL_WIRE_OK) result = XSL_BLOCK_WIRE;
+    else {
+        qsort(list.out, list.used, sizeof *list.out, id_cmp);
+        for (size_t i = 1; i < list.used; ++i) {
+            if (id_cmp(list.out[i - 1], list.out[i]) == 0) {
+                result = XSL_BLOCK_DUPLICATE_TX;
+                break;
+            }
+        }
+    }
+    free(list.out);
+    return result;
+}
+
 XslBlockStatus xsl_validate_block_body_checked(XslNetwork network, const uint8_t *data,
                                       size_t len, const XslHash accepted_id, uint64_t height,
                                       XslUtxoLookup lookup, void *utxo_ctx,
@@ -259,18 +303,12 @@ XslBlockStatus xsl_validate_block_body_checked(XslNetwork network, const uint8_t
     if (len > XSL_MAX_BLOCK_BYTES) return XSL_BLOCK_SIZE;
     const XslNetworkParams *params = xsl_network_params(network);
     if (!params) return XSL_BLOCK_BACKEND;
-    XslHash root;
     XslBlockWire block;
     int ambiguous;
-    if (xsl_block_summary_checked(data, len, &block, root, &ambiguous) != XSL_WIRE_OK)
-        return XSL_BLOCK_WIRE;
-    XslHash seen_id;
-    xsl_header_id(&block.header, seen_id);
-    if (memcmp(seen_id, accepted_id, XSL_HASH_SIZE)) return XSL_BLOCK_HEADER;
-    if (memcmp(root, block.header.merkle_root, XSL_HASH_SIZE)) return XSL_BLOCK_MERKLE;
-    if (!block.tx_count) {
-        if (conclusive_failure) *conclusive_failure = 1;
-        return XSL_BLOCK_COINBASE;
+    XslBlockStatus commitment = committed_body(data, len, accepted_id, &block, &ambiguous);
+    if (commitment != XSL_BLOCK_OK) {
+        if (commitment == XSL_BLOCK_COINBASE && conclusive_failure) *conclusive_failure = 1;
+        return commitment;
     }
 
     Check *c = malloc(sizeof *c);

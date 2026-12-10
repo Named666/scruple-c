@@ -87,6 +87,7 @@ jobs:
           cc -std=c99 -pedantic -Wall -Wextra -Werror -pthread -Isrc tests/p2p/relay_queue.c src/peer_relay.c -o build/relay-queue-test
           build/relay-queue-test
           python3 tests/p2p/announce_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
+          python3 tests/p2p/reorder_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
   gui:
     runs-on: ubuntu-latest
     defaults:
