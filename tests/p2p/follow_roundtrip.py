@@ -199,6 +199,8 @@ def main(rust, binary, sync):
 
     subprocess.run([sys.executable, str(Path(__file__).with_name("rpc_roundtrip.py")),
                     rust, binary, sync], check=True, timeout=90)
+    subprocess.run([sys.executable, str(Path(__file__).with_name("block_rpc_roundtrip.py")),
+                    rust, binary, sync], check=True, timeout=120)
     subprocess.run([sys.executable, str(Path(__file__).with_name("daemon_testnet_roundtrip.py")),
                     rust, binary], check=True, timeout=1850)
 

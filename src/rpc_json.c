@@ -49,13 +49,14 @@ static int hex4(Json *j, uint32_t *out)
 
 /* Match ASCII identifiers after unescaping, while validating arbitrary
  * UTF-8 JSON strings without allocating or copying them. */
-static int string(Json *j, char *out, size_t capacity)
+static int string_with_size(Json *j, char *out, size_t capacity, size_t *size)
 {
     if (!take(j, '"')) return 0;
     size_t written = 0;
     while (j->p < j->end) {
         uint32_t c = *j->p++;
         if (c == '"') {
+            if (size) *size = written;
             if (capacity) out[written < capacity ? written : capacity - 1] = 0;
             return 1;
         }
@@ -87,6 +88,11 @@ static int string(Json *j, char *out, size_t capacity)
         ++written;
     }
     return 0;
+}
+
+static int string(Json *j, char *out, size_t capacity)
+{
+    return string_with_size(j, out, capacity, NULL);
 }
 
 static int number(Json *j)
@@ -143,13 +149,67 @@ static int value(Json *j, unsigned depth, enum Type *type)
     }
 }
 
-XslRpcJson xsl_rpc_json_method(const unsigned char *bytes, size_t size)
+static int uint64_value(const unsigned char *p, const unsigned char *end, uint64_t *out)
+{
+    uint64_t v = 0;
+    if (p == end) return 0;
+    for (; p < end; ++p) {
+        if (*p < '0' || *p > '9') return 0;
+        unsigned d = *p - '0';
+        if (v > (UINT64_MAX - d) / 10) return 0;
+        v = 10*v + d;
+    }
+    *out = v;
+    return 1;
+}
+
+/* Deserialize the option object once. Field types are checked by the selected
+ * method, so info still accepts arbitrary object-valued params like Rust. */
+static int params_object(Json *j, XslRpcParams *params)
+{
+    if (!take(j, '{')) return 0;
+    ws(j);
+    if (take(j, '}')) return 1;
+    do {
+        ws(j);
+        char key[10];
+        if (!string(j, key, sizeof key)) return 0;
+        ws(j);
+        if (!take(j, ':')) return 0;
+        ws(j);
+        const unsigned char *start = j->p;
+        enum Type type;
+        if (!value(j, DEPTH_MAX - 2, &type)) return 0;
+        if (!strcmp(key, "height")) {
+            params->height_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
+                type == NUMBER && uint64_value(start, j->p, &params->height) ?
+                XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+        } else if (!strcmp(key, "hash")) {
+            params->hash_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
+                                type == STRING ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            if (type == STRING) {
+                Json str = {start, j->p};
+                if (!string_with_size(&str, params->hash, sizeof params->hash, &params->hash_len))
+                    return 0;
+            }
+        } else if (!strcmp(key, "verbose")) {
+            params->verbose_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
+                                   type == BOOLEAN ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            params->verbose = type == BOOLEAN && *start == 't';
+        }
+        ws(j);
+    } while (take(j, ','));
+    return take(j, '}');
+}
+
+XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcParams *params)
 {
     Json j = {bytes, bytes + size};
+    *params = (XslRpcParams){0};
     ws(&j);
     if (!take(&j, '{')) return XSL_RPC_JSON_INVALID;
     int method_seen = 0, params_seen = 0, params_ok = 1;
-    char method[10];
+    char method[12];
     do {
         char key[10];
         ws(&j);
@@ -159,13 +219,18 @@ XslRpcJson xsl_rpc_json_method(const unsigned char *bytes, size_t size)
         ws(&j);
         if (!strcmp(key, "method")) {
             if (method_seen++ || !string(&j, method, sizeof method)) return XSL_RPC_JSON_INVALID;
-        } else {
-            enum Type type;
-            if (!value(&j, DEPTH_MAX - 1, &type)) return XSL_RPC_JSON_INVALID;
-            if (!strcmp(key, "params")) {
-                if (params_seen++) return XSL_RPC_JSON_INVALID;
-                params_ok = type == OBJECT || type == NULL_VALUE;
+        } else if (!strcmp(key, "params")) {
+            if (params_seen++) return XSL_RPC_JSON_INVALID;
+            if (j.p < j.end && *j.p == '{') {
+                if (!params_object(&j, params)) return XSL_RPC_JSON_INVALID;
+            } else {
+                enum Type type;
+                if (!value(&j, DEPTH_MAX - 1, &type)) return XSL_RPC_JSON_INVALID;
+                params_ok = type == NULL_VALUE;
             }
+        } else {
+            enum Type unused;
+            if (!value(&j, DEPTH_MAX - 1, &unused)) return XSL_RPC_JSON_INVALID;
         }
         ws(&j);
     } while (take(&j, ','));
@@ -173,5 +238,7 @@ XslRpcJson xsl_rpc_json_method(const unsigned char *bytes, size_t size)
     ws(&j);
     if (j.p != j.end) return XSL_RPC_JSON_INVALID;
     if (!params_ok) return XSL_RPC_JSON_PARAMS;
-    return !strcmp(method, "info") ? XSL_RPC_JSON_INFO : XSL_RPC_JSON_UNKNOWN;
+    if (!strcmp(method, "info")) return XSL_RPC_JSON_INFO;
+    if (!strcmp(method, "get_block")) return XSL_RPC_JSON_GET_BLOCK;
+    return XSL_RPC_JSON_UNKNOWN;
 }
