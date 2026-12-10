@@ -2,7 +2,15 @@
 #include "wallet_sqi.h"
 
 #include <stdio.h>
-#include <string.h>
+
+static void print_hex(const uint8_t *bytes, size_t len)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; ++i) {
+        putchar(digits[bytes[i] >> 4]);
+        putchar(digits[bytes[i] & 15]);
+    }
+}
 
 int main(void)
 {
@@ -16,22 +24,20 @@ int main(void)
         0x65, 0x73, 0x74, 0x2d, 0x76, 0x30, 0x30, 0x31
     };
 
-    if (!xsl_sqi_keypair(public_key, secret_key)) {
-        fputs("SQIsign key generation failed\n", stderr);
-        return 1;
-    }
-    if (!xsl_sqi_sign(secret_key, digest, sizeof digest, signature)) {
-        fputs("SQIsign signing failed\n", stderr);
+    if (!xsl_sqi_keypair(public_key, secret_key) ||
+        !xsl_sqi_sign(secret_key, digest, sizeof digest, signature) ||
+        !xsl_verify_signature_reference(NULL, public_key, digest, signature)) {
+        fputs("native C SQIsign keygen/sign/verify failed\n", stderr);
         xsl_sqi_secret_key_wipe(secret_key);
         return 1;
     }
-    int valid = xsl_verify_signature_reference(NULL, public_key, digest, signature);
+
+    /* Captured by the differential script and passed directly to the Rust
+     * oracle. The secret is test-only and never printed in CI logs. */
+    print_hex(public_key, sizeof public_key); putchar(' ');
+    print_hex(digest, sizeof digest); putchar(' ');
+    print_hex(signature, sizeof signature); putchar(' ');
+    print_hex(secret_key, sizeof secret_key); putchar('\n');
     xsl_sqi_secret_key_wipe(secret_key);
-    memset(signature, 0, sizeof signature);
-    if (!valid) {
-        fputs("generated Scruple-format signature failed official verification\n", stderr);
-        return 1;
-    }
-    puts("native C SQIsign keygen/sign/compression/verification passed");
     return 0;
 }
