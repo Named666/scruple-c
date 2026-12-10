@@ -53,6 +53,15 @@ bounded address queries. These match the core roles of Rust's
 `SEEN_ADDRS_TABLE` and `ADDR_UTXOS_TABLE`. A future pruning implementation
 must preserve both indexes.
 
+Schema v8 adds an optional persistent `tx_index` keyed by transaction ID. The
+`./nob serve` command accepts `--txindex`; enabling it rebuilds the index from
+all active block bodies in the same database transaction, and block connect
+and disconnect update it atomically. Omitting `--txindex` disables and clears
+the index. `xsl_store_tx_location` returns the active-chain height and
+transaction position. Pruning is not implemented yet, so the Rust restriction
+that txindex and pruning cannot be combined is not applicable until pruning is
+added.
+
 Heights and amounts are encoded as blobs, not restricted to the SQLite signed integer range.
 
 ## Reproduce
