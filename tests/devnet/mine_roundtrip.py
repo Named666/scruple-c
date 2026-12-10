@@ -125,10 +125,28 @@ def rust_utxo_set(port, cookie, blocks):
     return ans
 
 
+def native_solo(binary, solo, data):
+    # Build and mine from C genesis before any Rust node exists.
+    out = subprocess.run([solo, str(int(time.time())), "3"], text=True,
+                         capture_output=True, check=True, timeout=120)
+    frames = out.stdout.splitlines()
+    assert len(frames) == 3
+    data.mkdir()
+    with node(binary, data) as (port, cookie):
+        assert rpc(port, cookie, "info")["height"] == 0
+        last = None
+        for height, block in enumerate(frames, 1):
+            last = rpc(port, cookie, "submit_block", block_hex=block)
+            assert last["height"] == height and last["became_tip"]
+        assert rpc(port, cookie, "info")["tip_hash"] == last["hash"]
+    print("Fully C-built coinbase templates and C-mined blocks 1–3 accepted by fresh Rust devnet.")
+
+
 def main():
-    binary, miner, checker, body_probe, oracle = (str(Path(x).resolve()) for x in sys.argv[1:])
+    binary, miner, checker, body_probe, oracle, solo = (str(Path(x).resolve()) for x in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="scruple-devnet-") as temp:
         root = Path(temp)
+        native_solo(binary, solo, root / "native-solo-check")
         data = root / "node"
         data.mkdir()
         alice, bob = root / "alice.json", root / "bob.json"

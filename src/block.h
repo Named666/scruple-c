@@ -4,6 +4,7 @@
 #include "commitment.h"
 
 enum { XSL_MAX_BLOCK_BYTES = 1000000, XSL_MAX_TRANSACTION_BYTES = 100000 };
+#define XSL_BLOCK_SUBSIDY UINT64_C(100000000)
 
 typedef struct {
     XslOutPoint point;

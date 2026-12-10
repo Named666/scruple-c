@@ -231,7 +231,7 @@ static XslBlockStatus finish(Check *c, XslVerifySignature verify, void *sig_ctx)
         for (size_t i = 1; i < spent->len; ++i)
             if (coin_cmp(&spent->items[i-1], &spent->items[i]) == 0) return XSL_BLOCK_SPENT;
     }
-    uint64_t reward = UINT64_C(100000000);
+    uint64_t reward = XSL_BLOCK_SUBSIDY;
     if (!add_amount(&reward, c->delta->fees) || c->coinbase_amount > reward)
         return XSL_BLOCK_COINBASE;
     if (c->jobs_len && !verify) return XSL_BLOCK_BACKEND;

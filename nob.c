@@ -18,17 +18,18 @@ int main(int argc, char **argv)
     bool parity = strcmp(task, "parity-probe") == 0;
     bool proof = strcmp(task, "proof-probe") == 0;
     bool miner = strcmp(task, "mine") == 0;
+    bool solo = strcmp(task, "solo-probe") == 0;
     bool headers = strcmp(task, "header-probe") == 0;
     bool bodies = strcmp(task, "body-probe") == 0;
     const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
     const char *rx_library = getenv("RANDOMX_LIBRARY");
     const char *cxx = getenv("CXX");
-    if ((proof || miner || headers) && (!rx_include || !rx_library)) {
+    if ((proof || miner || headers || solo) && (!rx_include || !rx_library)) {
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|solo-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -58,12 +59,12 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
-    if (proof || miner || headers) {
+    if (proof || miner || headers || solo) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I", rx_include,
                        "-c", "src/proof.c", "-o", "build/proof.o");
         if (!nob_cmd_run(&cmd)) return 1;
-        if (miner) {
+        if (miner || solo) {
             nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                            "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
                            "-c", "src/mining.c", "-o", "build/mining.o");
@@ -71,15 +72,17 @@ int main(int argc, char **argv)
         }
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-Isrc", "-c",
-                       miner ? "tools/mine.c" : headers ? "tests/devnet/header_probe.c" :
+                       miner ? "tools/mine.c" : solo ? "tests/devnet/solo_probe.c" :
+                       headers ? "tests/devnet/header_probe.c" :
                        "tests/parity/proof_probe.c",
                        "-o", "build/proof-main.o");
         if (!nob_cmd_run(&cmd)) return 1;
         nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread", "build/proof-main.o",
                        "build/proof.o");
-        if (miner) nob_cmd_append(&cmd, "build/mining.o");
+        if (miner || solo) nob_cmd_append(&cmd, "build/mining.o");
         nob_cmd_append(&cmd, "build/libscruple.a", rx_library, "-o",
-                       miner ? "build/scruple-c-mine" : headers ? "build/header-probe" :
+                       miner ? "build/scruple-c-mine" : solo ? "build/solo-probe" :
+                       headers ? "build/header-probe" :
                        "build/proof-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }

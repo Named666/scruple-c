@@ -16,4 +16,13 @@ typedef enum {
 XslMineStatus xsl_mine_block(XslProof *, const XslHash seed, uint8_t *block,
                             size_t len, uint64_t attempts, XslHash id);
 
+enum { XSL_COINBASE_TEMPLATE_MAX = XSL_HEADER_SIZE + 1 + 1 + XSL_VARINT_MAX + 1 + 1 +
+                                   XSL_HASH_SIZE + XSL_VARINT_MAX };
+
+/* Construct an empty-mempool block with one reward output. The caller
+ * provides a contextual header (parent, target, timestamp, and nonce);
+ * this sets its Merkle commitment. Returns length, or zero on error. */
+size_t xsl_build_coinbase_template(const XslHeader *, uint64_t height, uint8_t payout_version,
+                                   const XslHash payout, uint8_t block[static XSL_COINBASE_TEMPLATE_MAX]);
+
 #endif

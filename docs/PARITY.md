@@ -44,7 +44,7 @@ the C node does not have to open a Rust redb file.
 | Networking | Pending: wire frames, peer handshake/network magic, discovery/DNS seeds, IPv4/IPv6 and LAN behavior, headers-first sync, rate limits, scoring/bans, and transaction/block relay. |
 | Mempool | Pending: fees and dust policy, expiry, capacity and eviction, reorg re-admission, double-spend proofs, relay scheduling, and ownership-proven first-seen-safe replacement. |
 | RPC and CLI | Pending: the same authenticated request/response contracts and command groups (`node`, `genesis`, `info`, `mine`, `balance`, `send`, `bump-fee`, `wallet`, `multisig`). The existing mining bridge is not an implementation of the C node's RPC. |
-| Mining | C99 light-mode nonce search was verified against Rust devnet. Pending: C template construction/validation, continuous and parallel mining, full-memory mode, pool protocol, refresh/cancellation, reward address rotation, and network mining tests. |
+| Mining | C99 light-mode nonce search and native coinbase-only templates were verified against Rust devnet. Pending: full mempool-aware C templates, continuous and parallel mining, full-memory mode, pool protocol, refresh/cancellation, reward address rotation, and network mining tests. |
 | Wallet and multisig | Pending: BIP39/BYOE, exact HD derivation, address codecs, encryption/locking, recovery/rescan, sends and fees, pending spends, coin control, multisig vaults, offline/QR cosigning, and compatibility with pinned Rust vectors. |
 | Desktop GUI workflows | Port in a separate `gui/` WebCross/BaseDOM project. Its feature manifest tracks the official GUI, not just node RPC. No GUI runtime dependency in the C daemon. |
 
