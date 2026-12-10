@@ -697,6 +697,11 @@ int xsl_store_read_begin(XslStore *s)
     return exec_sql(s, "BEGIN");
 }
 
+int xsl_store_tip_guard_begin(XslStore *s)
+{
+    return exec_sql(s, "BEGIN IMMEDIATE");
+}
+
 int xsl_store_read_end(XslStore *s)
 {
     return finish(s, XSL_STORE_OK) == XSL_STORE_OK;

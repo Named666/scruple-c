@@ -441,7 +441,7 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
 
     size_t selected = select_stem_peer(origin, now);
     size_t pending = stem_find(id);
-    if (pending == SIZE_MAX && (stem_count == STEM_POOL_MAX || selected == SIZE_MAX)) {
+    if (pending == SIZE_MAX && (stem_count == STEM_POOL_MAX || (forwarded && selected == SIZE_MAX))) {
         fluff_locked(origin, id, bytes, len);
         pthread_mutex_unlock(&lock);
         return;
@@ -460,8 +460,9 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
         stem_pool[pending].len = len;
         stem_pool[pending].deadline = now + STEM_EMBARGO_SECONDS;
     }
-    if (selected == SIZE_MAX) fluff_locked(origin, id, bytes, len);
-    else (void)queue_tx_locked(origin, XSL_P2P_MSG_TX_STEM, bytes, len, selected);
+    if (selected != SIZE_MAX) (void)queue_tx_locked(origin, XSL_P2P_MSG_TX_STEM, bytes, len, selected);
+    else if (forwarded) fluff_locked(origin, id, bytes, len);
+    /* Retain a locally originated stem without peers until its embargo. */
     pthread_mutex_unlock(&lock);
 }
 

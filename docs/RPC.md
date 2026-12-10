@@ -67,8 +67,24 @@ This keeps a mined or invalidated spend from incorrectly appearing pending
 after a chain change. It does not yet implement pool readmission on reorg,
 bulk eviction or double-spend proofs; `double_spend_detected` is false.
 
+### Submit a signed transaction
+
+Send `{"method":"submit_tx","params":{"tx_hex":"<signed transaction hex>"}}`
+to the authenticated loopback endpoint. The node verifies the signed wire
+transaction and returns its transaction ID, fee, byte length, and
+`fast_fluff` setting. By default, it starts Dandelion stem relay and arms
+the embargo even if no peers are connected yet. Set `"fast_fluff":true`
+to broadcast to current peers immediately. Identical admitted submissions
+are idempotent. Success means local pool acceptance, not remote acceptance
+or confirmation. If the active tip changes during signature verification,
+retry against the new state.
+
+The validation path does not hold the pool lock during signature
+verification. Conflict proofs, fee bumps, full admission error text and
+several P2P relay policies still differ from Rust.
+
 **Not implemented here:** public/LAN RPC, persistent static tokens, wallet
-or mining controls, transaction submission, pruning, full Rust error
+or mining controls, pruning, full Rust error
 text and request parser parity. There is no unauthenticated health endpoint.
 
 `tests/p2p/rpc_roundtrip.py` compares the entire stable `info` response from
@@ -81,3 +97,7 @@ with pinned Rust, including a signed spend carried onto a side branch after
 a reorg. It also checks headers-first lookup, typed selector errors, and
 transaction lookup before and after a signed spend is mined, with and
 without a transaction index and after the containing block is detached.
+
+`tests/p2p/submit_rpc_roundtrip.py` submits two Rust-signed spends to C,
+checks Rust-compatible acceptance, conflict and request handling, and
+verifies that a separate Rust peer receives and mines the exact spends.

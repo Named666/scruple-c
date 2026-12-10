@@ -172,7 +172,7 @@ static int params_object(Json *j, XslRpcParams *params)
     if (take(j, '}')) return 1;
     do {
         ws(j);
-        char key[10];
+        char key[16];
         if (!string(j, key, sizeof key)) return 0;
         ws(j);
         if (!take(j, ':')) return 0;
@@ -199,6 +199,13 @@ static int params_object(Json *j, XslRpcParams *params)
                 if (!string_with_size(&str, params->txid, sizeof params->txid, &params->txid_len))
                     return 0;
             }
+        } else if (!strcmp(key, "tx_hex")) {
+            params->tx_hex_start = type == STRING ? start : NULL;
+            params->tx_hex_end = type == STRING ? j->p : NULL;
+        } else if (!strcmp(key, "fast_fluff")) {
+            params->fast_fluff_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
+                                     type == BOOLEAN ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
+            params->fast_fluff = type == BOOLEAN && *start == 't';
         } else if (!strcmp(key, "verbose")) {
             params->verbose_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
                                    type == BOOLEAN ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
@@ -209,6 +216,13 @@ static int params_object(Json *j, XslRpcParams *params)
     return take(j, '}');
 }
 
+int xsl_rpc_json_tx_hex(const XslRpcParams *params, char *out, size_t cap, size_t *len)
+{
+    if (!params->tx_hex_start) return 0;
+    Json str = {params->tx_hex_start, params->tx_hex_end};
+    return string_with_size(&str, out, cap, len);
+}
+
 XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcParams *params)
 {
     Json j = {bytes, bytes + size};
@@ -216,7 +230,7 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     ws(&j);
     if (!take(&j, '{')) return XSL_RPC_JSON_INVALID;
     int method_seen = 0, params_seen = 0, params_ok = 1;
-    char method[12];
+    char method[16];
     do {
         char key[10];
         ws(&j);
@@ -248,5 +262,6 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "info")) return XSL_RPC_JSON_INFO;
     if (!strcmp(method, "get_block")) return XSL_RPC_JSON_GET_BLOCK;
     if (!strcmp(method, "get_tx")) return XSL_RPC_JSON_GET_TX;
+    if (!strcmp(method, "submit_tx")) return XSL_RPC_JSON_SUBMIT_TX;
     return XSL_RPC_JSON_UNKNOWN;
 }

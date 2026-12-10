@@ -818,6 +818,60 @@ static int rpc_read_tx(const XslHash hash, XslMempoolSnapshot *snapshot)
     return found;
 }
 
+static const char *rpc_submit_tx(XslNetwork net, XslStore *store, const uint8_t *bytes,
+                                  size_t size, int fast_fluff, XslHash id, uint64_t *fee)
+{
+    static const char unavailable[] = "Could not validate transaction against active chain";
+    XslIndexedHeader tip, current;
+    XslMempoolPreflight *candidate = NULL;
+    XslBlockStatus validation;
+    XslMempoolStatus status = XSL_MEMPOOL_BACKEND;
+
+    if (!xsl_store_read_begin(store)) return unavailable;
+    if (xsl_store_tip(store, &tip) && tip.height < UINT64_MAX)
+        status = xsl_mempool_preflight(net, bytes, size, tip.height + 1,
+                                       xsl_store_utxo, store, &validation, &candidate);
+    if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
+    if (status == XSL_MEMPOOL_ACCEPTED)
+        status = xsl_mempool_verify(candidate, xsl_verify_signature_reference, NULL, &validation);
+
+    const char *failure = NULL;
+    if (status == XSL_MEMPOOL_ACCEPTED) {
+        int64_t now = clock_ms();
+        if (now < 0 || !xsl_store_tip_guard_begin(store)) status = XSL_MEMPOOL_BACKEND;
+        else {
+            if (!xsl_store_tip(store, &current)) status = XSL_MEMPOOL_BACKEND;
+            else if (memcmp(current.id, tip.id, XSL_HASH_SIZE))
+                failure = "active chain changed during transaction verification; retry";
+            else {
+                pthread_mutex_lock(&mempool_mutex);
+                (void)xsl_mempool_prune_expired(mempool, (uint64_t)(now / 1000));
+                status = xsl_mempool_commit(mempool, candidate, (uint64_t)(now / 1000),
+                                             &validation, id, fee);
+                pthread_mutex_unlock(&mempool_mutex);
+            }
+            if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
+        }
+    }
+    xsl_mempool_preflight_free(candidate);
+    if (failure) return failure;
+    if (status == XSL_MEMPOOL_ACCEPTED || status == XSL_MEMPOOL_ALREADY_KNOWN) {
+        xsl_relay_tx(0, fast_fluff ? XSL_P2P_MSG_TX_FLUFF : XSL_P2P_MSG_TX_STEM, bytes, size, 0);
+        return NULL;
+    }
+    if (status == XSL_MEMPOOL_CONFLICT) return "invalid transaction: double-spend conflict in mempool";
+    if (status == XSL_MEMPOOL_FULL) return "mempool full: transaction fee rate too low to displace existing entries";
+    if (status != XSL_MEMPOOL_INVALID) return unavailable;
+    switch (validation) {
+    case XSL_BLOCK_COINBASE: return "invalid transaction: unexpected coinbase tx";
+    case XSL_BLOCK_SPENT: return "invalid transaction: missing or immature input";
+    case XSL_BLOCK_SIGNATURE: return "invalid transaction: SQIsign verification failed";
+    case XSL_BLOCK_POLICY: return "invalid transaction: non-standard transaction";
+    case XSL_BLOCK_FEE: return "invalid transaction: transaction fee too low";
+    default: return "invalid transaction: failed transaction validation";
+    }
+}
+
 static void rpc_read_live(XslRpcLive *out)
 {
     pthread_mutex_lock(&mempool_mutex);
@@ -1237,7 +1291,7 @@ int main(int argc, char **argv)
     int rpc_failed = 0;
     if (rpc_host && !stopping) {
         char bound[6];
-        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, rpc_read_live, rpc_read_tx, bound);
+        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, rpc_read_live, rpc_read_tx, rpc_submit_tx, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;

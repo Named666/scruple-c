@@ -1,4 +1,4 @@
-#include "block.h"
+#include "block_internal.h"
 #include "network_internal.h"
 #include "wire_internal.h"
 
@@ -21,7 +21,7 @@ typedef struct {
     XslHash digest;
 } SigJob;
 
-typedef struct {
+struct XslTxCheck {
     uint64_t height, coinbase_amount;
     uint8_t maturity;
     size_t tx_index;
@@ -38,7 +38,8 @@ typedef struct {
     XslWireAuth auth[XSL_MAX_TX_IO];
     XslSpentOutput spent[XSL_MAX_TX_IO];
     Owner owners[XSL_MAX_TX_IO];
-} Check;
+};
+typedef XslTxCheck Check;
 
 static int point_cmp(const XslOutPoint *p, const XslOutPoint *q)
 {
@@ -293,11 +294,18 @@ XslBlockStatus xsl_check_block_body_commitment(const uint8_t *data, size_t len, 
     return result;
 }
 
-XslBlockStatus xsl_validate_mempool_tx(XslNetwork network, const uint8_t *data,
-                                      size_t len, uint64_t next_height,
-                                      XslUtxoLookup lookup, void *utxo_ctx,
-                                      XslVerifySignature verify, void *sig_ctx,
-                                      XslBlockDelta **out)
+void xsl_tx_check_free(XslTxCheck *check)
+{
+    if (!check) return;
+    xsl_block_delta_free(check->delta);
+    free(check->ids);
+    free(check->jobs);
+    free(check);
+}
+
+XslBlockStatus xsl_tx_check_prepare(XslNetwork network, const uint8_t *data, size_t len,
+                                    uint64_t next_height, XslUtxoLookup lookup, void *utxo_ctx,
+                                    XslTxCheck **out)
 {
     if (!out) return XSL_BLOCK_BACKEND;
     *out = NULL;
@@ -338,13 +346,36 @@ XslBlockStatus xsl_validate_mempool_tx(XslNetwork network, const uint8_t *data,
             const uint64_t min_fee = (uint64_t)len; /* Rust MIN_RELAY_FEE_PER_BYTE is 1. */
             if (c->delta->fees < min_fee) status = XSL_BLOCK_FEE;
         }
-        if (status == XSL_BLOCK_OK) status = verify_jobs(c, verify, sig_ctx);
     }
-    if (status == XSL_BLOCK_OK) *out = c->delta;
-    else xsl_block_delta_free(c->delta);
-    free(c->ids);
-    free(c->jobs);
-    free(c);
+    if (status == XSL_BLOCK_OK) *out = c;
+    else xsl_tx_check_free(c);
+    return status;
+}
+
+XslBlockStatus xsl_tx_check_verify(XslTxCheck *check, XslVerifySignature verify, void *ctx,
+                                   XslBlockDelta **out)
+{
+    *out = NULL;
+    if (!check || !check->delta) return XSL_BLOCK_BACKEND;
+    XslBlockStatus status = verify_jobs(check, verify, ctx);
+    if (status == XSL_BLOCK_OK) {
+        *out = check->delta;
+        check->delta = NULL;
+    }
+    return status;
+}
+
+XslBlockStatus xsl_validate_mempool_tx(XslNetwork network, const uint8_t *data, size_t len,
+                                      uint64_t next_height, XslUtxoLookup lookup, void *utxo_ctx,
+                                      XslVerifySignature verify, void *sig_ctx, XslBlockDelta **out)
+{
+    if (!out) return XSL_BLOCK_BACKEND;
+    *out = NULL;
+    XslTxCheck *check;
+    XslBlockStatus status = xsl_tx_check_prepare(network, data, len, next_height, lookup,
+                                                 utxo_ctx, &check);
+    if (status == XSL_BLOCK_OK) status = xsl_tx_check_verify(check, verify, sig_ctx, out);
+    xsl_tx_check_free(check);
     return status;
 }
 

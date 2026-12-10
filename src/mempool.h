@@ -38,11 +38,11 @@ XslMempoolStatus xsl_mempool_add(XslMempool *, const uint8_t *, size_t,
                                  XslUtxoLookup, void *, XslVerifySignature, void *,
                                  XslBlockStatus *validation_status, XslHash txid,
                                  uint64_t *fee);
-/* Split validation around the costly signature operation. Preflight parses
- * and validates policy/UTXO state, owning a copy of bytes and spent UTXOs.
- * Call verify without the pool lock, then commit under it; commit rechecks
- * duplicate and input conflicts because state may have changed meanwhile. */
-XslMempoolStatus xsl_mempool_preflight(XslMempool *, const uint8_t *, size_t,
+/* Build an owned, exact-wire candidate against a caller-provided chain
+ * snapshot; neither preflight nor verify accesses the pool. Before commit,
+ * the caller must pin and match that same active state and hold the pool
+ * lock. Commit rechecks duplicate/alternate witnesses and pool conflicts. */
+XslMempoolStatus xsl_mempool_preflight(XslNetwork, const uint8_t *, size_t,
                                        uint64_t next_height, XslUtxoLookup, void *,
                                        XslBlockStatus *, XslMempoolPreflight **);
 XslMempoolStatus xsl_mempool_verify(XslMempoolPreflight *, XslVerifySignature,
