@@ -2,7 +2,7 @@ use scruple::{
     chain::genesis_block,
     codec::{CodecError, Decoder},
     params::{Network, NetworkParams},
-    pow::{bits_to_target, genesis_randomx_seed, next_target_bits, randomx_seed_height, target_to_bits, work_from_bits, U256},
+    pow::{bits_to_target, genesis_randomx_seed, next_target_bits, randomx_seed_height, target_to_bits, work_from_bits, RandomXEngine, U256},
     types::{Block, BlockHeader, Transaction},
 };
 use std::io::{self, BufRead};
@@ -18,7 +18,7 @@ fn describe(error: CodecError) -> String {
     .to_string()
 }
 
-fn run(mode: &str, input: &str) -> Result<String, CodecError> {
+fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecError> {
     if mode == "genesis" {
         let network = match input {
             "0" => Network::Mainnet,
@@ -37,6 +37,19 @@ fn run(mode: &str, input: &str) -> Result<String, CodecError> {
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "proof" => {
+            let seed = buf[..32].try_into().unwrap();
+            let mut d = Decoder::new(&buf[32..]);
+            let h = BlockHeader::decode(&mut d)?;
+            d.ensure_eof()?;
+            let hash = rx.hash_header(seed, &h).unwrap();
+            let result = match scruple::pow::hash_meets_target(&hash, h.target_bits) {
+                Ok(true) => "valid",
+                Ok(false) => "high",
+                Err(_) => "bounds",
+            };
+            format!("{} {result}", hex::encode(hash))
+        }
         "compact" | "work" => {
             let bits = u32::from_be_bytes(buf.try_into().unwrap());
             let value = if mode == "work" {
@@ -88,9 +101,10 @@ fn run(mode: &str, input: &str) -> Result<String, CodecError> {
 }
 
 fn main() {
+    let mut rx = RandomXEngine::new();
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         let (mode, input) = line.split_once(' ').unwrap();
-        println!("{}", run(mode, input).unwrap_or_else(describe));
+        println!("{}", run(&mut rx, mode, input).unwrap_or_else(describe));
     }
 }

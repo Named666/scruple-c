@@ -12,8 +12,16 @@ int main(int argc, char **argv)
     bool sanitize = strcmp(task, "sanitize") == 0;
     bool test = strcmp(task, "test") == 0 || sanitize;
     bool parity = strcmp(task, "parity-probe") == 0;
-    if (argc > 2 || (!test && !parity && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe]", argv[0]);
+    bool proof = strcmp(task, "proof-probe") == 0;
+    const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
+    const char *rx_library = getenv("RANDOMX_LIBRARY");
+    const char *cxx = getenv("CXX");
+    if (proof && (!rx_include || !rx_library)) {
+        nob_log(NOB_ERROR, "proof-probe needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY");
+        return 2;
+    }
+    if (argc > 2 || (!test && !parity && !proof && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -41,6 +49,19 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
+    if (proof) {
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I", rx_include,
+                       "-c", "src/proof.c", "-o", "build/proof.o");
+        if (!nob_cmd_run(&cmd)) return 1;
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-Isrc", "-c", "tests/parity/proof_probe.c",
+                       "-o", "build/proof-probe.o");
+        if (!nob_cmd_run(&cmd)) return 1;
+        nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread", "build/proof-probe.o",
+                       "build/proof.o", "build/libscruple.a", rx_library, "-o", "build/proof-probe");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     if (!test && !parity) return 0;
     nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                    "-Wall", "-Wextra", "-Werror", "-Isrc");

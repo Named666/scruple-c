@@ -5,7 +5,7 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 | Scope | Evidence / follow-up |
 | --- | --- |
 | Wire syntax and commitments | Differential corpus exercises the Rust decoder and hash functions directly. It compares success values, canonical bytes, and error categories, including truncation, malformed inputs, multisig layouts, odd Merkle trees and all genesis networks. This does not cover signature or consensus validation. |
-| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, and epoch selection. Next: RandomX hash verification and SQIsign interoperability vectors. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
+| PoW and consensus | Differential checks cover compact targets, exact-width work and LWMA arithmetic, epoch selection, and light-mode RandomX digests and declared-target results. Next: SQIsign interoperability vectors and contextual header rules. Follow with the UTXO state transition, rejection rules, maturity, and reorg tests. |
 | Mempool and persistence | Match policy decisions and observable state, including replacement, restarts, undo and pruning. Do not require identical database internals. |
 | Node and wallet | Compare P2P messages and RPC contracts using local Rust↔C peers, then wallet derivation, signing, encryption, CLI and desktop behavior. Track Rust GUI tests separately, not as silently excluded cases. |
 
@@ -32,3 +32,29 @@ python3 tests/parity/compare.py build/parity-probe upstream/target/release/examp
 ```
 
 Run the unmodified upstream suite with `cargo test --release --workspace --locked` (see upstream CI for the native GUI dependencies). Neither an upstream-only pass nor the differential subset is full C parity. Full parity means mapping upstream tests to native checks or cross-client scenarios and accounting explicitly for ignored/platform-specific cases.
+
+## Verify the optional RandomX adapter
+
+The base library has no RandomX dependency. The optional C99 adapter links the same
+native RandomX library built from the pinned Rust lockfile (`randomx-rs 1.6.0`).
+From the same clean upstream checkout above, after building the oracle:
+
+```sh
+rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -print -quit)
+rx_dir=$(dirname "$(dirname "$rx_header")")
+RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob proof-probe
+python3 tests/parity/compare_proof.py build/proof-probe upstream/target/release/examples/c_parity_oracle
+```
+
+Each case compares the full 32-byte digest and target verdict. The C test also
+changes seeds across the two-entry cache. This only covers light-mode verification;
+mining, full-memory mode, and context-dependent block acceptance aren't implemented.
+
+## Baseline observed at v0.0.6
+
+The headless Rust package listed 293 tests with
+`cargo test --release --locked -p scruple -- --list`. Its first unit-suite run
+passed 129 of 130; `template_timestamp_guard_and_mine_wait_under_future_mtp`
+failed its live-clock boundary assertion, then passed in isolation. That
+rerun is not a clean full-suite result. Rust integration and GUI tests are not
+counted as checked here.
