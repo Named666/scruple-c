@@ -232,6 +232,7 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
         (kind != XSL_P2P_MSG_TX_STEM && kind != XSL_P2P_MSG_TX_FLUFF)) return;
     pthread_mutex_lock(&lock);
     size_t selected = SIZE_MAX;
+    uint8_t relay_kind = kind;
     if (kind == XSL_P2P_MSG_TX_STEM) {
         /* Stem hops are single-recipient; choose one live eligible session in
          * registration order. A future epoch selector can replace this stable
@@ -243,16 +244,18 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
                 break;
             }
         }
+        /* Rust fluffs a forwarded stem when no next hop is available. */
+        if (selected == SIZE_MAX) relay_kind = XSL_P2P_MSG_TX_FLUFF;
     }
     for (size_t i = 0; i < SESSION_MAX; ++i) {
         XslRelayPeer *p = peers[i];
         if (!p || !p->hello || p->id == origin || p->tx_count == XSL_RELAY_TX_QUEUE ||
-            (kind == XSL_P2P_MSG_TX_STEM && i != selected)) continue;
+            (relay_kind == XSL_P2P_MSG_TX_STEM && i != selected)) continue;
         uint8_t *copy = malloc(len);
         if (!copy) continue;
         memcpy(copy, bytes, len);
         if (!p->tx_count && !wake_peer(p)) { free(copy); continue; }
-        p->tx_queued[p->tx_count++] = (XslRelayTx){kind, copy, len};
+        p->tx_queued[p->tx_count++] = (XslRelayTx){relay_kind, copy, len};
     }
     pthread_mutex_unlock(&lock);
 }
