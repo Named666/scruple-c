@@ -26,7 +26,8 @@ int main(int argc, char **argv)
     bool wallet_hd = strcmp(task, "wallet-hd") == 0;
     bool wallet_bip39 = strcmp(task, "wallet-bip39") == 0;
     bool address = strcmp(task, "address-probe") == 0;
-    bool wallet_lock = strcmp(task, "wallet-lock-test") == 0;\n    bool wallet_entropy = strcmp(task, "wallet-entropy") == 0;
+    bool wallet_lock = strcmp(task, "wallet-lock-test") == 0;
+    bool wallet_entropy = strcmp(task, "wallet-entropy") == 0;
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
