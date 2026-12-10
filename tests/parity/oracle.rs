@@ -61,6 +61,13 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(hex::encode(out));
     }
+    if mode == "sqi_sign" {
+        let (sk_hex, message_hex) = input.split_once(':').expect("secret:message hex");
+        let sk = hex::decode(sk_hex).unwrap();
+        let message = hex::decode(message_hex).unwrap();
+        let signature = scruple::crypto::sign_message(&sk, &message).unwrap();
+        return Ok(hex::encode(signature));
+    }
     if mode == "sqi_fixture" {
         let n = input.parse::<u8>().unwrap();
         let message = [n ^ 0x5a; 32];
