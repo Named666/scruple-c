@@ -19,6 +19,7 @@ Build the pinned C SQIsign dependency and the Scruple C library:
 ```sh
 git clone https://github.com/SQISign/the-sqisign.git sqisign-ref
 git -C sqisign-ref checkout --detach 6d017708db403bf83977fa70770fc4f7f9e9ff21
+python3 tools/patch_sqisign_seeded_keygen.py sqisign-ref
 cmake -S sqisign-ref -B sqisign-ref/build -DCMAKE_BUILD_TYPE=Release \
   -DSQISIGN_BUILD_TYPE=ref -DENABLE_TESTS=OFF -DENABLE_SIGN=ON -DBUILD_SHARED_LIBS=ON
 cmake --build sqisign-ref/build --target sqisign_p324_3
@@ -42,11 +43,11 @@ This is not coverage of every Rust consensus edge case or a mainnet
 readiness guarantee.
 
 
-The CI wallet check tests both directions: Rust verifies C-generated keys and
-signatures, then C verifies a Rust signature made with the C-generated secret
-key. The Rust executable is a test oracle only; the shipped wallet code is C.
-This checks serialized-key and compressed-signature interoperability rather
-than expecting randomized signatures to be byte-identical.
+The CI wallet check compares deterministic seed-0x42 public keys byte for
+byte against the Rust golden vector. It also tests both signing directions:
+Rust verifies a C signature, then C verifies a Rust signature made from the
+same C-generated secret key. The Rust executable is a test oracle only; wallet
+operations are implemented in C.
 
 `src/wallet_sqi.c` provides actual C Level 1 key generation and signing. It
 returns an 83-byte public key, a 270-byte compact secret key, and Scruple's
