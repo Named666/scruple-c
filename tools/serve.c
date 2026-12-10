@@ -5,6 +5,7 @@
 #include "store.h"
 #include "p2p_wire.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -116,12 +117,38 @@ static int numeric_peer_address(const char *address)
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
-    int valid = getaddrinfo(host, service, &hints, &result) == 0;
-    if (result) freeaddrinfo(result);
+    if (getaddrinfo(host, service, &hints, &result) != 0) return 0;
+    int valid = 0;
+    for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
+        if (ai->ai_family == AF_INET && ai->ai_addrlen >= sizeof(struct sockaddr_in)) {
+            const struct sockaddr_in *sa = (const struct sockaddr_in *)ai->ai_addr;
+            uint32_t ip = ntohl(sa->sin_addr.s_addr);
+            if (ip != INADDR_ANY && !IN_MULTICAST(ip)) valid = 1;
+        } else if (ai->ai_family == AF_INET6 && ai->ai_addrlen >= sizeof(struct sockaddr_in6)) {
+            const struct sockaddr_in6 *sa = (const struct sockaddr_in6 *)ai->ai_addr;
+            if (!IN6_IS_ADDR_UNSPECIFIED(&sa->sin6_addr) &&
+                !IN6_IS_ADDR_MULTICAST(&sa->sin6_addr)) valid = 1;
+        }
+    }
+    freeaddrinfo(result);
     if (!valid) return 0;
     char *end = NULL;
     unsigned long p = strtoul(service, &end, 10);
     return end && *end == '\0' && p > 0 && p <= 65535;
+}
+
+static int send_stored_peers(int fd, XslNetwork net, XslStore *store, const char *external_addr)
+{
+    char storage[PEERS_MAX][PEER_ADDRESS_MAX + 1];
+    const char *peers[PEERS_MAX];
+    size_t count = 0, selected = 0;
+    if (!xsl_store_peers(store, storage, PEERS_MAX, &count)) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!numeric_peer_address(storage[i]) ||
+            (external_addr && !strcmp(external_addr, storage[i]))) continue;
+        peers[selected++] = storage[i];
+    }
+    return send_peers(fd, net, peers, selected);
 }
 
 static int send_headers(int fd, XslNetwork net, XslStore *store,
@@ -191,8 +218,28 @@ static int take_request(RequestWindow *window, uint8_t kind)
     return 1;
 }
 
-static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *external_addr,
-                      const char *const *peers, size_t peer_count)
+static int remember_peer_message(XslStore *store, const uint8_t *payload, size_t length)
+{
+    if (length < 2) return 0;
+    size_t count = (size_t)payload[0] | ((size_t)payload[1] << 8);
+    if (count > PEERS_MAX) return 0;
+    size_t offset = 2;
+    for (size_t i = 0; i < count; ++i) {
+        if (length - offset < 2) return 0;
+        size_t n = (size_t)payload[offset] | ((size_t)payload[offset + 1] << 8);
+        offset += 2;
+        if (!n || n > PEER_ADDRESS_MAX || n > length - offset ||
+            memchr(payload + offset, '\0', n)) return 0;
+        char address[PEER_ADDRESS_MAX + 1];
+        memcpy(address, payload + offset, n);
+        address[n] = '\0';
+        if (numeric_peer_address(address) && xsl_store_peer_remember(store, address) < 0) return 0;
+        offset += n;
+    }
+    return offset == length;
+}
+
+static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *external_addr)
 {
     uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
     if (!payload) return 0;
@@ -231,7 +278,10 @@ static int serve_peer(int fd, XslNetwork net, XslStore *store, const char *exter
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
             if (frame.payload_len) break;
             if (!take_request(&window, frame.kind)) continue;
-            if (!send_peers(fd, net, peers, peer_count)) break;
+            if (!send_stored_peers(fd, net, store, external_addr)) break;
+        } else if (handshaken && frame.kind == XSL_P2P_MSG_PEERS) {
+            if (!take_request(&window, XSL_P2P_MSG_GET_PEERS)) continue;
+            if (!remember_peer_message(store, payload, frame.payload_len)) break;
         }
     }
     free(payload);
@@ -304,6 +354,13 @@ int main(int argc, char **argv)
         fputs("Could not open chain store.\n", stderr);
         return 1;
     }
+    for (size_t i = 0; i < peer_count; ++i) {
+        if (xsl_store_peer_remember(store, peers[i]) < 0) {
+            fputs("Could not persist configured peer.\n", stderr);
+            xsl_store_close(store);
+            return 1;
+        }
+    }
     int listener = listen_on(argv[3], argv[4]);
     if (listener < 0) {
         fputs("Could not bind P2P listener.\n", stderr);
@@ -319,7 +376,7 @@ int main(int argc, char **argv)
         if (ready <= 0 || !(p.revents & POLLIN)) continue;
         int peer = accept(listener, NULL, NULL);
         if (peer < 0) { if (errno == EINTR) continue; break; }
-        (void)serve_peer(peer, net, store, external_addr, peers, peer_count);
+        (void)serve_peer(peer, net, store, external_addr);
         close(peer);
     }
     close(listener);
