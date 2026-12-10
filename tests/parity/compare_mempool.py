@@ -35,11 +35,13 @@ def main():
 
     got = {}
     for row in run(c_probe, inputs):
-        name, status, first, second, count, size, fee = row.split()
+        name, status, first, second, count, size, fee, expired, after_expiry = row.split()
         got[name] = status
         accepted = expectations[name] == "ok"
         if int(first) != (0 if accepted else 4):
             raise RuntimeError(f"pool add result mismatch for {name}: {row}")
+        if int(expired) != (1 if accepted else 0) or int(after_expiry) != 0:
+            raise RuntimeError(f"expiry pruning mismatch for {name}: {row}")
         if accepted:
             if int(second) != 1 or int(count) != 1 or int(size) != tx_sizes[name]:
                 raise RuntimeError(f"duplicate/index accounting mismatch for {name}: {row}")
