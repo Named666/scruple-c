@@ -197,10 +197,13 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
     # without changing the accumulated active chain or UTXOs.
     assert not archived()
     with sqlite3.connect(db) as con:
-        con.execute("DROP TABLE side")
-        con.execute("DROP TABLE pending_header")
-        con.execute("DROP TABLE best_height")
-        con.execute("DROP TABLE invalid_header")
+        # Restore the complete v1 schema. Remove every table introduced by
+        # later versions before lowering user_version; leaving newer tables in
+        # place creates an impossible mixed-version database and correctly makes
+        # CREATE TABLE migrations fail.
+        for table in ("tx_index", "store_config", "addr_utxo", "seen_addr",
+                      "peer", "invalid_header", "pending_header", "best_height", "side"):
+            con.execute(f"DROP TABLE {table}")
         con.execute("PRAGMA user_version=1")
     assert call("tip") == f"4 {blocks[3]['hash']}" and disk_utxos(db) == final
     assert not archived()
