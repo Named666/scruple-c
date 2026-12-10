@@ -75,6 +75,13 @@ int main(int argc, char **argv)
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
                        "src/bip39.c", "tests/parity/wallet_bip39_probe.c", "-lcrypto",
                        "-o", "build/wallet-bip39-probe");
+        if (!nob_cmd_run(&cmd)) return 1;
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
+                       "-Ivendor/utf8proc", "src/bip39.c",
+                       "vendor/utf8proc/utf8proc.c",
+                       "tests/parity/wallet_bip39_seed_probe.c", "-lcrypto",
+                       "-o", "build/wallet-bip39-seed-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     if (wallet_sqi) {
