@@ -1,6 +1,8 @@
 #include "header_index.h"
 #include "block.h"
 #include "sqisign.h"
+#include "sqi_curve.h"
+#include "sqi_pairing.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -299,6 +301,31 @@ static void sqisign_encoding(void)
     assert(!xsl_sqi_decode_compressed(compressed, sizeof compressed - 1, &sig));
 }
 
+static void sqisign_arithmetic(void)
+{
+    XslFp a = xsl_fp_small(2), b = xsl_fp_small(3);
+    assert(xsl_fp_equal(xsl_fp_mul(a, b), xsl_fp_small(6)));
+    assert(xsl_fp_equal(xsl_fp_mul(a, xsl_fp_inv(a)), xsl_fp_small(1)));
+    assert(xsl_fp_equal(xsl_fp_half(a), xsl_fp_small(1)));
+    XslFp2 z = {a, b}, root;
+    assert(xsl_fp2_sqrt(xsl_fp2_square(z), &root));
+    assert(xsl_fp2_equal(xsl_fp2_square(z), xsl_fp2_square(root)));
+    XslSqiCurve curve;
+    XslSqiBasis basis;
+    assert(!xsl_sqi_curve_from_a(xsl_fp2_small(2), &curve));
+    assert(xsl_sqi_curve_from_a(xsl_fp2_small(0), &curve));
+    assert(xsl_sqi_basis_from_hint(&curve, 2, 0, &basis));
+    XslSqiPoint twice = xsl_sqi_double(basis.p, &curve);
+    assert(xsl_sqi_point_is_two_torsion(twice, &curve));
+    assert(xsl_sqi_point_is_infinity(xsl_sqi_double(twice, &curve)));
+    assert(xsl_sqi_basis_from_hint(&curve, 4, 0, &basis));
+    XslFp2 g;
+    uint8_t dlog[XSL_SQI_FIELD_BYTES];
+    assert(xsl_sqi_weil(&curve, &basis, 4, &g));
+    assert(xsl_sqi_dlog_2e(xsl_fp2_square(g), xsl_fp2_inv(g), 4, dlog));
+    assert(dlog[0] == 2);
+}
+
 int main(void)
 {
     varints();
@@ -312,6 +339,7 @@ int main(void)
     spend_commitment();
     coinbase_delta();
     sqisign_encoding();
-    puts("wire, commitments, difficulty, header context, block body and SQIsign encoding: 11 groups passed");
+    sqisign_arithmetic();
+    puts("wire, commitments, difficulty, header context, block body and SQIsign: 12 groups passed");
     return 0;
 }

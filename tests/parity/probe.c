@@ -1,5 +1,9 @@
 #include "difficulty.h"
 #include "sqisign.h"
+#include "sqi_field.h"
+#include "sqi_curve.h"
+#include "sqi_pairing.h"
+#include "sqi_challenge.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -40,6 +44,133 @@ static XslWireStatus run(const char *mode, char *value)
     }
     size_t len = unhex(value);
     const uint8_t *data = (const uint8_t *)value;
+    if (!strcmp(mode, "sqi_pairing")) {
+        XslSqiCurve curve;
+        XslSqiBasis basis;
+        XslFp2 a, g;
+        if (len != 85 + XSL_SQI_FIELD_BYTES ||
+            !xsl_fp2_decode(data, XSL_SQI_FP2_BYTES, &a) || !xsl_sqi_curve_from_a(a, &curve))
+            return XSL_WIRE_BOUNDS;
+        unsigned degree = data[83] | ((unsigned)data[84] << 8);
+        if (!xsl_sqi_basis_from_hint(&curve, degree, data[82], &basis) ||
+            !xsl_sqi_weil(&curve, &basis, degree, &g)) return XSL_WIRE_BOUNDS;
+        XslFp2 f = xsl_fp2_small(1);
+        for (unsigned i = degree; i--;) {
+            f = xsl_fp2_square(f);
+            if ((data[85+i/8] >> (i%8)) & 1u) f = xsl_fp2_mul(f, g);
+        }
+        uint8_t result[XSL_SQI_FIELD_BYTES], generator[XSL_SQI_FP2_BYTES];
+        if (!xsl_sqi_dlog_2e(f, xsl_fp2_inv(g), degree, result)) return XSL_WIRE_BOUNDS;
+        xsl_fp2_encode(g, generator);
+        hex(generator, sizeof generator);
+        putchar(' ');
+        hex(result, sizeof result);
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "sqi_basis")) {
+        XslSqiCurve curve;
+        XslSqiBasis basis;
+        XslFp2 a;
+        if (len != XSL_SQI_FP2_BYTES + 3 ||
+            !xsl_fp2_decode(data, XSL_SQI_FP2_BYTES, &a) || !xsl_sqi_curve_from_a(a, &curve))
+            return XSL_WIRE_BOUNDS;
+        unsigned bits = data[83] | ((unsigned)data[84] << 8);
+        if (!xsl_sqi_basis_from_hint(&curve, bits, data[82], &basis)) return XSL_WIRE_BOUNDS;
+        XslSqiPoint p[] = {basis.p, basis.q, basis.difference};
+        for (size_t i = 0; i < 3; ++i) {
+            if (xsl_sqi_point_is_infinity(p[i])) fputs("infinity", stdout);
+            else {
+                uint8_t out[XSL_SQI_FP2_BYTES];
+                xsl_fp2_encode(xsl_fp2_mul(p[i].x, xsl_fp2_inv(p[i].z)), out);
+                hex(out, sizeof out);
+            }
+            putchar(';');
+        }
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "sqi_curve")) {
+        XslFp2 components[7];
+        XslSqiCurve curve;
+        const size_t prefix = 1 + 7 * XSL_SQI_FP2_BYTES;
+        if (len != prefix + 24) return XSL_WIRE_BOUNDS;
+        for (size_t i = 0; i < 7; ++i)
+            if (!xsl_fp2_decode(data + 1 + i * XSL_SQI_FP2_BYTES,
+                                XSL_SQI_FP2_BYTES, &components[i])) return XSL_WIRE_BOUNDS;
+        if (!xsl_sqi_curve_from_a(components[0], &curve)) return XSL_WIRE_BOUNDS;
+        XslSqiBasis b = {{components[1], components[2]}, {components[3], components[4]},
+                        {components[5], components[6]}};
+        XslSqiPoint result;
+        switch (data[0]) {
+        case 0: result = xsl_sqi_double(b.p, &curve); break;
+        case 1: result = xsl_sqi_diff_add(b.p, b.q, b.difference); break;
+        case 2: if (!xsl_sqi_ladder(b.p, data + prefix, 24, 192, &curve, &result))
+                    return XSL_WIRE_BOUNDS;
+                break;
+        case 3: if (!xsl_sqi_ladder3(&b, data + prefix, 24, &curve, &result))
+                    return XSL_WIRE_BOUNDS;
+                break;
+        default: return XSL_WIRE_BOUNDS;
+        }
+        if (xsl_sqi_point_is_infinity(result)) fputs("infinity", stdout);
+        else {
+            uint8_t out[XSL_SQI_FP2_BYTES];
+            xsl_fp2_encode(xsl_fp2_mul(result.x, xsl_fp2_inv(result.z)), out);
+            hex(out, sizeof out);
+        }
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "fp")) {
+        XslFp a, b;
+        uint8_t out[XSL_SQI_FIELD_BYTES];
+        if (len != 1 + 2 * XSL_SQI_FIELD_BYTES ||
+            !xsl_fp_decode(data + 1, XSL_SQI_FIELD_BYTES, &a) ||
+            !xsl_fp_decode(data + 1 + XSL_SQI_FIELD_BYTES, XSL_SQI_FIELD_BYTES, &b))
+            return XSL_WIRE_BOUNDS;
+        switch (data[0]) {
+        case 0: break;
+        case 1: a = xsl_fp_add(a, b); break;
+        case 2: a = xsl_fp_sub(a, b); break;
+        case 3: a = xsl_fp_mul(a, b); break;
+        case 4: a = xsl_fp_inv(a); break;
+        case 5: if (!xsl_fp_sqrt(a, &a)) return XSL_WIRE_BOUNDS; break;
+        default: return XSL_WIRE_BOUNDS;
+        }
+        xsl_fp_encode(a, out);
+        hex(out, sizeof out);
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "fp2")) {
+        XslFp2 a, b;
+        uint8_t out[XSL_SQI_FP2_BYTES];
+        if (len != 1 + 2 * XSL_SQI_FP2_BYTES ||
+            !xsl_fp2_decode(data + 1, XSL_SQI_FP2_BYTES, &a) ||
+            !xsl_fp2_decode(data + 1 + XSL_SQI_FP2_BYTES, XSL_SQI_FP2_BYTES, &b))
+            return XSL_WIRE_BOUNDS;
+        switch (data[0]) {
+        case 0: break;
+        case 1: a = xsl_fp2_add(a, b); break;
+        case 2: a = xsl_fp2_sub(a, b); break;
+        case 3: a = xsl_fp2_mul(a, b); break;
+        case 4: a = xsl_fp2_inv(a); break;
+        case 5: if (!xsl_fp2_sqrt(a, &a)) return XSL_WIRE_BOUNDS; break;
+        case 6: a = xsl_fp2_square(a); break;
+        default: return XSL_WIRE_BOUNDS;
+        }
+        xsl_fp2_encode(a, out);
+        hex(out, sizeof out);
+        return XSL_WIRE_OK;
+    }
+    if (!strcmp(mode, "sqiexpand")) {
+        XslSqiPublicKey key;
+        XslSqiCompressed sig;
+        uint8_t expanded[XSL_SQI_EXPANDED_BYTES];
+        if (len != XSL_SQISIGN_KEY_BYTES + XSL_SQISIGN_SIG_BYTES ||
+            !xsl_sqi_decode_key(data, XSL_SQISIGN_KEY_BYTES, &key) ||
+            !xsl_sqi_decode_compressed(data + XSL_SQISIGN_KEY_BYTES, XSL_SQISIGN_SIG_BYTES, &sig) ||
+            !xsl_sqi_expand_compressed(&key, &sig, expanded)) return XSL_WIRE_BOUNDS;
+        hex(expanded, sizeof expanded);
+        return XSL_WIRE_OK;
+    }
     if (!strcmp(mode, "sqikey")) {
         XslSqiPublicKey key;
         if (!xsl_sqi_decode_key(data, len, &key)) return XSL_WIRE_BOUNDS;

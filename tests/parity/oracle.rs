@@ -19,6 +19,26 @@ fn describe(error: CodecError) -> String {
 }
 
 fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecError> {
+    if mode == "sqi_key_fixture" {
+        let n = input.parse::<u8>().unwrap();
+        let (pk, _) = scruple::crypto::generate_keypair_from_seed([n; 32]);
+        return Ok(hex::encode(pk));
+    }
+    if mode == "sqi_curve_fixture" {
+        use sqisign_rs::{Level1, PublicKey};
+        use sqisign_verify::ec::basis::ec_curve_to_basis_2f_from_hint;
+        let n = input.parse::<u8>().unwrap();
+        let (pk, _) = scruple::crypto::generate_keypair_from_seed([n; 32]);
+        let key = PublicKey::<Level1>::from_bytes(&pk).unwrap();
+        let mut curve = key.inner().curve.clone();
+        let basis = ec_curve_to_basis_2f_from_hint(&mut curve, 198, pk[82]).unwrap();
+        let mut out = curve.a.encode().to_vec();
+        for p in [&basis.p, &basis.q, &basis.pmq] {
+            out.extend_from_slice(&p.x.encode());
+            out.extend_from_slice(&p.z.encode());
+        }
+        return Ok(hex::encode(out));
+    }
     if mode == "sqi_fixture" {
         let n = input.parse::<u8>().unwrap();
         let message = [n ^ 0x5a; 32];
@@ -47,6 +67,114 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
     }
     let buf = hex::decode(input).unwrap();
     Ok(match mode {
+        "sqi_pairing" => {
+            use sqisign_rs::Level1;
+            use sqisign_verify::ec::{basis::ec_curve_to_basis_2f_from_hint, EcCurve, MAX_ORDER_WORDS};
+            use sqisign_verify::ec::pairing::{fp2_dlog_2e, weil};
+            use sqisign_verify::fp::Fp2;
+            let coefficient = Fp2::<Level1>::decode(&buf[..82]).unwrap();
+            let mut curve = EcCurve::from_a(&coefficient).unwrap();
+            let order = u16::from_le_bytes(buf[83..85].try_into().unwrap()) as u32;
+            let b = ec_curve_to_basis_2f_from_hint(&mut curve, order, buf[82]).unwrap();
+            let g = weil(order, &b.p, &b.q, &b.pmq, &mut curve);
+            let mut scalar = [0u64; MAX_ORDER_WORDS];
+            for (i, v) in buf[85..].iter().enumerate() {
+                scalar[i / 8] |= (*v as u64) << (8 * (i % 8));
+            }
+            let f = g.pow_vartime(&scalar);
+            let mut log = [0u64; MAX_ORDER_WORDS];
+            fp2_dlog_2e(&mut log, &f, &g.inv(), order).unwrap();
+            let bytes: Vec<_> = log.into_iter().flat_map(u64::to_le_bytes).collect();
+            format!("{} {}", hex::encode(g.encode()), hex::encode(&bytes[..41]))
+        }
+        "sqi_basis" => {
+            use sqisign_rs::Level1;
+            use sqisign_verify::ec::{basis::ec_curve_to_basis_2f_from_hint, EcCurve};
+            use sqisign_verify::fp::Fp2;
+            let coefficient = Fp2::<Level1>::decode(&buf[..82]).unwrap();
+            let mut curve = EcCurve::from_a(&coefficient).unwrap();
+            let order = u16::from_le_bytes(buf[83..85].try_into().unwrap());
+            match ec_curve_to_basis_2f_from_hint(&mut curve, order as u32, buf[82]) {
+                Some(b) => {
+                    let mut out = String::new();
+                    for mut p in [b.p, b.q, b.pmq] {
+                        if bool::from(p.is_zero()) {
+                            out.push_str("infinity;");
+                        } else {
+                            p.normalize();
+                            out.push_str(&hex::encode(p.x.encode()));
+                            out.push(';');
+                        }
+                    }
+                    out
+                }
+                None => "bounds".into(),
+            }
+        }
+        "sqi_curve" => {
+            use sqisign_rs::Level1;
+            use sqisign_verify::ec::{EcCurve, EcPoint};
+            use sqisign_verify::ec::point::{ec_dbl, ec_ladder3pt, ec_mul, xadd};
+            use sqisign_verify::fp::Fp2;
+            let get = |i: usize| Fp2::<Level1>::decode(&buf[1+82*i..1+82*(i+1)]).unwrap();
+            let mut curve = EcCurve::from_a(&get(0)).unwrap();
+            let p = EcPoint::new(get(1), get(2));
+            let q = EcPoint::new(get(3), get(4));
+            let pq = EcPoint::new(get(5), get(6));
+            let mut k = [0u64; 3];
+            for (i, b) in buf[575..].chunks_exact(8).enumerate() {
+                k[i] = u64::from_le_bytes(b.try_into().unwrap());
+            }
+            let mut result = match buf[0] {
+                0 => ec_dbl(&p, &curve),
+                1 => xadd(&p, &q, &pq),
+                2 => ec_mul(&p, &k, 192, &mut curve),
+                3 => { curve.normalize_a24(); ec_ladder3pt(&k, &p, &q, &pq, &curve).unwrap() },
+                _ => panic!("unknown curve fixture operation")
+            };
+            if bool::from(result.is_zero()) {
+                "infinity".into()
+            } else {
+                result.normalize();
+                hex::encode(result.x.encode())
+            }
+        }
+        "fp" => {
+            use sqisign_rs::Level1;
+            use sqisign_verify::fp::Fp;
+            let op = buf[0];
+            let a = Fp::<Level1>::decode(&buf[1..42]);
+            let b = Fp::<Level1>::decode(&buf[42..83]);
+            match (a,b) {
+                (Some(a),Some(b)) => {
+                    let result = match op {
+                        0 => a, 1 => a.add(&b), 2 => a.sub(&b), 3 => a.mul(&b),
+                        4 => a.inv(), 5 if bool::from(a.is_square()) => a.sqrt(),
+                        _ => return Ok("bounds".into()),
+                    };
+                    hex::encode(result.encode())
+                },
+                _ => "bounds".into(),
+            }
+        }
+        "fp2" => {
+            use sqisign_rs::Level1;
+            use sqisign_verify::fp::Fp2;
+            let op = buf[0];
+            let a = Fp2::<Level1>::decode(&buf[1..83]);
+            let b = Fp2::<Level1>::decode(&buf[83..165]);
+            match (a,b) {
+                (Some(a),Some(b)) => {
+                    let result = match op {
+                        0 => a, 1 => a.add(&b), 2 => a.sub(&b), 3 => a.mul(&b),
+                        4 => a.inv(), 5 if bool::from(a.is_square()) => a.sqrt(),
+                        6 => a.sqr(), _ => return Ok("bounds".into()),
+                    };
+                    hex::encode(result.encode())
+                },
+                _ => "bounds".into(),
+            }
+        }
         "sqikey" => match sqisign_rs::PublicKey::<sqisign_rs::Level1>::from_bytes(&buf) {
             Ok(key) => hex::encode(key.to_bytes()),
             Err(_) => "bounds".into(),

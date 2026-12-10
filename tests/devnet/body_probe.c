@@ -1,4 +1,7 @@
 #include "block.h"
+#ifdef XSL_USE_NATIVE_SQI
+#include "sqi_verify_ref.h"
+#endif
 
 #include <assert.h>
 #include <inttypes.h>
@@ -34,6 +37,7 @@ static void hex(const uint8_t *bytes, size_t n)
     for (size_t i = 0; i < n; ++i) printf("%02x", (unsigned)bytes[i]);
 }
 
+#ifndef XSL_USE_NATIVE_SQI
 static int verify(void *ctx, const uint8_t *key, const XslHash digest, const uint8_t *sig)
 {
     (void)ctx;
@@ -50,6 +54,10 @@ static int verify(void *ctx, const uint8_t *key, const XslHash digest, const uin
     if (!strcmp(reply, "no\n")) return 0;
     return -1;
 }
+
+#else
+#define verify xsl_verify_signature_reference
+#endif
 
 static int digit(char ch)
 {

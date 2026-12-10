@@ -21,7 +21,13 @@ jobs:
           repository: scruple-money/scruple
           ref: 153f59f5d04aca57f52b8c549892c8d08be22210
           path: upstream
+      - uses: actions/checkout@v7
+        with:
+          repository: SQISign/the-sqisign
+          ref: 6d017708db403bf83977fa70770fc4f7f9e9ff21
+          path: sqisign-ref
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev libargon2-dev
       - run: |
           mkdir -p upstream/examples
           cp tests/parity/oracle.rs upstream/examples/c_parity_oracle.rs
@@ -30,6 +36,21 @@ jobs:
           ./nob parity-probe
           python3 tests/parity/compare.py build/parity-probe upstream/target/release/examples/c_parity_oracle
           python3 tests/parity/compare_sqi.py build/parity-probe upstream/target/release/examples/c_parity_oracle
+          python3 tests/parity/compare_sqi_field.py build/parity-probe upstream/target/release/examples/c_parity_oracle
+          python3 tests/parity/compare_sqi_curve.py build/parity-probe upstream/target/release/examples/c_parity_oracle
+          cmake -S sqisign-ref -B sqisign-ref/build -DCMAKE_BUILD_TYPE=Release -DSQISIGN_BUILD_TYPE=ref -DENABLE_TESTS=OFF -DENABLE_SIGN=OFF -DBUILD_SHARED_LIBS=ON
+          cmake --build sqisign-ref/build --target sqisign_p324_3 -j 2
+          export SQISIGN_INCLUDE_DIR="$PWD/sqisign-ref/include"
+          export SQISIGN_LIBRARY="$PWD/sqisign-ref/build/src/libsqisign_p324_3.so"
+          export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
+          ./nob signature-probe
+          ./nob body-native-probe
+          python3 tests/parity/compare_sqi_verify.py build/signature-probe upstream/target/release/examples/c_parity_oracle
+          CARGO_TARGET_DIR="$PWD/upstream/target" sh tests/p2p/compare.sh upstream
+          cp tests/wallet_crypto/oracle.rs upstream/examples/c_wallet_crypto_oracle.rs
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_wallet_crypto_oracle
+          WALLET_LIBARGON2=1 ./nob wallet-crypto
+          python3 tests/wallet_crypto/interop.py build/libwallet_crypto.so upstream/target/release/examples/c_wallet_crypto_oracle
           rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -print -quit)
           test -n "$rx_header"
           rx_dir=$(dirname "$(dirname "$rx_header")")
@@ -40,7 +61,8 @@ jobs:
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob header-probe
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob solo-probe
           ./nob body-probe
-          python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe build/body-probe upstream/target/release/examples/c_parity_oracle build/solo-probe
+          python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe build/body-probe upstream/target/release/examples/c_parity_oracle build/solo-probe build/body-native-probe
+          python3 tests/p2p/loopback.py upstream/target/release/scruple
   gui:
     runs-on: ubuntu-latest
     defaults:

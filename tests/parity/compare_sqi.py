@@ -18,10 +18,12 @@ def compare(left, right):
 def main():
     c, rust = sys.argv[1:]
     pairs = run(rust, [f"sqi_fixture {i}" for i in range(1, 7)])
-    decoding, matrices, expected = [], [], []
+    decoding, matrices, expected, expanded_checks, expanded_expected = [], [], [], [], []
     modulus = 2**196
     for line in pairs:
         key, compressed, plain = map(bytes.fromhex, line.split())
+        expanded_checks.append("sqiexpand " + (key + compressed).hex())
+        expanded_expected.append(plain.hex())
         for kind, value in (("sqikey", key), ("sqisig", compressed)):
             decoding.extend(f"{kind} {value[:i].hex()}" for i in range(len(value) + 1))
             decoding.append(f"{kind} {(value + bytes(1)).hex()}")
@@ -57,6 +59,8 @@ def main():
 
     compare(run(c, decoding), run(rust, decoding))
     compare(run(c, matrices), expected)
+    compare(run(c, expanded_checks), expanded_expected)
+    print(f"SQIsign: {len(expanded_checks)} real signatures expanded byte-for-byte;")
     print(f"SQIsign: {len(decoding)} canonical encoding and {len(matrices)} matrix cases matched.")
 
 

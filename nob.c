@@ -21,6 +21,15 @@ int main(int argc, char **argv)
     bool solo = strcmp(task, "solo-probe") == 0;
     bool headers = strcmp(task, "header-probe") == 0;
     bool bodies = strcmp(task, "body-probe") == 0;
+    bool wallet = strcmp(task, "wallet-crypto") == 0;
+    bool signature = strcmp(task, "signature-probe") == 0;
+    bool native_body = strcmp(task, "body-native-probe") == 0;
+    const char *sqi_include = getenv("SQISIGN_INCLUDE_DIR");
+    const char *sqi_library = getenv("SQISIGN_LIBRARY");
+    if ((signature || native_body) && (!sqi_include || !sqi_library)) {
+        nob_log(NOB_ERROR, "%s requires SQISIGN_INCLUDE_DIR and SQISIGN_LIBRARY", task);
+        return 2;
+    }
     const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
     const char *rx_library = getenv("RANDOMX_LIBRARY");
     const char *cxx = getenv("CXX");
@@ -28,25 +37,36 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|solo-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !signature && !native_body && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|solo-probe|wallet-crypto|signature-probe|body-native-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
+    if (wallet) {
+        const char *argon2 = getenv("WALLET_LIBARGON2");
+        bool separate = argon2 && strcmp(argon2, "1") == 0;
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC");
+        if (separate) nob_cmd_append(&cmd, "-DXSL_WALLET_USE_LIBARGON2");
+        nob_cmd_append(&cmd, "src/wallet_crypto.c", "-lcrypto");
+        if (separate) nob_cmd_append(&cmd, "-largon2");
+        nob_cmd_append(&cmd, "-o", "build/libwallet_crypto.so");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     const char *sources[] = {
-        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/sqisign.c",
+        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c",
         "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
-        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/sqisign.o",
+        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o",
         "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
     for (size_t i = 0; i < sizeof sources / sizeof sources[0]; ++i) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-Wall", "-Wextra",
                        "-Werror", "-O2", "-Isrc", "-Ivendor/blake3");
-        if (i < 6) nob_cmd_append(&cmd, "-pedantic");
+        if (i < 11) nob_cmd_append(&cmd, "-pedantic");
         else nob_cmd_append(&cmd, "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41",
                             "-DBLAKE3_NO_AVX2", "-DBLAKE3_NO_AVX512", "-DBLAKE3_USE_NEON=0");
         if (sanitize)
@@ -59,6 +79,17 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
+    if (signature || native_body) {
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall", "-Wextra",
+                       "-Werror", "-O2", "-Isrc", "-I", sqi_include,
+                       "-DSQISIGN_VARIANT=p324_3", "-DSQISIGN_BUILD_TYPE_REF");
+        if (native_body) nob_cmd_append(&cmd, "-DXSL_USE_NATIVE_SQI");
+        nob_cmd_append(&cmd, "src/sqi_verify_ref.c",
+                       native_body ? "tests/devnet/body_probe.c" : "tests/parity/verify_ref_probe.c",
+                       "build/libscruple.a", sqi_library, "-o",
+                       native_body ? "build/body-native-probe" : "build/signature-probe");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     if (proof || miner || headers || solo) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I", rx_include,
@@ -95,5 +126,12 @@ int main(int argc, char **argv)
     if (!nob_cmd_run(&cmd)) return 1;
     if (parity || bodies) return 0;
     nob_cmd_append(&cmd, "build/wire-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                   "-Wextra", "-Werror", "-Isrc");
+    if (sanitize) nob_cmd_append(&cmd, "-fsanitize=address,undefined");
+    nob_cmd_append(&cmd, "tests/p2p/wire_test.c", "build/libscruple.a", "-o", "build/p2p-wire-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, "build/p2p-wire-test");
     return nob_cmd_run(&cmd) ? 0 : 1;
 }

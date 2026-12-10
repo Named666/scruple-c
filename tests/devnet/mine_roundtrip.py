@@ -89,7 +89,7 @@ def c_replay(probe, oracle, blocks):
                         assert int(line[1]) == block["height"]
                         assert int(line[2]) == sum(tx["fee"] for tx in block["txs"])
                         break
-                    assert line[0] == "signature"
+                    assert line[0] == "signature" and oracle is not None
                     verdict = subprocess.run([oracle], input=f"signature {line[1]}\n",
                                              text=True, capture_output=True, check=True,
                                              timeout=30).stdout.strip()
@@ -109,7 +109,10 @@ def c_replay(probe, oracle, blocks):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-    assert signatures > 0, "expected Rust to verify at least one signature"
+    if oracle is not None:
+        assert signatures > 0, "expected Rust to verify at least one signature"
+    else:
+        assert signatures == 0, "native C replay must not ask for an oracle"
     return result
 
 
@@ -143,7 +146,9 @@ def native_solo(binary, solo, data):
 
 
 def main():
-    binary, miner, checker, body_probe, oracle, solo = (str(Path(x).resolve()) for x in sys.argv[1:])
+    args = [str(Path(x).resolve()) for x in sys.argv[1:]]
+    binary, miner, checker, body_probe, oracle, solo = args[:6]
+    native_body = args[6] if len(args) > 6 else None
     with tempfile.TemporaryDirectory(prefix="scruple-devnet-") as temp:
         root = Path(temp)
         native_solo(binary, solo, root / "native-solo-check")
@@ -174,7 +179,11 @@ def main():
             assert verified.stdout.decode().splitlines() == [
                 f"{b['height']} {b['hash']}" for b in stored
             ]
-            assert c_replay(body_probe, oracle, stored) == rust_utxo_set(port, cookie, stored)
+            expected = rust_utxo_set(port, cookie, stored)
+            assert c_replay(body_probe, oracle, stored) == expected
+            if native_body:
+                assert c_replay(native_body, None, stored) == expected
+                print("Native C SQIsign verified the spend; no Rust signature oracle in that replay.")
         with node(binary, data) as (port, cookie):
             state = rpc(port, cookie, "info")
             assert state["height"] == 4 and state["tip_hash"] == mined["hash"]

@@ -18,14 +18,18 @@ A [devnet mining walkthrough](docs/MINING.md) runs the C99 nonce miner against
 a local Rust node and verifies accepted blocks and a confirmed spend.
 
 The C block-body validator stages reversible UTXO changes against a supplied
-parent snapshot. It fails closed on spends without an exact SQIsign verifier.
-Rust supplies signature verification **only in the interoperability test**.
+parent snapshot. It fails closed on spends without a verifier. The [optional native backend](docs/CRYPTO.md)
+expands Scruple compressed signatures and verifies with the pinned official
+SQIsign C reference. Rust is used as a test oracle, not as a runtime dependency.
 The native SQIsign code decodes the exact key/signature bytes and reconstructs
-the response matrix given a determinant; it does not verify signatures.
+the response matrix given a determinant. Field arithmetic, Montgomery
+ladders, hinted bases, pairings and signature expansion have targeted Rust
+parity tests. P2P framing/HELLO and authenticated wallet-envelope crypto also
+have Rust interoperability tests. These are not a full peer session or wallet.
 
-Not implemented: native compressed SQIsign verification, full transaction/block
-construction, persistent C chain state and fork switching, mempool, network/RPC,
-or wallet. The port is not a standalone node.
+Not implemented: wallet key generation and signing, full transaction/block
+construction, persistent C chain state and fork switching, mempool, a
+complete P2P/RPC daemon, or wallet lifecycle. The port is not a standalone node.
 
 The separate [`gui/` WebCross/BaseDOM project](gui/README.md) currently offers
 read-only node, peer, explorer and mempool views. It does not run the node.
