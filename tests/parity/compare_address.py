@@ -30,10 +30,12 @@ def main():
         rust_bech = run(rust, [f"wallet_address_format {net}:{ver}:{h.hex()}"])[0]
         if bech != rust_bech:
             raise RuntimeError(f"Bech32m formatting differs: C={bech}, Rust={rust_bech}")
-        parse_inputs.extend([f"P {bech}", f"P {legacy}", f"P {bech.upper()}"])
+        parse_inputs.extend([f"P {bech}", f"P {legacy}", f"P {bech.upper()}",
+                             f"P  {bech}  ", f"P \t{legacy}\t"])
         parse_expected = f"{net} {ver} {h.hex()}"
         legacy_expected = f"-1 {ver} {h.hex()}"
-        expected.extend([parse_expected, legacy_expected, parse_expected])
+        expected.extend([parse_expected, legacy_expected, parse_expected,
+                         parse_expected, legacy_expected])
 
         mixed = bech[:1].upper() + bech[1:]
         tampered = bech[:-1] + ("q" if bech[-1] != "q" else "p")
