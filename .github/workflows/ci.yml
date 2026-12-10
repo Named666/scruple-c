@@ -38,7 +38,7 @@ jobs:
           ./nob wallet-hd
           python3 tests/parity/compare_wallet_hd.py build/wallet-hd-probe upstream/target/release/examples/c_parity_oracle
           ./nob wallet-bip39
-          python3 tests/parity/compare_wallet_bip39.py build/wallet-bip39-probe upstream/target/release/examples/c_parity_oracle
+          python3 tests/parity/compare_wallet_bip39.py build/wallet-bip39-probe upstream/target/release/examples/c_parity_oracle build/wallet-bip39-seed-probe
           python3 tests/parity/compare.py build/parity-probe upstream/target/release/examples/c_parity_oracle
           python3 tests/parity/compare_sqi.py build/parity-probe upstream/target/release/examples/c_parity_oracle
           python3 tests/parity/compare_sqi_field.py build/parity-probe upstream/target/release/examples/c_parity_oracle
