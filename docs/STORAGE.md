@@ -33,6 +33,12 @@ block displaces an equal-work header-only candidate, matching Rust's distinct
 rules for the two tips. Schema v3 adds these indexes. Readers can request the
 missing body IDs on the selected header path in height order.
 
+Schema v5 adds a bounded SQLite peer-hint cache. The listener seeds it from
+operator-configured peers and adds valid numeric addresses received in `PEERS`
+messages, deduplicates them, and retains the 256 most recently supplied
+addresses. This is bootstrap-hint persistence only; peer health, failure
+counts, DNS seed exclusion, bans, and connected-peer priority remain pending.
+
 Heights and amounts are encoded as blobs, not restricted to the SQLite signed integer range.
 
 ## Reproduce
