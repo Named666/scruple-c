@@ -25,11 +25,16 @@ int main(int argc, char **argv)
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
+    bool serve = strcmp(task, "serve") == 0;
     bool store = strcmp(task, "store-probe") == 0 || sync;
     const char *sqlite_include = getenv("SQLITE_INCLUDE_DIR");
     const char *sqlite_library = getenv("SQLITE_LIBRARY");
     if (store && (!sqlite_include || !sqlite_library)) {
         nob_log(NOB_ERROR, "%s requires SQLITE_INCLUDE_DIR and SQLITE_LIBRARY", task);
+        return 2;
+    }
+    if (serve && (!sqlite_include || !sqlite_library)) {
+        nob_log(NOB_ERROR, "serve requires SQLITE_INCLUDE_DIR and SQLITE_LIBRARY");
         return 2;
     }
     const char *sqi_include = getenv("SQISIGN_INCLUDE_DIR");
@@ -45,8 +50,8 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !signature && !native_body && !store && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|solo-probe|wallet-crypto|signature-probe|body-native-probe|store-probe|sync]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|signature-probe|body-native-probe|store-probe|sync|serve]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -87,6 +92,13 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
+    if (serve) {
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                       "-Wextra", "-Werror", "-O2", "-Isrc", "-I", sqlite_include,
+                       "tools/serve.c", "src/store.c", "build/libscruple.a", sqlite_library,
+                       "-o", "build/scruple-c-serve");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     if (signature || native_body) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall", "-Wextra",
                        "-Werror", "-O2", "-Isrc", "-I", sqi_include,
