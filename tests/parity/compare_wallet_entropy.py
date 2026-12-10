@@ -13,7 +13,7 @@ def main():
     c_probe, rust = sys.argv[1:3]
     dice = "1 2 3 4 5 6 " * 16 + "1 2 3"
     dice = dice.replace(" ", "\u00a0", 2)
-    coins = ("01HThT" * 42) + "01"
+    coins = ("01HThT" * 42) + "0101"
     coins = coins.replace("H", "h").replace("T", "t")
     raw = bytes((i * 17 + 3) & 255 for i in range(32)).hex()
     vectors = [
