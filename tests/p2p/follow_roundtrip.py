@@ -52,6 +52,26 @@ def wait_tip(db, block):
     wait_until(matches)
 
 
+def peer_discovery(rust, binary, work):
+    """A Rust peer's peer list causes C to open a second persistent session."""
+    target_dir, introducer_dir = work / "discovery-target", work / "discovery-hub"
+    target_dir.mkdir()
+    introducer_dir.mkdir()
+    with node(rust, target_dir, p2p=True) as (target_rpc, target_cookie):
+        target_peer = wait_peer(target_dir)
+        with node(rust, introducer_dir, p2p=True,
+                  peer=f"127.0.0.1:{target_peer}") as (hub_rpc, hub_cookie):
+            hub_peer = wait_peer(introducer_dir)
+            wait_until(lambda: len(rpc(target_rpc, target_cookie, "peers")) >= 1)
+            db, log = work / "discovery.sqlite3", work / "discovery-c.log"
+            with following(binary, db, [hub_peer], log) as (proc, _):
+                wait_until(lambda: f"port {target_peer} connected." in log.read_text())
+                wait_until(lambda: len(rpc(target_rpc, target_cookie, "peers")) >= 2)
+                hub_sessions = rpc(hub_rpc, hub_cookie, "peers")
+                assert any(peer["direction"] == "outbound" for peer in hub_sessions)
+                assert proc.poll() is None
+
+
 def main(rust, binary, sync):
     with tempfile.TemporaryDirectory(prefix="xsl-follow-") as temp:
         work = Path(temp)
@@ -167,6 +187,7 @@ def main(rust, binary, sync):
                     wait_until(lambda: rpc(port, cookie, "info")["tip_hash"] == blocks[-1]["hash"])
                     assert disk_utxos(db) == rust_utxo_set(port, cookie, blocks)
                 assert proc.poll() is None
+        peer_discovery(rust, binary, work)
     print("Persistent C node: one outbound session for catch-up and signed live relay, Rust producer restart, headers-only resume, and exact C/Rust consumer UTXOs.")
 
 
