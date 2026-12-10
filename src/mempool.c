@@ -345,7 +345,11 @@ XslMempoolStatus xsl_mempool_add(XslMempool *pool, const uint8_t *bytes, size_t 
     }
 
     __extension__ typedef unsigned __int128 U128;
-    if (len > SIZE_MAX - pool->bytes) {\n        xsl_block_delta_free(delta);\n        return XSL_MEMPOOL_FULL;\n    }\n    size_t need = pool->bytes + len;
+    if (len > SIZE_MAX - pool->bytes) {
+        xsl_block_delta_free(delta);
+        return XSL_MEMPOOL_FULL;
+    }
+    size_t need = pool->bytes + len;
     size_t excess = need > pool->max_bytes ? need - pool->max_bytes : 0;
     size_t *victims = NULL, victim_count = 0, freed = 0;
     uint8_t *selected = NULL;
