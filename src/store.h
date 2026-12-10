@@ -26,6 +26,11 @@ int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
  * failure, and -2 if the caller's buffer is too small. */
 int xsl_store_block(XslStore *, const XslHash id, uint8_t *out, size_t capacity,
                     size_t *written);
+/* Remember a numeric peer endpoint, most recently supplied first. The
+ * database retains at most 256 addresses. Returns 1 on success, -1 on I/O. */
+int xsl_store_peer_remember(XslStore *, const char *address);
+/* Copy remembered peers, newest first. `out` has `capacity` rows of 129 bytes. */
+int xsl_store_peers(XslStore *, char (*out)[129], size_t capacity, size_t *count);
 /* Missing bodies along the best header path, earliest first. Writes at most
  * capacity IDs, with count zero if the query fails. */
 int xsl_store_missing_bodies(XslStore *, XslHash *ids, size_t capacity, size_t *count);
