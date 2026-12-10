@@ -73,6 +73,48 @@ def main(rust, sync):
             assert disk_utxos(db) == rust_utxo_set(port, cookie, blocks + [latest])
             print("Native TCP sync: five Rust blocks, signed spend, headers first, resumed bodies, exact UTXOs.")
 
+            announced = subprocess.run(
+                [sync, "devnet", str(db), "127.0.0.1", peer_port, "--mine-once",
+                 payee.split(":")[1], "8192"],
+                text=True, capture_output=True, timeout=95,
+            )
+            assert announced.returncode == 0, (announced.stderr, announced.stdout)
+            lines = announced.stdout.splitlines()
+            assert lines[:3] == [f"active 5 {latest['hash']}", f"best 5 {latest['hash']}",
+                                 "peer-end 0 0"]
+            tag, height, relayed_id = lines[3].split()
+            assert tag == "mined" and height == "6" and lines[4:] == ["announced"]
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                state = rpc(port, cookie, "info")
+                if state["tip_hash"] == relayed_id:
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("Rust never accepted the C-mined P2P block")
+            assert state["height"] == 6
+            mined = rpc(port, cookie, "get_block", height=6, verbose=True)
+            assert mined["hash"] == relayed_id and mined["tx_count"] == 1
+            assert mined["raw_hex"][2:66] == latest["hash"]
+            assert disk_utxos(db) == rust_utxo_set(port, cookie, blocks + [latest, mined])
+            assert native(0) == [f"active 6 {relayed_id}", f"best 6 {relayed_id}", "peer-end 0 0"]
+            print(f"Native mining: C built and relayed {relayed_id}; Rust accepted it over P2P.")
+
+        behind = work / "behind"
+        behind.mkdir()
+        with node(rust, behind, p2p=True):
+            rejected = subprocess.run(
+                [sync, "devnet", str(db), "127.0.0.1", wait_peer(behind), "--mine-once",
+                 payee.split(":")[1], "8192"],
+                text=True, capture_output=True, timeout=40,
+            )
+            assert rejected.returncode == 1 and "matching the peer's HELLO" in rejected.stderr
+            assert "announced" not in rejected.stdout
+            with sqlite3.connect(db) as con:
+                tip = con.execute("SELECT id FROM active ORDER BY h DESC LIMIT 1").fetchone()
+                assert tip[0].hex() == relayed_id
+            print("Native mining refuses to build on a parent the selected peer does not advertise.")
+
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

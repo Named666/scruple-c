@@ -25,4 +25,12 @@ enum { XSL_COINBASE_TEMPLATE_MAX = XSL_HEADER_SIZE + 1 + 1 + XSL_VARINT_MAX + 1 
 size_t xsl_build_coinbase_template(const XslHeader *, uint64_t height, uint8_t payout_version,
                                    const XslHash payout, uint8_t block[static XSL_COINBASE_TEMPLATE_MAX]);
 
+/* Build for the supplied branch: max(now, MTP+1), LWMA, and exact epoch seed.
+ * Fails if context or timestamp is invalid. No mempool transactions are packed. */
+size_t xsl_prepare_coinbase_template(XslNetwork, const XslIndexedHeader *, XslHeaderLookup,
+                                     void *, uint64_t now, uint8_t payout_version,
+                                     const XslHash payout,
+                                     uint8_t block[static XSL_COINBASE_TEMPLATE_MAX],
+                                     XslHeaderContext *);
+
 #endif

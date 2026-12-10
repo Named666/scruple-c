@@ -56,3 +56,51 @@ size_t xsl_build_coinbase_template(const XslHeader *header, uint64_t height, uin
     memcpy(block, raw, n);
     return n;
 }
+
+size_t xsl_prepare_coinbase_template(XslNetwork network, const XslIndexedHeader *parent,
+                                      XslHeaderLookup lookup, void *view, uint64_t now,
+                                      uint8_t version, const XslHash payout,
+                                      uint8_t block[static XSL_COINBASE_TEMPLATE_MAX],
+                                      XslHeaderContext *ready)
+{
+    enum { HISTORY = 61, MTP = 11 };
+    if (!lookup || parent->height == UINT64_MAX) return 0;
+    size_t n = parent->height < HISTORY ? (size_t)parent->height + 1 : HISTORY;
+    XslHeader recent[HISTORY];
+    XslIndexedHeader at = *parent;
+    for (size_t i = n; i > 0; --i) {
+        recent[i - 1] = at.header;
+        if (i > 1) {
+            XslIndexedHeader prev;
+            if (!lookup(view, at.header.prev_hash, &prev) ||
+                at.height == 0 || prev.height != at.height - 1 ||
+                memcmp(prev.id, at.header.prev_hash, 32) != 0) return 0;
+            at = prev;
+        }
+    }
+    uint64_t times[MTP];
+    size_t m = n < MTP ? n : MTP;
+    for (size_t i = 0; i < m; ++i) {
+        uint64_t timestamp = recent[n - m + i].timestamp;
+        size_t j = i;
+        while (j && times[j - 1] > timestamp) {
+            times[j] = times[j - 1];
+            --j;
+        }
+        times[j] = timestamp;
+    }
+    if (times[m / 2] == UINT64_MAX) return 0;
+    uint64_t min_time = times[m / 2] + 1;
+    XslHeader header = {0};
+    header.version = 1;
+    header.timestamp = now > min_time ? now : min_time;
+    header.target_bits = xsl_next_target(network, recent, n);
+    memcpy(header.prev_hash, parent->id, 32);
+    uint8_t draft[XSL_COINBASE_TEMPLATE_MAX];
+    size_t len = xsl_build_coinbase_template(&header, parent->height + 1, version, payout, draft);
+    if (!len || xsl_header_decode(draft, XSL_HEADER_SIZE, &header) != XSL_WIRE_OK ||
+        xsl_check_header_context(network, &header, now, lookup, view, ready) != XSL_HEADER_OK)
+        return 0;
+    memcpy(block, draft, len);
+    return len;
+}

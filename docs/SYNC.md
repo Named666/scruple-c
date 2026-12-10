@@ -27,5 +27,28 @@ missing bodies. It does **not** establish the global network tip.
 The loopback integration test fetches five Rust blocks including a signed
 spend, exits and resumes from disk between batches, and compares the full
 UTXO set with Rust. The command does not listen, discover peers, serve blocks,
-relay transactions or blocks, manage persistent peer pools, or implement Rust
+relay transactions, manage persistent peer pools, or implement Rust
 invalid-header/ban policy. Public testnet sync and block relay are unverified.
+
+## Isolated mining and relay
+
+After sync, the same C executable can mine one bounded nonce batch and relay
+the block on **loopback devnet only**. Use a disposable v1 payout hash (the
+64 hex digits after `xsl1:`):
+
+```sh
+build/scruple-c-sync devnet chain.sqlite3 127.0.0.1 18333 --mine-once PAYOUT_HASH 8192
+```
+
+C builds from the durable active tip with MTP, LWMA and the branch's RandomX
+epoch seed. It requires the active tip, best-header tip and peer's HELLO tip to agree, refreshes the
+peer state before committing, and locally validates the result. A stale or
+incomplete parent is not relayed. The output `announced` means the P2P write
+completed, not that a remote node accepted it. The integration test observes
+a separate Rust node independently accepting the new tip, and checks that
+the two UTXO sets still match.
+
+This is coinbase-only, single-peer and one-shot. Block acceptance may race a
+peer tip update after the refresh. Full transaction selection, in-flight
+mining cancellation, persistent relay, and the public testnet mining gate
+remain open.

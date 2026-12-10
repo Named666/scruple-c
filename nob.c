@@ -120,6 +120,10 @@ int main(int argc, char **argv)
             if (!nob_cmd_run(&cmd)) return 1;
             if (sync) {
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                               "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/mining.c",
+                               "-o", "build/mining.o");
+                if (!nob_cmd_run(&cmd)) return 1;
+                nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                                "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/peer_sync.c",
                                "-o", "build/peer-sync.o");
                 if (!nob_cmd_run(&cmd)) return 1;
@@ -127,7 +131,7 @@ int main(int argc, char **argv)
             nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread",
                            "build/store-main.o", "build/store.o", "build/store-sqi.o",
                            "build/proof.o");
-            if (sync) nob_cmd_append(&cmd, "build/peer-sync.o");
+            if (sync) nob_cmd_append(&cmd, "build/peer-sync.o", "build/mining.o");
             nob_cmd_append(&cmd, "build/libscruple.a", rx_library, sqi_library,
                            sqlite_library, "-lm", "-o",
                            sync ? "build/scruple-c-sync" : "build/store-probe");

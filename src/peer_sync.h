@@ -10,7 +10,11 @@ typedef enum {
 } XslSyncStatus;
 
 enum { XSL_SYNC_MAX_BODIES = 512 };
-typedef struct { unsigned headers, bodies; } XslSyncProgress;
+typedef struct {
+    unsigned headers, bodies;
+    uint64_t peer_height; /* HELLO claim, not trusted chain evidence. */
+    XslHash peer_tip;
+} XslSyncProgress;
 
 /* One outbound transport round on a connected nonblocking TCP stream. The
  * caller owns fd and must arrange SIGPIPE suppression when the OS needs it.
@@ -19,5 +23,9 @@ typedef struct { unsigned headers, bodies; } XslSyncProgress;
 XslSyncStatus xsl_peer_sync(int fd, XslNetwork, XslStore *, XslProof *,
                             XslVerifySignature, void *, unsigned body_limit,
                             XslSyncProgress *);
+
+/* Send a locally validated, committed full block on the negotiated session.
+ * A successful TCP write is not a peer acceptance acknowledgement. */
+int xsl_peer_announce_block(int fd, XslNetwork, const uint8_t *, size_t);
 
 #endif

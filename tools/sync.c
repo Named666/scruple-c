@@ -3,6 +3,7 @@
 #endif
 
 #include "peer_sync.h"
+#include "mining.h"
 #include "sqi_verify_ref.h"
 
 #include <errno.h>
@@ -15,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static int open_peer(const char *address, const char *port)
@@ -63,18 +65,108 @@ static void print_entry(const char *label, const XslIndexedHeader *h)
     putchar('\n');
 }
 
+static int hex_digit(char ch)
+{
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    return -1;
+}
+
+static int read_hash(const char *str, XslHash hash)
+{
+    if (strlen(str) != 64) return 0;
+    for (size_t i = 0; i < 32; ++i) {
+        int hi = hex_digit(str[2*i]), lo = hex_digit(str[2*i + 1]);
+        if (hi < 0 || lo < 0) return 0;
+        hash[i] = (uint8_t)(hi * 16 + lo);
+    }
+    return 1;
+}
+
+static int active_ready(XslStore *store, XslIndexedHeader *tip)
+{
+    XslIndexedHeader best;
+    return xsl_store_tip(store, tip) && xsl_store_best_header(store, &best, NULL) &&
+           memcmp(tip->id, best.id, 32) == 0;
+}
+
+static int mine_once(XslNetwork net, XslStore *store, XslProof *proof,
+                     const char *address, const char *port, const XslHash payout, unsigned limit,
+                     const XslSyncProgress *initial)
+{
+    XslIndexedHeader parent, current, mined;
+    if (!active_ready(store, &parent) || parent.height != initial->peer_height ||
+        memcmp(parent.id, initial->peer_tip, 32) != 0) {
+        fputs("Mining requires a complete active tip matching the peer's HELLO.\n", stderr);
+        return 1;
+    }
+    time_t now = time(NULL);
+    uint8_t raw[XSL_COINBASE_TEMPLATE_MAX];
+    XslHeaderContext ready;
+    size_t len = now < 0 ? 0 : xsl_prepare_coinbase_template(net, &parent, xsl_store_header,
+                store, (uint64_t)now, 1, payout, raw, &ready);
+    if (!len) { fputs("Could not build a contextual template.\n", stderr); return 1; }
+    XslHash id;
+    XslMineStatus solved = xsl_mine_block(proof, ready.seed, raw, len, limit, id);
+    if (solved == XSL_MINE_EXHAUSTED) { puts("nonce budget exhausted"); return 3; }
+    if (solved != XSL_MINE_FOUND) { fputs("Mining failed.\n", stderr); return 1; }
+
+    /* Reconnect and refresh immediately before committing. A peer can still
+     * change its tip after our last response; TCP writes are not acceptance. */
+    int fd = open_peer(address, port);
+    if (fd < 0) { fputs("Could not recheck peer before relay.\n", stderr); return 1; }
+    XslSyncProgress refreshed;
+    XslSyncStatus fresh = xsl_peer_sync(fd, net, store, proof, xsl_verify_signature_reference,
+                                        NULL, XSL_SYNC_MAX_BODIES, &refreshed);
+    int result = 1;
+    if (fresh != XSL_SYNC_AT_PEER_END || !active_ready(store, &current) ||
+        memcmp(current.id, parent.id, 32) != 0 ||
+        current.height != refreshed.peer_height || memcmp(current.id, refreshed.peer_tip, 32) != 0) {
+        fputs("Discarded candidate: peer sync incomplete or parent changed.\n", stderr);
+        goto done;
+    }
+    XslHeader header;
+    now = time(NULL);
+    if (now < 0 || xsl_header_decode(raw, XSL_HEADER_SIZE, &header) != XSL_WIRE_OK ||
+        xsl_verify_header(proof, net, &header, (uint64_t)now, xsl_store_header, store, &mined) != XSL_HEADER_OK ||
+        memcmp(id, mined.id, 32) != 0 ||
+        xsl_store_connect(store, &mined, raw, len, xsl_verify_signature_reference, NULL, NULL) != XSL_STORE_OK) {
+        fputs("Mined candidate failed local validation or its parent changed.\n", stderr);
+        goto done;
+    }
+    print_entry("mined", &mined);
+    if (!xsl_peer_announce_block(fd, net, raw, len)) {
+        fputs("Block committed locally; relay write failed.\n", stderr);
+        goto done;
+    }
+    puts("announced");
+    result = 0;
+done:
+    close(fd);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
-    unsigned port, limit = XSL_SYNC_MAX_BODIES;
+    unsigned port, limit = XSL_SYNC_MAX_BODIES, nonce_limit = 0;
+    XslHash payout;
+    int mining = argc == 8 && !strcmp(argv[5], "--mine-once");
     XslNetwork net;
-    if (argc < 5 || argc > 6 || !number(argv[4], 65535, &port) || !port ||
-        (argc == 6 && !number(argv[5], XSL_SYNC_MAX_BODIES, &limit))) {
-        fputs("Usage: scruple-c-sync devnet|testnet CHAIN_DB IP PORT [MAX_BODIES]\n", stderr);
+    if (argc < 5 || (argc > 6 && !mining) || !number(argv[4], 65535, &port) || !port ||
+        (argc == 6 && !number(argv[5], XSL_SYNC_MAX_BODIES, &limit)) ||
+        (mining && (!read_hash(argv[6], payout) || !number(argv[7], 8192, &nonce_limit) || !nonce_limit))) {
+        fputs("Usage: scruple-c-sync devnet|testnet CHAIN_DB IP PORT [MAX_BODIES]\n"
+              "       scruple-c-sync devnet CHAIN_DB LOOPBACK PORT --mine-once PAYOUT_HASH MAX_NONCES\n", stderr);
         return 2;
     }
     if (!strcmp(argv[1], "devnet")) net = XSL_DEVNET;
     else if (!strcmp(argv[1], "testnet")) net = XSL_TESTNET;
     else return 2;
+    if (mining && (net != XSL_DEVNET ||
+                   (strcmp(argv[3], "127.0.0.1") && strcmp(argv[3], "::1")))) {
+        fputs("Mining and relay are enabled only for isolated loopback devnet.\n", stderr);
+        return 2;
+    }
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
     XslStore *store = NULL;
     XslStoreStatus opened = xsl_store_open(argv[2], net, &store);
@@ -104,6 +196,14 @@ int main(int argc, char **argv)
             }
         } else fprintf(stderr, "peer sync: %s\n", messages[status]);
         close(fd);
+        if (mining && result == 0) {
+            if (status == XSL_SYNC_AT_PEER_END)
+                result = mine_once(net, store, proof, argv[3], argv[4], payout, nonce_limit, &progress);
+            else {
+                fputs("Finish syncing before mining.\n", stderr);
+                result = 1;
+            }
+        }
     }
     xsl_proof_destroy(proof);
     xsl_store_close(store);

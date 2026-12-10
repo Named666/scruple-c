@@ -210,6 +210,8 @@ XslSyncStatus xsl_peer_sync(int fd, XslNetwork net, XslStore *store, XslProof *p
     if (status != XSL_SYNC_AT_PEER_END) goto done;
     if (xsl_p2p_hello_decode(buf, len, &remote) != XSL_P2P_OK) { status = XSL_SYNC_PROTOCOL; goto done; }
     /* HELLO height and hashes are claims; only locally validated data drives sync. */
+    progress->peer_height = remote.height;
+    memcpy(progress->peer_tip, remote.tip, 32);
     for (unsigned round = 0; round < REQUESTS_MAX; ++round) {
         size_t batch = 0;
         unsigned old_headers = progress->headers;
@@ -244,4 +246,11 @@ XslSyncStatus xsl_peer_sync(int fd, XslNetwork net, XslStore *store, XslProof *p
 done:
     free(buf);
     return status;
+}
+
+int xsl_peer_announce_block(int fd, XslNetwork net, const uint8_t *data, size_t len)
+{
+    int64_t start = now_ms();
+    return start >= 0 && len > XSL_HEADER_SIZE && len <= XSL_MAX_BLOCK_BYTES &&
+           send_frame(fd, net, XSL_P2P_MSG_BLOCK, data, len, start + WAIT_MS);
 }
