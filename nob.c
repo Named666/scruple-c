@@ -26,7 +26,8 @@ int main(int argc, char **argv)
     bool native_body = strcmp(task, "body-native-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
     bool serve = strcmp(task, "serve") == 0;
-    bool store = strcmp(task, "store-probe") == 0 || sync;
+    bool node = strcmp(task, "node") == 0;
+    bool store = strcmp(task, "store-probe") == 0 || sync || node;
     const char *sqlite_include = getenv("SQLITE_INCLUDE_DIR");
     const char *sqlite_library = getenv("SQLITE_LIBRARY");
     if (store && (!sqlite_include || !sqlite_library)) {
@@ -51,7 +52,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|signature-probe|body-native-probe|store-probe|sync|serve]", argv[0]);
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -126,15 +127,29 @@ int main(int argc, char **argv)
                            "-c", "src/sqi_verify_ref.c", "-o", "build/store-sqi.o");
             if (!nob_cmd_run(&cmd)) return 1;
             nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
-                           "-Wall", "-Wextra", "-Werror", "-Isrc", "-c",
+                           "-Wall", "-Wextra", "-Werror", "-Isrc");
+            if (node) nob_cmd_append(&cmd, "-pthread", "-DXSL_FOLLOW_ENABLED");
+            nob_cmd_append(&cmd, "-c", node ? "tools/serve.c" :
                            sync ? "tools/sync.c" : "tests/devnet/store_probe.c",
                            "-o", "build/store-main.o");
             if (!nob_cmd_run(&cmd)) return 1;
-            if (sync) {
+            if (node) {
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                               "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-c",
+                               "src/peer_follow.c", "-o", "build/peer-follow.o");
+                if (!nob_cmd_run(&cmd)) return 1;
+                nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                               "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-c",
+                               "src/peer_inbox.c", "-o", "build/peer-inbox.o");
+                if (!nob_cmd_run(&cmd)) return 1;
+            }
+            if (sync || node) {
+                if (sync) {
+                    nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                                "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/mining.c",
                                "-o", "build/mining.o");
-                if (!nob_cmd_run(&cmd)) return 1;
+                    if (!nob_cmd_run(&cmd)) return 1;
+                }
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                                "-Wextra", "-Werror", "-O2", "-Isrc", "-c", "src/peer_sync.c",
                                "-o", "build/peer-sync.o");
@@ -143,10 +158,12 @@ int main(int argc, char **argv)
             nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread",
                            "build/store-main.o", "build/store.o", "build/store-sqi.o",
                            "build/proof.o");
-            if (sync) nob_cmd_append(&cmd, "build/peer-sync.o", "build/mining.o");
+            if (sync || node) nob_cmd_append(&cmd, "build/peer-sync.o");
+            if (sync) nob_cmd_append(&cmd, "build/mining.o");
+            if (node) nob_cmd_append(&cmd, "build/peer-follow.o", "build/peer-inbox.o");
             nob_cmd_append(&cmd, "build/libscruple.a", rx_library, sqi_library,
                            sqlite_library, "-lm", "-o",
-                           sync ? "build/scruple-c-sync" : "build/store-probe");
+                           node ? "build/scruple-c-node" : sync ? "build/scruple-c-sync" : "build/store-probe");
 #if defined(__linux__)
             nob_cmd_append(&cmd, "-ldl");
 #endif

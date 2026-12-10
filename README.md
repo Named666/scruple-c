@@ -34,8 +34,9 @@ have Rust interoperability tests. These are not a full peer session or wallet.
 An initial [`serve` command](docs/SYNC.md#inbound-header-and-block-serving)
 can serve locally retained headers and blocks to concurrent peers. The
 [loopback-only node](docs/SYNC.md#persistent-local-node) also keeps syncing
-in the background while it serves committed state. It is a protocol slice for node development, not a production node:
-peer discovery, concurrent peer management, incoming block validation,
+in the background, validates inbound block announcements, and serves its
+committed state. It is not a production node: peer discovery, long-lived
+outbound sessions, orphan recovery, outward block relay,
 transaction relay and policy remain unimplemented.
 
 Not implemented: wallet key generation and signing, full transaction/block

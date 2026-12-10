@@ -118,4 +118,51 @@ dial them, check their health, score or ban them, or save connection outcomes.
 This development step exposes only already stored chain data. It does not yet
 validate inbound blocks, accept or relay transactions, dial discovered peers,
 discover peers automatically, score or ban peers, or persist peer health/ban
-metadata. The existing outbound `sync` command remains separate.
+metadata. For combined operation use the loopback-only [node command](#persistent-local-node).
+
+## Persistent local node
+
+Build with the same native RandomX, SQIsign and SQLite inputs as the sync
+command. Run one process that both follows configured peers and serves its
+committed chain:
+
+```sh
+./nob node
+build/scruple-c-node devnet chain.sqlite3 127.0.0.1 18333 \
+  --sync-peer 127.0.0.1:18334 --sync-peer 127.0.0.1:18335
+```
+
+Specify up to eight explicit loopback endpoints (use brackets for IPv6), or
+omit them to receive live block announcements without dialing.
+The listener and outbound peer list are loopback-only on devnet and testnet;
+no gossip-supplied address is dialed. Use listener port `0` to pick a free
+one and read the actual port from the startup log. The existing concurrent
+serving limits apply. Header replies use one SQLite read snapshot, and
+block lookup searches active and side storage in one query, so a concurrent
+chain change cannot mix parts of two committed views within a reply.
+
+One background sync worker rotates between due peers using bounded rounds.
+It retries immediately on startup, after one second when more work remains,
+or after five seconds on a peer with no more work. Failed rounds back off
+for 30, 60, 120, 240, then 480 seconds, borrowing the failed-dial schedule
+from Rust v0.0.6. This is a polling implementation, not a port of Rust's
+long-lived outbound sessions, discovery, bans, or relay. The same process
+keeps serving its last validated tip when all outbound peers are offline.
+Mining still runs separately; authenticated RPC and transaction relay remain
+unimplemented.
+
+### Live block intake
+
+After the inbound HELLO, the node accepts full block announcements from a
+loopback peer. One worker validates each candidate independently of periodic
+outbound sync. It checks RandomX for new headers, verifies full body rules
+and signatures against the known parent body, and uses the same atomic fork
+choice and UTXO/index updates as sync. The `--txindex` option works for both
+serve and node modes. Change index settings only while other processes using the database are stopped.
+
+Each session can enqueue at most 16 announcements per 10-second window. The
+global FIFO holds at most eight full blocks, plus one under validation. A
+candidate with no retained parent body is dropped; the periodic pull path
+can still fetch it when peers are configured. The node does not yet send
+unsolicited announcements back to other peers, handle out-of-order blocks
+like Rust, or accept unsolicited blocks on outbound sync sockets.

@@ -306,34 +306,75 @@ int xsl_store_best_hash_at(XslStore *s, uint64_t height, XslHash out)
     return result;
 }
 
+int xsl_store_headers_after(XslStore *s, const uint8_t *locator, size_t count,
+                            uint8_t *out, size_t capacity, size_t *written)
+{
+    *written = 0;
+    if (!exec_sql(s, "BEGIN")) return 0;
+    uint64_t common = 0;
+    XslIndexedHeader known;
+    XslHash best;
+    for (size_t i = 0; i < count; ++i) {
+        const uint8_t *id = locator + 32 * i;
+        int found = any_header(s, id, &known);
+        if (found < 0) goto fail;
+        if (!found) continue;
+        found = xsl_store_best_hash_at(s, known.height, best);
+        if (found < 0) goto fail;
+        if (found && memcmp(best, id, 32) == 0) {
+            common = known.height;
+            break;
+        }
+    }
+
+    size_t n = 0;
+    for (; n < capacity && common < UINT64_MAX; ++n) {
+        int found = xsl_store_best_hash_at(s, ++common, best);
+        if (found < 0) goto fail;
+        if (!found) break;
+        if (any_header(s, best, &known) != 1 || known.height != common) goto fail;
+        xsl_header_encode(&known.header, out + n * XSL_HEADER_SIZE);
+    }
+    if (!exec_sql(s, "COMMIT")) goto fail;
+    *written = n;
+    return 1;
+fail:
+    exec_sql(s, "ROLLBACK");
+    return 0;
+}
+
+int xsl_store_has_block(XslStore *s, const XslHash id)
+{
+    const Bytes key = {id, 32};
+    sqlite3_stmt *q = query(s, "SELECT 1 FROM active WHERE id=?1"
+                               " UNION ALL SELECT 1 FROM side WHERE id=?1 LIMIT 1", &key, 1);
+    if (!q) return -1;
+    int step = sqlite3_step(q);
+    sqlite3_finalize(q);
+    return step == SQLITE_ROW ? 1 : (step == SQLITE_DONE ? 0 : -1);
+}
+
 int xsl_store_block(XslStore *s, const XslHash id, uint8_t *out, size_t capacity,
                     size_t *written)
 {
     if (!s || !id || !out || !written) return -1;
     *written = 0;
     const Bytes key = {id, 32};
-    const char *sql[] = {"SELECT body FROM active WHERE id=?1",
-                         "SELECT body FROM side WHERE id=?1"};
-    for (size_t i = 0; i < sizeof sql / sizeof sql[0]; ++i) {
-        sqlite3_stmt *q = query(s, sql[i], &key, 1);
-        if (!q) return -1;
-        int step = sqlite3_step(q), result = -1;
-        if (step == SQLITE_DONE) result = 0;
-        else if (step == SQLITE_ROW) {
-            int n = sqlite3_column_bytes(q, 0);
-            const void *body = sqlite3_column_blob(q, 0);
-            if (n <= 0 || !body) result = -1;
-            else if ((size_t)n > capacity) result = -2;
-            else {
-                memcpy(out, body, (size_t)n);
-                *written = (size_t)n;
-                result = 1;
-            }
+    sqlite3_stmt *q = query(s, "SELECT body FROM active WHERE id=?1"
+                               " UNION ALL SELECT body FROM side WHERE id=?1 LIMIT 1", &key, 1);
+    if (!q) return -1;
+    int step = sqlite3_step(q), result = -1;
+    if (step == SQLITE_DONE) result = 0;
+    else if (step == SQLITE_ROW && sqlite3_column_type(q, 0) == SQLITE_BLOB) {
+        int n = sqlite3_column_bytes(q, 0);
+        if (n > 0 && (size_t)n > capacity) result = -2;
+        else if (n > 0 && blob(q, 0, out, n)) {
+            *written = (size_t)n;
+            result = 1;
         }
-        sqlite3_finalize(q);
-        if (result != 0) return result;
     }
-    return 0;
+    sqlite3_finalize(q);
+    return result;
 }
 
 int xsl_store_peer_remember(XslStore *s, const char *address)

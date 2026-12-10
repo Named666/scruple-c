@@ -213,7 +213,7 @@ static XslSyncStatus fetch_body(int fd, XslNetwork net, XslStore *store, const X
     xsl_header_id(&raw, actual);
     if (memcmp(actual, id, 32) != 0) return XSL_SYNC_PROTOCOL;
     XslStoreStatus saved = xsl_store_submit(store, &accepted, buf, len, verify, ctx, NULL, NULL);
-    if (saved == XSL_STORE_OK) return XSL_SYNC_AT_PEER_END;
+    if (saved == XSL_STORE_OK || saved == XSL_STORE_DUPLICATE) return XSL_SYNC_AT_PEER_END;
     return saved == XSL_STORE_BODY ? XSL_SYNC_BLOCK : XSL_SYNC_STORE;
 }
 

@@ -22,10 +22,16 @@ int xsl_store_tip(XslStore *, XslIndexedHeader *);
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);
 int xsl_store_best_hash_at(XslStore *, uint64_t height, XslHash);
+/* Encode up to capacity headers after the first best-path locator (or after
+ * genesis), using one read snapshot. Count and capacity are entries. */
+int xsl_store_headers_after(XslStore *, const uint8_t *, size_t count,
+                            uint8_t *, size_t capacity, size_t *written);
 /* Copy a retained full block by ID. Returns 1 found, 0 absent, -1 database
  * failure, and -2 if the caller's buffer is too small. */
 int xsl_store_block(XslStore *, const XslHash id, uint8_t *out, size_t capacity,
                     size_t *written);
+/* 1 if the full validated body is retained, 0 if absent, -1 on I/O. */
+int xsl_store_has_block(XslStore *, const XslHash id);
 /* Remember a numeric peer endpoint, most recently supplied first. The
  * database retains at most 256 addresses. Returns 1 on success, -1 on I/O. */
 int xsl_store_peer_remember(XslStore *, const char *address);
