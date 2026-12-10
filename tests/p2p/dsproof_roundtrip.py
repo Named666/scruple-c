@@ -1,4 +1,4 @@
-"""A genuine Rust double-spend alert travels through C to a second Rust node."""
+"""Real signed devnet conflicts produce alerts across C and Rust RPC/P2P."""
 import json
 from pathlib import Path
 import shutil
@@ -12,7 +12,7 @@ from rpc_roundtrip import request, rpc_address
 from sync_roundtrip import node, rpc, wait_peer, wallet
 
 
-def main(rust, binary, sync):
+def main(rust, binary, sync, origin):
     with tempfile.TemporaryDirectory(prefix="xsl-dsproof-") as directory:
         work = Path(directory)
         source, signer, observer, native = (work / k for k in ("rust", "signer", "observer", "native"))
@@ -71,11 +71,33 @@ def main(rust, binary, sync):
                         assert rpc(port, token, "dsproofs") == []
                         assert not rpc(port, token, "get_tx", txid=original["txid"])["double_spend_detected"]
 
-                        payload = json.dumps({"method": "submit_tx", "params": {
-                            "tx_hex": conflict["raw_hex"], "fast_fluff": True}}).encode()
-                        status, reply, _ = request("127.0.0.1", rp, payload=payload, token=rt)
-                        assert status == 200 and not reply["ok"]
-                        assert receive(wire) == (13, packet)
+                        def submit(at, cookie, raw):
+                            payload = json.dumps({"method": "submit_tx", "params": {
+                                "tx_hex": raw.hex(), "fast_fluff": True}}).encode()
+                            status, reply, _ = request("127.0.0.1", at, payload=payload, token=cookie)
+                            assert status == 200 and not reply["ok"]
+                            return reply["error"]
+
+                        if origin != "rust":
+                            corrupted = bytearray(conflict_raw)
+                            corrupted[-19] ^= 1
+                            assert "verification failed" in submit(port, token, corrupted)
+                            assert rpc(port, token, "dsproofs") == []
+                            test_socket.sendall(frame(7, corrupted))
+                            ping_pong(test_socket, wire)
+                            assert rpc(port, token, "dsproofs") == []
+
+                        with peer_session(peer, tip, height=3) as (_, outbound):
+                            if origin == "rust":
+                                assert "double-spend conflict" in submit(rp, rt, conflict_raw)
+                            elif origin == "rpc":
+                                assert "double-spend conflict" in submit(port, token, conflict_raw)
+                            else:
+                                test_socket.sendall(frame(7, conflict_raw))
+                                ping_pong(test_socket, wire)  # No echo to the submitting peer.
+                            assert receive(outbound) == (13, packet)
+                        if origin != "p2p":
+                            assert receive(wire) == (13, packet)
                         expected = [{"outpoint": "1:0:0", "original_txid": original["txid"],
                                      "conflicting_txid": conflict["txid"]}]
                         for p, t in ((rp, rt), (port, token), (op, ot)):
@@ -96,11 +118,13 @@ def main(rust, binary, sync):
                         wait_until(lambda: rpc(p, t, "dsproofs") == [])
                         assert not rpc(p, t, "get_tx", txid=original["txid"])["double_spend_detected"]
 
-    print("C verified and relayed the exact Rust-generated double-spend proof, rejected false proofs, "
-          "and removed the alert after confirmation.")
+    print(f"Double-spend proof from {origin}: C and Rust matched exact bytes and RPC state, "
+          "rejected false alerts, and resolved the proof after confirmation.")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 4:
         sys.exit("Usage: dsproof_roundtrip.py RUST_NODE C_NODE C_SYNC")
-    main(*[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]])
+    bins = [str(Path(p).resolve(strict=True)) for p in sys.argv[1:]]
+    for origin in ("rust", "rpc", "p2p"):
+        main(*bins, origin)

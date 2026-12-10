@@ -168,6 +168,12 @@ def main(rust, binary, sync):
                     assert receive(witness) == (12, bytes.fromhex(bundle))
                 [new_reverse] = ids(ref, auth) - {new}
                 wait_until(lambda: ids(port, token) == {new, new_reverse})
+                # Replaying the legitimately replaced old transaction must not
+                # accuse its successor of a double spend.
+                before = rpc(port, token, "dsproofs")
+                status, response = query(port, token, "submit_tx", tx_hex=original["raw_hex"])
+                assert status == 200 and "double-spend conflict" in response["error"]
+                assert rpc(port, token, "dsproofs") == before
                 compare_pending(rpc(port, token, "get_tx", txid=new_reverse),
                                 rpc(ref, auth, "get_tx", txid=new_reverse))
                 cli(ref, reference, "mine", "--blocks", "1", "--to", bob)
