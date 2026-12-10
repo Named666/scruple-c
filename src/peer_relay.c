@@ -408,7 +408,7 @@ static size_t select_stem_peer(uint64_t sender, uint64_t now)
     return selected;
 }
 
-void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t len)
+void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t len, int forwarded)
 {
     if (!bytes || !len || len > XSL_MAX_TRANSACTION_BYTES ||
         (kind != XSL_P2P_MSG_TX_STEM && kind != XSL_P2P_MSG_TX_FLUFF)) return;
@@ -424,7 +424,7 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
 
     uint64_t now = monotonic_seconds(), chance = 0;
     /* Rust forwards an inbound stem with probability 0.85, otherwise it fluffs. */
-    if (!now || !random_below(10000, &chance) || chance >= 8500) {
+    if (forwarded && (!now || !random_below(10000, &chance) || chance >= 8500)) {
         fluff_locked(origin, id, bytes, len);
         pthread_mutex_unlock(&lock);
         return;
