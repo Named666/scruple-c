@@ -37,6 +37,7 @@ struct XslRpc {
     pthread_t thread;
     XslRpcReadLive read_live;
     XslRpcReadTx read_tx;
+    XslRpcSubmitTx submit_tx;
     char token[TOKEN_LEN + 1];
 };
 
@@ -812,6 +813,80 @@ done:
     free(out.allocation);
 }
 
+static const char *tx_wire_error(XslWireStatus status)
+{
+    switch (status) {
+    case XSL_WIRE_EOF: return "decode tx failed: unexpected end of input";
+    case XSL_WIRE_NONCANONICAL: return "decode tx failed: non-canonical varint encoding";
+    case XSL_WIRE_OVERFLOW: return "decode tx failed: varint overflow";
+    case XSL_WIRE_TRAILING: return "decode tx failed: trailing bytes after decode";
+    case XSL_WIRE_BOUNDS: return "decode tx failed: value out of bounds";
+    case XSL_WIRE_OK: return NULL;
+    }
+    return "decode tx failed";
+}
+
+static void submit_tx(Exchange *x, const XslRpcParams *params)
+{
+    size_t len;
+    char *encoded = NULL;
+    uint8_t *raw = NULL;
+    char error[192];
+    const char *failure;
+    if (!params->tx_hex_start) { failure = "missing tx_hex"; goto done; }
+    if (params->fast_fluff_type == XSL_RPC_WRONG_TYPE) {
+        failure = "'fast_fluff' must be a boolean";
+        goto done;
+    }
+    failure = "RPC resource unavailable";
+    if (!xsl_rpc_json_tx_hex(params, NULL, 0, &len)) goto done;
+    if (len > 2 * XSL_MAX_TRANSACTION_BYTES) {
+        (void)snprintf(error, sizeof error, "tx_hex exceeds MAX_TX_SIZE (%u bytes)",
+                       (unsigned)XSL_MAX_TRANSACTION_BYTES);
+        failure = error;
+        goto done;
+    }
+    if (len % 2) { failure = "bad tx hex: Odd number of digits"; goto done; }
+    encoded = malloc(len + 1);
+    raw = malloc(len / 2 + 1);
+    if (!encoded || !raw || !xsl_rpc_json_tx_hex(params, encoded, len + 1, &len)) goto done;
+    int value = 0;
+    for (size_t i = 0; i < len; ++i) {
+        int nibble = hex_value((unsigned char)encoded[i]);
+        if (nibble < 0) {
+            (void)snprintf(error, sizeof error, "bad tx hex: Invalid character '%c' at position %zu",
+                           encoded[i], i);
+            failure = error;
+            goto done;
+        }
+        if (i % 2) raw[i / 2] = (uint8_t)(16 * value + nibble);
+        else value = nibble;
+    }
+
+    size_t size = len / 2;
+    XslTxWire tx;
+    failure = tx_wire_error(xsl_tx_inspect(raw, size, &tx));
+    if (failure) goto done;
+    XslHash id;
+    uint64_t fee;
+    XslRpc *rpc = x->server;
+    if (!rpc->submit_tx) { failure = "transaction submission unavailable"; goto done; }
+    failure = rpc->submit_tx(rpc->net, rpc->store, raw, size, params->fast_fluff, id, &fee);
+    if (!failure) {
+        char id_hex[65], result[192];
+        hexstr(id, XSL_HASH_SIZE, id_hex);
+        (void)snprintf(result, sizeof result,
+                       "{\"ok\":true,\"result\":{\"txid\":\"%s\",\"fee\":%" PRIu64
+                       ",\"bytes\":%zu,\"fast_fluff\":%s}}",
+                       id_hex, fee, size, params->fast_fluff ? "true" : "false");
+        reply(x, "200 OK", "", result);
+    }
+done:
+    free(encoded);
+    free(raw);
+    if (failure) error_reply(x, "200 OK", "", failure);
+}
+
 static void handle(XslRpc *rpc, int fd)
 {
     int64_t now = millis();
@@ -827,6 +902,11 @@ static void handle(XslRpc *rpc, int fd)
     err = body_read(&x, body, request.length);
     XslRpcParams params;
     XslRpcJson method = err == OK ? xsl_rpc_json_request(body, request.length, &params) : XSL_RPC_JSON_INVALID;
+    if (method == XSL_RPC_JSON_SUBMIT_TX) {
+        submit_tx(&x, &params);
+        free(body);
+        return;
+    }
     free(body);
     if (err != OK) { http_error(&x, err); return; }
     if (method == XSL_RPC_JSON_GET_BLOCK) {
@@ -974,7 +1054,7 @@ static char *cookie_path(const char *database)
 }
 
 XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, const char *port,
-                      XslRpcReadLive read_live, XslRpcReadTx read_tx, char bound[6])
+                      XslRpcReadLive read_live, XslRpcReadTx read_tx, XslRpcSubmitTx submit_tx, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -983,6 +1063,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->net = net;
     rpc->read_live = read_live;
     rpc->read_tx = read_tx;
+    rpc->submit_tx = submit_tx;
     char *path = cookie_path(database);
     int started = path && rpc->listener >= 0 && pipe(rpc->wake) == 0 &&
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&

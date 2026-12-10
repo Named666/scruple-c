@@ -18,6 +18,9 @@ void xsl_store_close(XslStore *);
  * one committed state. Do not nest transactions or write on this handle. */
 int xsl_store_read_begin(XslStore *);
 int xsl_store_read_end(XslStore *);
+/* Stabilize the active tip against writers for a brief non-SQL commit.
+ * Finish with read_end; do not run costly validation while holding it. */
+int xsl_store_tip_guard_begin(XslStore *);
 /* Resolve a spent coin from an active block's undo. Side blocks have no
  * active undo: 1 found, 0 absent, -1 store/format error. */
 int xsl_store_spent_prevout(XslStore *, const XslHash, const XslOutPoint *, XslOutput *);
