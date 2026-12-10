@@ -218,6 +218,18 @@ static void visit(void *ctx, const uint8_t *data, size_t body_len, size_t len)
     ++c->tx_index;
 }
 
+static XslBlockStatus verify_jobs(Check *c, XslVerifySignature verify, void *sig_ctx)
+{
+    if (c->jobs_len && !verify) return XSL_BLOCK_BACKEND;
+    for (size_t i = 0; i < c->jobs_len; ++i) {
+        const SigJob *j = &c->jobs[i];
+        int ok = verify(sig_ctx, j->key, j->digest, j->signature);
+        if (ok < 0) return XSL_BLOCK_BACKEND;
+        if (ok != 1) return XSL_BLOCK_SIGNATURE;
+    }
+    return XSL_BLOCK_OK;
+}
+
 static XslBlockStatus finish(Check *c, XslVerifySignature verify, void *sig_ctx)
 {
     if (c->status != XSL_BLOCK_OK) return c->status;
@@ -234,14 +246,7 @@ static XslBlockStatus finish(Check *c, XslVerifySignature verify, void *sig_ctx)
     uint64_t reward = XSL_BLOCK_SUBSIDY;
     if (!add_amount(&reward, c->delta->fees) || c->coinbase_amount > reward)
         return XSL_BLOCK_COINBASE;
-    if (c->jobs_len && !verify) return XSL_BLOCK_BACKEND;
-    for (size_t i = 0; i < c->jobs_len; ++i) {
-        const SigJob *j = &c->jobs[i];
-        int ok = verify(sig_ctx, j->key, j->digest, j->signature);
-        if (ok < 0) return XSL_BLOCK_BACKEND;
-        if (ok != 1) return XSL_BLOCK_SIGNATURE;
-    }
-    return XSL_BLOCK_OK;
+    return verify_jobs(c, verify, sig_ctx);
 }
 
 static XslBlockStatus committed_body(const uint8_t *data, size_t len, const XslHash expected,
@@ -286,6 +291,61 @@ XslBlockStatus xsl_check_block_body_commitment(const uint8_t *data, size_t len, 
     }
     free(list.out);
     return result;
+}
+
+XslBlockStatus xsl_validate_mempool_tx(XslNetwork network, const uint8_t *data,
+                                      size_t len, uint64_t next_height,
+                                      XslUtxoLookup lookup, void *utxo_ctx,
+                                      XslVerifySignature verify, void *sig_ctx,
+                                      XslBlockDelta **out)
+{
+    if (!out) return XSL_BLOCK_BACKEND;
+    *out = NULL;
+    if (!data || !lookup || !next_height) return XSL_BLOCK_BACKEND;
+    if (len > XSL_MAX_TRANSACTION_BYTES) return XSL_BLOCK_SIZE;
+    const XslNetworkParams *params = xsl_network_params(network);
+    if (!params) return XSL_BLOCK_BACKEND;
+
+    Check *c = calloc(1, sizeof *c);
+    if (!c) return XSL_BLOCK_BACKEND;
+    c->height = next_height;
+    c->maturity = params->coinbase_maturity;
+    c->lookup = lookup;
+    c->utxo_ctx = utxo_ctx;
+    c->tx_index = 1; /* Reserve transaction index zero for the block coinbase. */
+    c->delta = calloc(1, sizeof *c->delta);
+    c->ids = calloc(2, sizeof *c->ids);
+    XslBlockStatus status = XSL_BLOCK_BACKEND;
+    if (c->delta && c->ids) {
+        status = stage_tx(c, data, len);
+        if (status == XSL_BLOCK_OK) {
+            XslTxFields fields = {c->inputs, c->outputs, c->auth};
+            XslTxWire tx;
+            if (xsl_read_tx_fields(data, len, &fields, &tx) != XSL_WIRE_OK)
+                status = XSL_BLOCK_WIRE;
+            else if (tx.output_count > 64)
+                status = XSL_BLOCK_POLICY;
+            else {
+                for (size_t i = 0; i < tx.output_count; ++i) {
+                    if (c->outputs[i].amount < UINT64_C(5000)) {
+                        status = XSL_BLOCK_POLICY;
+                        break;
+                    }
+                }
+            }
+        }
+        if (status == XSL_BLOCK_OK) {
+            const uint64_t min_fee = (uint64_t)len; /* Rust MIN_RELAY_FEE_PER_BYTE is 1. */
+            if (c->delta->fees < min_fee) status = XSL_BLOCK_FEE;
+        }
+        if (status == XSL_BLOCK_OK) status = verify_jobs(c, verify, sig_ctx);
+    }
+    if (status == XSL_BLOCK_OK) *out = c->delta;
+    else xsl_block_delta_free(c->delta);
+    free(c->ids);
+    free(c->jobs);
+    free(c);
+    return status;
 }
 
 XslBlockStatus xsl_validate_block_body_checked(XslNetwork network, const uint8_t *data,
