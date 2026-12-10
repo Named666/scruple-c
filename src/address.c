@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-static const char charset[32] = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+static const char *const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 static const uint32_t generators[5] = {
     0x3b6a57b2u, 0x26508e6du, 0x1ea119fau, 0x3d4233ddu, 0x2a1462b3u
 };
