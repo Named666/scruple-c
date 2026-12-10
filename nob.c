@@ -24,6 +24,7 @@ int main(int argc, char **argv)
     bool wallet = strcmp(task, "wallet-crypto") == 0;
     bool wallet_sqi = strcmp(task, "wallet-sqi") == 0;
     bool wallet_hd = strcmp(task, "wallet-hd") == 0;
+    bool wallet_bip39 = strcmp(task, "wallet-bip39") == 0;
     bool signature = strcmp(task, "signature-probe") == 0;
     bool native_body = strcmp(task, "body-native-probe") == 0;
     bool sync = strcmp(task, "sync") == 0;
@@ -53,8 +54,8 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_sqi && !wallet_hd && !wallet_bip39 && !signature && !native_body && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|signature-probe|body-native-probe|store-probe|sync|serve|node]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -67,6 +68,13 @@ int main(int argc, char **argv)
         nob_cmd_append(&cmd, "src/wallet_crypto.c", "-lcrypto");
         if (separate) nob_cmd_append(&cmd, "-largon2");
         nob_cmd_append(&cmd, "-o", "build/libwallet_crypto.so");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
+    if (wallet_bip39) {
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
+                       "src/bip39.c", "tests/parity/wallet_bip39_probe.c", "-lcrypto",
+                       "-o", "build/wallet-bip39-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     if (wallet_sqi) {
