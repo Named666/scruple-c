@@ -118,7 +118,7 @@ dial them, check their health, score or ban them, or save connection outcomes.
 This development step exposes only already stored chain data. It does not yet
 validate inbound blocks, accept or relay transactions, dial discovered peers,
 discover peers automatically, score or ban peers, or persist peer health/ban
-metadata. For combined operation use the loopback-only [node command](#persistent-local-node).
+metadata. For combined operation use the persistent [node command](#persistent-local-node).
 
 ## Persistent local node
 
@@ -128,18 +128,23 @@ committed chain:
 
 ```sh
 ./nob node
-build/scruple-c-node devnet chain.sqlite3 127.0.0.1 18333 \
-  --sync-peer 127.0.0.1:18334 --sync-peer 127.0.0.1:18335
+build/scruple-c-node testnet chain.sqlite3 0.0.0.0 28333 \
+  --external-addr 198.51.100.20:28333 \
+  --sync-peer seed1.testnet.scruple.money:28333
 ```
 
-Specify up to eight explicit loopback endpoints (use brackets for IPv6), or
-omit them to receive live block announcements without dialing.
-The listener and outbound peer list are loopback-only on devnet and testnet;
-no gossip-supplied address is dialed. Use listener port `0` to pick a free
-one and read the actual port from the startup log. The existing concurrent
-serving limits apply. Header replies use one SQLite read snapshot, and
-block lookup searches active and side storage in one query, so a concurrent
-chain change cannot mix parts of two committed views within a reply.
+Bind to a local or public IPv4/IPv6 interface. Configure up to eight explicit
+`--sync-peer HOST:PORT` endpoints (bracket IPv6 literals); hostnames resolve
+through the system resolver. On testnet, the three Rust v0.0.6 DNS seeds are
+added after configured peers until the eight-peer limit is reached. Devnet has
+no automatic seeds. An explicit `--external-addr IP:PORT` is included in
+outbound and inbound HELLO messages; it must be a numeric address, with
+brackets around IPv6. The node does not yet dial addresses received in peer
+gossip. Use listener port `0` to pick a free one and read the actual port from
+the startup log. The existing concurrent serving limits apply. Header replies use one SQLite
+read snapshot, and block lookup searches active and side storage in one query,
+so a concurrent chain change cannot mix parts of two committed views within a
+reply.
 
 Each configured endpoint has one persistent outbound session; it negotiates
 HELLO, requests headers, and downloads missing bodies on that same socket.
@@ -150,14 +155,14 @@ dials back off for 30, 60, 120, 240, then 480 seconds; successful negotiation
 resets that schedule. Every 15 seconds the node checks for missed headers on
 outbound sockets and up-to-date inbound sockets, and checks for missing bodies
 within the peer's verified range. It keeps the original socket and doesn't
-overlap header requests. Automatic peer discovery and bans are separate work.
+overlap header requests. Gossip-driven peer discovery, peer scoring, and bans remain unimplemented.
 The node still serves its last validated tip when all peers are offline.
-Mining still runs separately; authenticated RPC remains unimplemented.
+Mining still runs separately; authenticated RPC remains unimplemented. Mainnet daemon mode remains disabled pending the public-testnet acceptance gate.
 
 ### Live block intake and relay
 
 After negotiating HELLO, the node accepts full block announcements on
-either direction of a loopback peer connection. One worker validates each candidate independently of periodic
+either direction of a negotiated peer connection. One worker validates each candidate independently of periodic
 outbound sync. It checks RandomX for new headers, verifies full body rules
 and signatures against the known parent body, and uses the same atomic fork
 choice and UTXO/index updates as sync. The `--txindex` option works for both
