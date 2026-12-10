@@ -273,6 +273,11 @@ static int remember_peer_message(XslStore *store, const uint8_t *payload, size_t
                                  const char *external_addr, const char *outbound_host,
                                  const char *outbound_port)
 {
+#ifndef XSL_FOLLOW_ENABLED
+    (void)external_addr;
+    (void)outbound_host;
+    (void)outbound_port;
+#endif
     if (length < 2) return 0;
     size_t count = (size_t)payload[0] | ((size_t)payload[1] << 8);
     if (count > PEERS_MAX) return 0;
