@@ -66,6 +66,18 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         let mnemonic = bip39::Mnemonic::from_entropy(&entropy).unwrap();
         return Ok(mnemonic.to_string());
     }
+    if mode == "wallet_mnemonic_key" {
+        let mut parts = input.splitn(3, '|');
+        let phrase = parts.next().unwrap();
+        let passphrase = parts.next().unwrap();
+        let index: u32 = parts.next().unwrap().parse().unwrap();
+        let mnemonic = bip39::Mnemonic::parse_in(bip39::Language::English, phrase).unwrap();
+        let master = mnemonic.to_seed(passphrase);
+        let child = scruple::crypto::derive_child_seed(&master, index);
+        let (pk, _sk) = scruple::crypto::generate_keypair_from_seed(child);
+        let address = scruple::crypto::address_hash_from_pubkey(&pk);
+        return Ok(format!("{} {}", hex::encode(pk), hex::encode(address)));
+    }
     if mode == "wallet_bip39_seed" {
         let (phrase, passphrase) = input.split_once('|').unwrap();
         let mnemonic = bip39::Mnemonic::parse_in(bip39::Language::English, phrase).unwrap();
