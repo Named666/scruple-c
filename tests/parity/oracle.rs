@@ -61,6 +61,33 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(hex::encode(out));
     }
+    if mode == "wallet_address_format" {
+        let mut parts = input.split(':');
+        let network = match parts.next().unwrap() {
+            "0" => scruple::params::Network::Mainnet,
+            "1" => scruple::params::Network::Testnet,
+            "2" => scruple::params::Network::Devnet,
+            _ => panic!("invalid address network"),
+        };
+        let version: u8 = parts.next().unwrap().parse().unwrap();
+        let hash: [u8; 32] = hex::decode(parts.next().unwrap()).unwrap().try_into().unwrap();
+        assert!(parts.next().is_none());
+        return Ok(scruple::crypto::format_address_bech32m(network, version, &hash));
+    }
+    if mode == "wallet_address_parse" {
+        return Ok(match scruple::crypto::parse_address_with_network(input) {
+            Ok((network, version, hash)) => {
+                let n = match network {
+                    None => -1,
+                    Some(scruple::params::Network::Mainnet) => 0,
+                    Some(scruple::params::Network::Testnet) => 1,
+                    Some(scruple::params::Network::Devnet) => 2,
+                };
+                format!("{} {} {}", n, version, hex::encode(hash))
+            }
+            Err(_) => "invalid".into(),
+        });
+    }
     if mode == "wallet_bip39_encode" {
         let entropy = hex::decode(input).unwrap();
         let mnemonic = bip39::Mnemonic::from_entropy(&entropy).unwrap();
