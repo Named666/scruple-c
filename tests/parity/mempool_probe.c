@@ -53,12 +53,120 @@ static const char *status_name(XslBlockStatus s)
     }
 }
 
+typedef struct { XslHash owner, ids[2]; } BumpFixture;
+
+static int bump_lookup(void *opaque, const XslOutPoint *point, XslUtxo *out)
+{
+    BumpFixture *f = opaque;
+    if (point->height < 1 || point->height > 2 || point->tx_index || point->out_index) return 0;
+    *out = (XslUtxo){.point = *point, .coinbase = 1};
+    memcpy(out->output.creating_txid, f->ids[point->height - 1], XSL_HASH_SIZE);
+    memcpy(out->output.address_hash, f->owner, XSL_HASH_SIZE);
+    out->output.address_version = 1;
+    out->output.amount = 100000000;
+    return 1;
+}
+
+static int bump_row(const char *name, char *save)
+{
+    char *owner = strtok_r(NULL, " \t\r\n", &save);
+    char *one = strtok_r(NULL, " \t\r\n", &save);
+    char *two = strtok_r(NULL, " \t\r\n", &save);
+    char *originals = strtok_r(NULL, " \t\r\n", &save);
+    char *payload = strtok_r(NULL, " \t\r\n", &save);
+    if (!owner || !one || !two || !originals || !payload) return 0;
+    size_t n, len;
+    BumpFixture f;
+    uint8_t raw[XSL_MAX_TX_BUMP_BYTES];
+    if (!unhex(owner, f.owner, sizeof f.owner, &n) || n != XSL_HASH_SIZE ||
+        !unhex(one, f.ids[0], sizeof f.ids[0], &n) || n != XSL_HASH_SIZE ||
+        !unhex(two, f.ids[1], sizeof f.ids[1], &n) || n != XSL_HASH_SIZE ||
+        !unhex(payload, raw, sizeof raw, &len)) return 0;
+    XslMempoolBump *bump;
+    XslBlockStatus validation;
+    if (xsl_mempool_bump_prepare(XSL_DEVNET, raw, len, 4, bump_lookup, &f, &validation, &bump) !=
+        XSL_MEMPOOL_ACCEPTED) return 0;
+    int capped = !strcmp(name, "rbf-capacity");
+    size_t cap = capped ? strlen(originals) / 2 : XSL_DEFAULT_MEMPOOL_BYTES;
+    XslMempool *pool = xsl_mempool_new(XSL_DEVNET, cap, XSL_DEFAULT_MEMPOOL_TTL_SECONDS);
+    if (!pool) { xsl_mempool_bump_free(bump); return 0; }
+
+    XslHash ids[2];
+    size_t old_count = 0;
+    char *old_save = NULL;
+    int ok = 1;
+    uint64_t fee;
+    if (strcmp(originals, "-")) {
+        for (char *old = strtok_r(originals, ",", &old_save); old; old = strtok_r(NULL, ",", &old_save)) {
+            if (old_count == 2 || !unhex(old, raw, sizeof raw, &n) ||
+                xsl_mempool_add(pool, raw, n, 4, 100, bump_lookup, &f,
+                                xsl_verify_signature_reference, NULL, &validation,
+                                ids[old_count], &fee) != XSL_MEMPOOL_ACCEPTED) {
+                ok = 0;
+                break;
+            }
+            ++old_count;
+        }
+    }
+    if (ok) {
+        size_t before_bytes = xsl_mempool_bytes(pool);
+        XslRbfOutcome result;
+        /* Commit before off-lock verification must be a non-mutating error. */
+        ok = xsl_mempool_bump_commit(pool, bump, 101, &result) == XSL_MEMPOOL_BACKEND &&
+             xsl_mempool_count(pool) == old_count && xsl_mempool_bytes(pool) == before_bytes &&
+             xsl_mempool_bump_verify(bump, xsl_verify_signature_reference, NULL, &validation) ==
+             XSL_MEMPOOL_ACCEPTED;
+        if (ok) {
+            XslMempoolStatus status = xsl_mempool_bump_commit(pool, bump, 101, &result);
+            XslMempoolTx first;
+            if (status == XSL_MEMPOOL_ACCEPTED) {
+                ok = !capped && xsl_mempool_count(pool) == 1 && xsl_mempool_get(pool, 0, &first) &&
+                     xsl_mempool_bytes(pool) == result.bytes && first.size == result.bytes &&
+                     first.fee == result.fee && !memcmp(first.txid, result.txid, XSL_HASH_SIZE) &&
+                     result.replaced_count == old_count;
+                for (size_t i = 0; ok && i < old_count; ++i) {
+                    XslMempoolSnapshot snap;
+                    int found = xsl_mempool_snapshot(pool, ids[i], 102, &snap);
+                    if (found > 0) xsl_mempool_snapshot_clear(&snap);
+                    ok = found == 0 && !memcmp(ids[i], result.replaced[i], XSL_HASH_SIZE);
+                }
+                if (ok) printf("%s accept:%llu:%zu\n", name, (unsigned long long)result.fee,
+                               result.replaced_count);
+            } else {
+                ok = (status == XSL_MEMPOOL_INVALID || (capped && status == XSL_MEMPOOL_FULL)) &&
+                     result.replaced_count == 0 && xsl_mempool_count(pool) == old_count &&
+                     xsl_mempool_bytes(pool) == before_bytes;
+                for (size_t i = 0; ok && i < old_count; ++i) {
+                    XslMempoolSnapshot snap;
+                    int found = xsl_mempool_snapshot(pool, ids[i], 102, &snap);
+                    if (found > 0) xsl_mempool_snapshot_clear(&snap);
+                    ok = found == 1;
+                }
+                const char *reason = status == XSL_MEMPOOL_FULL ? "capacity" :
+                                     result.rejection == XSL_RBF_RATE ? "rate" :
+                                     result.rejection == XSL_RBF_ABSOLUTE ? "absolute" :
+                                     result.rejection == XSL_RBF_OWNER ? "owner" :
+                                     result.rejection == XSL_RBF_PROOF_SIGNATURE ? "signature" : NULL;
+                if (ok && reason) printf("%s reject:%s\n", name, reason);
+                else ok = 0;
+            }
+        }
+    }
+    xsl_mempool_free(pool);
+    xsl_mempool_bump_free(bump);
+    return ok;
+}
+
 int main(void)
 {
     char line[250000];
     while (fgets(line, sizeof line, stdin)) {
         char *save = NULL;
         char *name = strtok_r(line, " \t\r\n", &save);
+        if (name && !strncmp(name, "rbf-", 4)) {
+            if (!bump_row(name, save)) return 8;
+            continue;
+        }
         char *amount = strtok_r(NULL, " \t\r\n", &save);
         char *coinbase = strtok_r(NULL, " \t\r\n", &save);
         char *found = strtok_r(NULL, " \t\r\n", &save);

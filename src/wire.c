@@ -170,6 +170,15 @@ static void read_auth(Reader *r, XslWireAuth *out)
     }
 }
 
+XslWireStatus xsl_read_auth_fields(const uint8_t *data, size_t len, XslWireAuth *out)
+{
+    Reader r = {data, len, 0, XSL_WIRE_OK};
+    XslWireAuth auth;
+    read_auth(&r, &auth);
+    if (finish(&r) == XSL_WIRE_OK) *out = auth;
+    return r.error;
+}
+
 static XslTxWire read_tx(Reader *r, XslTxFields *fields)
 {
     XslTxWire tx = {0};

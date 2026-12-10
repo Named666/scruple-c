@@ -41,6 +41,109 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
         }
         return Ok(snapshots.join(";"));
     }
+    if mode == "rbf_policy_fixture" {
+        use scruple::crypto::{address_hash_from_pubkey, generate_keypair_from_seed, multisig_address_hash, sign_message};
+        use scruple::types::{rbf_shrink_sighash, RbfShrinkProof, TxBump};
+        let (sender, sender_secret) = generate_keypair_from_seed([0x42; 32]);
+        let (recipient, recipient_secret) = generate_keypair_from_seed([0x43; 32]);
+        let sender_hash = address_hash_from_pubkey(&sender);
+        let multisig = matches!(input, "multisig_authorized" | "multisig_forged");
+        let cosigners = if multisig {
+            let mut keys = vec![generate_keypair_from_seed([0x44; 32]),
+                                generate_keypair_from_seed([0x45; 32]),
+                                generate_keypair_from_seed([0x46; 32])];
+            keys.sort_by_key(|(public, _)| *public);
+            keys
+        } else { Vec::new() };
+        let public_keys: Vec<_> = cosigners.iter().map(|(public, _)| *public).collect();
+        let recipient_hash = if multisig { multisig_address_hash(2, &public_keys).unwrap() }
+                             else { address_hash_from_pubkey(&recipient) };
+        let pay = |amount| Output::new(if multisig { 2 } else { 1 }, recipient_hash, amount);
+        let mut chain = ChainState::new_in_memory(NetworkParams::for_network(Network::Devnet));
+        for _ in 0..3 { chain.mine_one_block(sender_hash, rx).expect("fund fixture wallet"); }
+        let point = |height| OutPoint { height, tx_index: 0, out_index: 0 };
+        let coins: Vec<Utxo> = [1, 2].into_iter().map(|h| chain.get_utxo(&point(h)).unwrap()).collect();
+        let signed = |inputs: Vec<OutPoint>, outputs: Vec<Output>, spent: &[Utxo]| {
+            let mut tx = Transaction { coinbase_height: None, inputs, outputs, auth: Vec::new() };
+            tx.outputs.sort();
+            let sig = sign_message(&sender_secret, &tx.sighash(spent)).unwrap();
+            tx.auth.push(TxAuth::SingleSig { pubkey: sender.clone(), sig });
+            tx
+        };
+        let old_value = 99_990_000u64;
+        let multi = matches!(input, "absolute" | "multiset" | "multi_authorized");
+        let old = signed(vec![point(1)], vec![pay(old_value)], &coins[..1]);
+        let second = signed(vec![point(2)], vec![pay(old_value)], &coins[1..]);
+        let old_id = old.txid();
+        let second_id = second.txid();
+        let (inputs, outputs, spent) = if input == "absolute" {
+            (vec![point(1), point(2)], vec![pay(199_986_000)], &coins[..])
+        } else if matches!(input, "multiset" | "multi_authorized") {
+            (vec![point(1), point(2)],
+             vec![pay(old_value),
+                  Output::new_v1(sender_hash, 99_950_000)], &coins[..])
+        } else if matches!(input, "preserved" | "capacity") {
+            (vec![point(1), point(2)],
+             vec![pay(old_value),
+                  Output::new_v1(sender_hash, 99_950_000)], &coins[..])
+        } else {
+            let value = if input == "rate" { 99_989_999 } else { 99_950_000 };
+            (vec![point(1)], vec![pay(value)], &coins[..1])
+        };
+        let tx = signed(inputs, outputs, spent);
+        let proof_id = if matches!(input, "wrong_old" | "multi_authorized") { second_id } else { old_id };
+        let proof = || {
+            let digest_id = if input == "forged" { [0x45; 32] } else { tx.txid() };
+            let message = rbf_shrink_sighash(&proof_id, &digest_id);
+            if multisig {
+                let a = sign_message(&cosigners[0].1, &message).unwrap();
+                let invalid = rbf_shrink_sighash(&proof_id, &[0x46; 32]);
+                let b = sign_message(&cosigners[2].1,
+                                     if input == "multisig_forged" { &invalid } else { &message }).unwrap();
+                return RbfShrinkProof { old_txid: proof_id,
+                    auth: TxAuth::multisig(2, public_keys.clone(), vec![(0, a), (2, b)]) };
+            }
+            let (key, secret) = if input == "wrong_owner" {
+                (sender.clone(), &sender_secret)
+            } else {
+                (recipient.clone(), &recipient_secret)
+            };
+            RbfShrinkProof { old_txid: proof_id, auth: TxAuth::SingleSig {
+                pubkey: key, sig: sign_message(secret, &message).unwrap(),
+            } }
+        };
+        let shrink_proofs = if matches!(input, "missing" | "preserved" | "capacity") {
+            vec![]
+        } else { vec![proof()] };
+        let bump = TxBump { tx, shrink_proofs };
+        if input != "no_conflict" {
+            chain.add_to_mempool(old.clone()).expect("initial spend");
+        }
+        if multi {
+            chain.add_to_mempool(second.clone()).expect("second initial spend");
+        }
+        let expected = match chain.add_rbf_bump(bump.clone()) {
+            Ok((_, fee, replaced)) => {
+                for id in &replaced { assert!(!chain.mempool_contains(id)); }
+                format!("accept:{}:{}", fee, replaced.len())
+            }
+            Err(err) => {
+                assert!(chain.mempool_contains(&old_id));
+                if multi { assert!(chain.mempool_contains(&second_id)); }
+                let message = err.to_string();
+                let reason = if message.contains("fee rate too low") { "rate" }
+                    else if message.contains("transaction fee too low") { "absolute" }
+                    else if message.contains("owner shrink proof") { "owner" }
+                    else if message.contains("SQIsign") { "signature" }
+                    else { panic!("unexpected Rust rejection: {message}") };
+                format!("reject:{reason}")
+            }
+        };
+        let initial = if multi { format!("{},{}", hex::encode(old.to_bytes()), hex::encode(second.to_bytes())) }
+            else if input == "no_conflict" { "-".into() } else { hex::encode(old.to_bytes()) };
+        return Ok(format!("{} {} {} {} {} {}", expected, hex::encode(sender_hash), hex::encode(coins[0].txid),
+            hex::encode(coins[1].txid), initial, hex::encode(bump.to_bytes())));
+    }
     if mode == "rbf_signed_fixture" {
         use scruple::crypto::{address_hash_from_pubkey, generate_keypair_from_seed, sign_message};
         use scruple::types::{rbf_shrink_sighash, RbfShrinkProof, TxBump};

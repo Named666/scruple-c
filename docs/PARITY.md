@@ -205,6 +205,16 @@ rerun is not a clean full-suite result. Rust integration and GUI tests are not
 counted as checked here.
 
 The wire differential also checks off-chain `TxBump` bundles and the
-`scruple-rbf-shrink-v1` digest, including a genuine Rust-signed ownership
-proof. The C decoder does not admit or relay replacements; `bump_tx`
-policy and P2P relay remain open.
+`scruple-rbf-shrink-v1` digest, including genuine Rust-signed ownership
+proofs. The native mempool has a staged FSS-RBF path: it checks the exact
+fee-rate and absolute fee increase, matches output occurrences across all
+conflicts, verifies the recipient's scoped authorization with SQIsign, and
+commits index/byte changes atomically. The differential exercises real
+signed single- and multisig authorization and negative cases. The pinned
+Rust implementation matches exact amounts in the output multiset (not
+simply a greater amount as the spec prose suggests).
+
+The standalone daemon does not route these replacements yet. RPC
+`bump_tx`, P2P relay, supersession tracking and DSProof generation are open.
+The current fixture does not establish parity for every SQIsign hint or
+non-signing cosigner curve policy.

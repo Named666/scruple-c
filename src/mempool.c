@@ -284,93 +284,82 @@ static int victim_before(const Entry *a, const Entry *b)
     return memcmp(a->txid, b->txid, 32) < 0;
 }
 
-/* Own the verified delta on every return. The caller holds its pool lock. */
+/* Own the verified delta on every return. Replaced entries and capacity
+ * victims are only removed after all allocations have succeeded. */
 static XslMempoolStatus insert_verified(XslMempool *pool, const XslTxIds *ids,
                                         const uint8_t *bytes, size_t len,
                                         const XslOutPoint *inputs, size_t input_count,
-                                        XslBlockDelta *delta, uint64_t now, uint64_t *out_fee)
+                                        XslBlockDelta *delta, uint64_t now, uint64_t *out_fee,
+                                        const size_t *replaced, size_t replaced_count)
 {
     __extension__ typedef unsigned __int128 U128;
-    if (len > SIZE_MAX - pool->bytes) {
-        xsl_block_delta_free(delta);
-        return XSL_MEMPOOL_FULL;
+    XslMempoolStatus status = XSL_MEMPOOL_BACKEND;
+    uint8_t *remove = NULL, *copy = NULL;
+    XslOutPoint *owned_inputs = NULL;
+    size_t remaining = pool->bytes, remaining_inputs = pool->input_count;
+    size_t removals = replaced_count;
+    for (size_t i = 0; i < replaced_count; ++i) {
+        remaining -= pool->entries[replaced[i]].size;
+        remaining_inputs -= pool->entries[replaced[i]].input_count;
     }
-    size_t need = pool->bytes + len;
-    size_t excess = need > pool->max_bytes ? need - pool->max_bytes : 0;
-    size_t *victims = NULL, victim_count = 0, freed = 0;
-    uint8_t *selected = NULL;
-    if (excess) {
-        if (pool->len > SIZE_MAX / sizeof *victims) {
-            xsl_block_delta_free(delta);
-            return XSL_MEMPOOL_BACKEND;
-        }
-        victims = malloc(pool->len * sizeof *victims);
-        selected = calloc(pool->len, 1);
-        if (!victims || !selected) {
-            free(victims); free(selected); xsl_block_delta_free(delta);
-            return XSL_MEMPOOL_BACKEND;
-        }
-        while (freed < excess) {
+    if (len > pool->max_bytes) { status = XSL_MEMPOOL_FULL; goto fail; }
+    if (replaced_count || remaining > pool->max_bytes - len) {
+        remove = calloc(pool->len, 1);
+        if (!remove) goto fail;
+        for (size_t i = 0; i < replaced_count; ++i) remove[replaced[i]] = 1;
+        while (remaining > pool->max_bytes - len) {
             size_t best = SIZE_MAX;
+            uint64_t fee = xsl_block_fees(delta);
             for (size_t i = 0; i < pool->len; ++i) {
                 Entry *e = &pool->entries[i];
-                if (selected[i] || (U128)e->fee * (len ? len : 1) >=
-                                   (U128)(xsl_block_fees(delta)) * (e->size ? e->size : 1))
-                    continue;
+                if (remove[i] || (U128)e->fee * len >= (U128)fee * e->size) continue;
                 if (best == SIZE_MAX || victim_before(e, &pool->entries[best])) best = i;
             }
-            if (best == SIZE_MAX) {
-                free(victims); free(selected); xsl_block_delta_free(delta);
-                return XSL_MEMPOOL_FULL;
-            }
-            selected[best] = 1;
-            victims[victim_count++] = best;
-            freed = freed > SIZE_MAX - pool->entries[best].size ? SIZE_MAX :
-                    freed + pool->entries[best].size;
+            if (best == SIZE_MAX) { status = XSL_MEMPOOL_FULL; goto fail; }
+            remove[best] = 1;
+            remaining -= pool->entries[best].size;
+            remaining_inputs -= pool->entries[best].input_count;
+            ++removals;
         }
     }
-
-    size_t remaining_inputs = pool->input_count;
-    for (size_t i = 0; i < victim_count; ++i)
-        remaining_inputs -= pool->entries[victims[i]].input_count;
-    if (input_count > SIZE_MAX - remaining_inputs ||
-        !reserve(pool, pool->len - victim_count + 1, remaining_inputs + input_count)) {
-        free(victims); free(selected); xsl_block_delta_free(delta);
-        return XSL_MEMPOOL_BACKEND;
-    }
-
-    uint8_t *copy = malloc(len);
-    XslOutPoint *owned_inputs = input_count ?
-        malloc(input_count * sizeof *owned_inputs) : NULL;
-    if (!copy || (input_count && !owned_inputs)) {
-        free(copy); free(owned_inputs); free(victims); free(selected);
-        xsl_block_delta_free(delta);
-        return XSL_MEMPOOL_BACKEND;
-    }
+    copy = malloc(len);
+    owned_inputs = input_count ? malloc(input_count * sizeof *owned_inputs) : NULL;
+    if (!copy || (input_count && !owned_inputs) || input_count > SIZE_MAX - remaining_inputs ||
+        !reserve(pool, pool->len - removals + 1, remaining_inputs + input_count)) goto fail;
     memcpy(copy, bytes, len);
     if (input_count) memcpy(owned_inputs, inputs, input_count * sizeof *owned_inputs);
 
-    for (size_t i = 1; i < victim_count; ++i) {
-        size_t value = victims[i], j = i;
-        while (j && victims[j - 1] < value) {
-            victims[j] = victims[j - 1];
-            --j;
+    size_t kept = 0;
+    for (size_t i = 0; i < pool->len; ++i) {
+        Entry *e = &pool->entries[i];
+        if (remove && remove[i]) entry_clear(e);
+        else {
+            if (kept != i) {
+                pool->entries[kept] = *e;
+                memset(e, 0, sizeof *e);
+            }
+            ++kept;
         }
-        victims[j] = value;
     }
-    for (size_t i = 0; i < victim_count; ++i)
-        remove_index(pool, victims[i]);
-    Entry *e = &pool->entries[pool->len];
-    memset(e, 0, sizeof *e);
-    memcpy(e->txid, ids->txid, 32); memcpy(e->wtxid, ids->wtxid, 32);
-    e->bytes = copy; e->size = len; e->fee = xsl_block_fees(delta);
-    e->received_at = now; e->inputs = owned_inputs; e->input_count = input_count;
-    e->delta = delta;
-    ++pool->len; pool->bytes += len; pool->input_count += input_count;
+    Entry *e = &pool->entries[kept];
+    *e = (Entry){.bytes = copy, .size = len, .fee = xsl_block_fees(delta), .received_at = now,
+                 .inputs = owned_inputs, .input_count = input_count, .delta = delta};
+    memcpy(e->txid, ids->txid, XSL_HASH_SIZE);
+    memcpy(e->wtxid, ids->wtxid, XSL_HASH_SIZE);
+    pool->len = kept + 1;
+    pool->bytes = remaining + len;
+    pool->input_count = remaining_inputs + input_count;
     rebuild_indexes(pool);
-    free(victims); free(selected);
+    free(remove);
     *out_fee = e->fee;
     return XSL_MEMPOOL_ACCEPTED;
+
+fail:
+    free(remove);
+    free(copy);
+    free(owned_inputs);
+    xsl_block_delta_free(delta);
+    return status;
 }
 
 XslMempoolStatus xsl_mempool_add(XslMempool *pool, const uint8_t *bytes, size_t len,
@@ -436,7 +425,7 @@ XslMempoolStatus xsl_mempool_add(XslMempool *pool, const uint8_t *bytes, size_t 
         return XSL_MEMPOOL_ALREADY_KNOWN;
     }
 
-    return insert_verified(pool, &ids, bytes, len, inputs, tx.input_count, delta, now, out_fee);
+    return insert_verified(pool, &ids, bytes, len, inputs, tx.input_count, delta, now, out_fee, NULL, 0);
 }
 
 static int expired(const XslMempool *pool, const Entry *entry, uint64_t now)
@@ -650,7 +639,228 @@ XslMempoolStatus xsl_mempool_commit(XslMempool *pool, XslMempoolPreflight *p,
     if (p->size > pool->max_bytes) return XSL_MEMPOOL_FULL;
     XslBlockDelta *delta = p->verified;
     p->verified = NULL;
-    return insert_verified(pool, &p->ids, p->bytes, p->size, inputs, count, delta, now, out_fee);
+    return insert_verified(pool, &p->ids, p->bytes, p->size, inputs, count, delta, now, out_fee, NULL, 0);
+}
+
+typedef struct {
+    XslHash old_txid, address;
+    uint8_t version;
+    int verdict;
+    XslWireAuth auth;
+} BumpProof;
+
+struct XslMempoolBump {
+    XslMempoolPreflight *tx;
+    uint8_t *bundle;
+    BumpProof proofs[XSL_MAX_RBF_SHRINK_PROOFS];
+    size_t proof_count;
+    int verified;
+};
+
+void xsl_mempool_bump_free(XslMempoolBump *bump)
+{
+    if (!bump) return;
+    xsl_mempool_preflight_free(bump->tx);
+    free(bump->bundle);
+    free(bump);
+}
+
+XslMempoolStatus xsl_mempool_bump_prepare(XslNetwork net, const uint8_t *raw, size_t len,
+                                          uint64_t height, XslUtxoLookup lookup, void *ctx,
+                                          XslBlockStatus *validation, XslMempoolBump **out)
+{
+    *out = NULL;
+    *validation = XSL_BLOCK_SIZE;
+    if (len > XSL_MAX_TX_BUMP_BYTES) return XSL_MEMPOOL_INVALID;
+    *validation = XSL_BLOCK_BACKEND;
+    XslMempoolBump *b = calloc(1, sizeof *b);
+    if (!b) return XSL_MEMPOOL_BACKEND;
+    XslMempoolStatus status = XSL_MEMPOOL_BACKEND;
+    b->bundle = malloc(len ? len : 1);
+    if (!b->bundle) goto fail;
+    if (len) memcpy(b->bundle, raw, len);
+    XslTxBumpWire wire;
+    if (xsl_tx_bump_inspect(b->bundle, len, &wire) != XSL_WIRE_OK) {
+        *validation = XSL_BLOCK_WIRE;
+        status = XSL_MEMPOOL_INVALID;
+        goto fail;
+    }
+    status = xsl_mempool_preflight(net, b->bundle, wire.tx_len, height, lookup, ctx,
+                                   validation, &b->tx);
+    if (status != XSL_MEMPOOL_ACCEPTED) goto fail;
+    for (size_t i = 0; i < wire.proof_count; ++i) {
+        BumpProof *proof = &b->proofs[i];
+        if (xsl_read_auth_fields(wire.proofs[i].auth, wire.proofs[i].auth_len,
+                                 &proof->auth) != XSL_WIRE_OK) {
+            *validation = XSL_BLOCK_WIRE;
+            status = XSL_MEMPOOL_INVALID;
+            goto fail;
+        }
+        proof->version = proof->auth.version;
+        memcpy(proof->old_txid, wire.proofs[i].old_txid, XSL_HASH_SIZE);
+        xsl_wire_auth_hash(&proof->auth, proof->address);
+    }
+    b->proof_count = wire.proof_count;
+    *out = b;
+    return XSL_MEMPOOL_ACCEPTED;
+fail:
+    xsl_mempool_bump_free(b);
+    return status;
+}
+
+static int verify_proof(const BumpProof *proof, const XslHash new_id,
+                        XslVerifySignature verify, void *ctx)
+{
+    const XslWireAuth *a = &proof->auth;
+    XslHash digest;
+    xsl_rbf_shrink_sighash(proof->old_txid, new_id, digest);
+    if (!verify) return -1;
+    if (a->version == 1) return verify(ctx, a->keys, digest, a->signatures);
+    for (size_t i = 0; i < a->threshold; ++i) {
+        const uint8_t *pair = a->signatures + i * (1 + XSL_SQISIGN_SIG_BYTES);
+        int result = verify(ctx, a->keys + pair[0] * XSL_SQISIGN_KEY_BYTES, digest, pair + 1);
+        if (result != 1) return result;
+    }
+    return 1;
+}
+
+XslMempoolStatus xsl_mempool_bump_verify(XslMempoolBump *bump, XslVerifySignature verify,
+                                         void *ctx, XslBlockStatus *validation)
+{
+    XslMempoolStatus status = xsl_mempool_verify(bump->tx, verify, ctx, validation);
+    if (status != XSL_MEMPOOL_ACCEPTED) return status;
+    for (size_t i = 0; i < bump->proof_count; ++i)
+        bump->proofs[i].verdict = verify_proof(&bump->proofs[i], bump->tx->ids.txid, verify, ctx);
+    bump->verified = 1;
+    return XSL_MEMPOOL_ACCEPTED;
+}
+
+typedef struct { XslOutput key; size_t count; } BumpOutput;
+
+static int compare_bump_outputs(const void *a, const void *b)
+{
+    const XslOutput *x = &((const BumpOutput *)a)->key, *y = &((const BumpOutput *)b)->key;
+    if (x->version != y->version) return x->version < y->version ? -1 : 1;
+    int address = memcmp(x->address, y->address, XSL_HASH_SIZE);
+    if (address) return address;
+    return (x->amount > y->amount) - (x->amount < y->amount);
+}
+
+static BumpOutput bump_output(const XslUtxo *coin)
+{
+    BumpOutput out = {.key = {.amount = coin->output.amount, .version = coin->output.address_version},
+                      .count = 1};
+    memcpy(out.key.address, coin->output.address_hash, XSL_HASH_SIZE);
+    return out;
+}
+
+static const BumpProof *owned_by(const XslMempoolBump *bump, const XslHash old,
+                                  const XslOutput *output)
+{
+    for (size_t i = 0; i < bump->proof_count; ++i) {
+        const BumpProof *p = &bump->proofs[i];
+        if (p->version == output->version &&
+            !memcmp(p->old_txid, old, XSL_HASH_SIZE) &&
+            !memcmp(p->address, output->address, XSL_HASH_SIZE)) return p;
+    }
+    return NULL;
+}
+
+static XslMempoolStatus bump_policy(const XslMempool *pool, const XslMempoolBump *bump,
+                                    const size_t *replaced, size_t n, XslRbfOutcome *out)
+{
+    __extension__ typedef unsigned __int128 U128;
+    const XslMempoolPreflight *tx = bump->tx;
+    uint64_t fee = xsl_block_fees(tx->verified), total_old = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const Entry *old = &pool->entries[replaced[i]];
+        if ((U128)fee * old->size < ((U128)old->fee + old->size) * tx->size) {
+            out->rejection = XSL_RBF_RATE;
+            return XSL_MEMPOOL_INVALID;
+        }
+        total_old = old->fee > UINT64_MAX - total_old ? UINT64_MAX : total_old + old->fee;
+    }
+    if (tx->size > UINT64_MAX - total_old) out->minimum_fee = UINT64_MAX;
+    else out->minimum_fee = total_old + tx->size;
+    if (fee < out->minimum_fee) {
+        out->fee = fee;
+        out->rejection = XSL_RBF_ABSOLUTE;
+        return XSL_MEMPOOL_INVALID;
+    }
+
+    /* Consume each exact output occurrence at most once across every
+     * conflicted transaction, in first-conflicting-input order. */
+    BumpOutput available[XSL_MAX_TX_IO];
+    size_t count, distinct = 0;
+    const XslUtxo *outputs = xsl_block_created(tx->verified, &count);
+    for (size_t i = 0; i < count; ++i) available[i] = bump_output(&outputs[i]);
+    qsort(available, count, sizeof *available, compare_bump_outputs);
+    for (size_t i = 0; i < count; ++i) {
+        if (distinct && !compare_bump_outputs(&available[distinct - 1], &available[i]))
+            ++available[distinct - 1].count;
+        else available[distinct++] = available[i];
+    }
+    XslRbfRejection reject = XSL_RBF_NONE;
+    int backend = 0;
+    for (size_t j = 0; j < n; ++j) {
+        const Entry *old = &pool->entries[replaced[j]];
+        outputs = xsl_block_created(old->delta, &count);
+        for (size_t i = 0; i < count; ++i) {
+            BumpOutput key = bump_output(&outputs[i]);
+            BumpOutput *match = bsearch(&key, available, distinct, sizeof *available,
+                                        compare_bump_outputs);
+            if (match && match->count) { --match->count; continue; }
+            const BumpProof *proof = owned_by(bump, old->txid, &key.key);
+            if (!proof) {
+                out->rejection = XSL_RBF_OWNER;
+                return XSL_MEMPOOL_INVALID;
+            }
+            if (proof->verdict < 0) backend = 1;
+            else if (proof->verdict != 1) reject = XSL_RBF_PROOF_SIGNATURE;
+        }
+    }
+    if (backend) return XSL_MEMPOOL_BACKEND;
+    out->rejection = reject;
+    return reject == XSL_RBF_NONE ? XSL_MEMPOOL_ACCEPTED : XSL_MEMPOOL_INVALID;
+}
+
+XslMempoolStatus xsl_mempool_bump_commit(XslMempool *pool, XslMempoolBump *bump,
+                                         uint64_t now, XslRbfOutcome *out)
+{
+    *out = (XslRbfOutcome){.validation = XSL_BLOCK_BACKEND};
+    XslMempoolPreflight *tx = bump->tx;
+    if (!bump->verified || !tx->verified) return XSL_MEMPOOL_BACKEND;
+    out->bytes = tx->size;
+    memcpy(out->txid, tx->ids.txid, XSL_HASH_SIZE);
+    out->validation = XSL_BLOCK_OK;
+    if (tx->size > pool->max_bytes) return XSL_MEMPOOL_FULL;
+    if (find_tx(pool, out->txid) != SIZE_MAX)
+        return xsl_mempool_commit(pool, tx, now, &out->validation, out->txid, &out->fee);
+
+    size_t count, n = 0, replaced[XSL_MAX_TX_IO];
+    XslOutPoint inputs[XSL_MAX_TX_IO];
+    /* The verified delta's public spend list follows wire order. */
+    const XslUtxo *spent = xsl_block_spent(tx->verified, &count);
+    for (size_t i = 0; i < count; ++i) {
+        inputs[i] = spent[i].point;
+        size_t pos = find_input(pool, &inputs[i]);
+        if (pos == SIZE_MAX) continue;
+        size_t j = 0;
+        for (; j < n; ++j) if (replaced[j] == pos) break;
+        if (j == n) replaced[n++] = pos;
+    }
+    if (!n) return xsl_mempool_commit(pool, tx, now, &out->validation, out->txid, &out->fee);
+    XslMempoolStatus policy = bump_policy(pool, bump, replaced, n, out);
+    if (policy != XSL_MEMPOOL_ACCEPTED) return policy;
+
+    for (size_t i = 0; i < n; ++i)
+        memcpy(out->replaced[i], pool->entries[replaced[i]].txid, XSL_HASH_SIZE);
+    XslBlockDelta *delta = tx->verified;
+    tx->verified = NULL;
+    policy = insert_verified(pool, &tx->ids, tx->bytes, tx->size, inputs, count, delta,
+                             now, &out->fee, replaced, n);
+    if (policy == XSL_MEMPOOL_ACCEPTED) out->replaced_count = n;
+    return policy;
 }
 
 static int current_entry(const XslMempool *pool, const Entry *entry, uint64_t now,
