@@ -11,12 +11,22 @@ forward-port separately. Do not silently move release-gate fixtures when
 `master` changes. The protocol spec remains the source for intended consensus
 rules, with any code/spec disagreement documented and resolved explicitly.
 
-The target includes the **entire Rust workspace**: headless node/CLI,
-consensus, networking, storage, mempool, mining, wallet, multisig, RPC, and the
-desktop GUI workflows. The C daemon and the separate `gui/` WebCross/BaseDOM
-project both count toward parity. Platform-specific GUI packaging can use an
-equivalent native host, but observable workflows and security boundaries still
-need explicit coverage.
+Parity is audited in two non-overlapping products:
+
+- **Node/core parity** (this document): consensus, chain state, P2P, mempool,
+  storage, mining, wallet/key custody primitives, RPC, and headless CLI. These
+  are implemented in C under `src/` and `tools/`. A node feature is counted
+  here once, regardless of which GUI later calls it.
+- **GUI parity** ([GUI inventory](../gui/PARITY.md)): screens, user journeys,
+  presentation, desktop/mobile host integration, and packaging. The GUI may
+  depend on a node RPC/API that is missing; that dependency is named there but
+  its implementation is owned and tracked here.
+
+The current `gui/` is a browser-hosted WebCross/BaseDOM project. It does not
+run a node, implement consensus, hold wallet keys, sign, or mine. Do not count
+its read-only screens as node features, and do not duplicate node feature work
+as GUI logic. Platform-specific packaging may use an equivalent native host
+only after the same user-visible workflow and security boundaries are tested.
 
 The pinned Rust commit is the executable compatibility reference. The protocol spec explains the intended consensus. If they disagree, record the exact test vector and resolve the discrepancy explicitly; do not normalize disagreements away.
 
@@ -52,23 +62,71 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
    consider mainnet. A matching wire parser or a miner backed by Rust does
    not satisfy this gate. Wallet and policy parity stay separately tracked.
 
-## Full v0.0.6 port scope and ordered implementation plan
+## Full v0.0.6 node/core audit and remaining work
 
-The pinned Rust node, CLI, and desktop GUI define the feature inventory.
-“Pending” means not shipped, not removed from scope. Match observable behavior;
-the C node does not have to open a Rust redb file.
+This inventory compares the C tree at the time of this audit with the pinned
+Rust release. “Implemented” means source exists; “tested” means the named
+cross-language or behavioral gate exists. A feature is **not** marked parity
+complete merely because it compiles or has a C-only unit test. For consensus,
+wire behavior, wallet derivation, and P2P interoperability, the Rust executable
+at the pinned commit remains the oracle.
 
-| Priority / upstream area | C99 status and release criteria |
-| --- | --- |
-| P0 — Consensus and chain | Wire, commitments, header validation, and reversible body deltas have targeted parity tests. Native SQIsign spend checks have targeted interop coverage. SQLite retains competing validated bodies, keeps equal-work incumbent tips, and switches higher-work forks atomically. Local Rust/C reorg and restart parity are tested. Best-header selection, missing-body list and persisted definitive ineligibility have targeted tests. Close remaining gap with complete v0.0.6 accept/reject matrix: coinbase rules, maturity, duplicates, fees, output/value bounds, transaction IDs, malformed signatures, all consensus errors, and randomized fork/reorg/restart scenarios. Keep public peer-policy separate. |
-| P0 — Always-on P2P node | Current outbound sync and bounded mining/relay work against Rust peers. The C listener serves locally retained headers and active/side blocks concurrently to up to 128 peers (4 per remote IP), answers HELLO/PING/GET_PEERS, follows the best-header locator path, enforces Rust-aligned per-session request ceilings, advertises an optional numeric external endpoint, and persists/deduplicates up to 256 numeric configured or received peer hints in SQLite. The loopback node keeps persistent sessions to explicit peers and validates live blocks in either direction, then relays newly committed tips to eligible peers. Rust verified initial catch-up, a later block on the original C-dialed connection, and reconnection after restart. Rust-to-C-to-Rust loopback relay and reverse-order recovery for verified headers, and same-connection header and body catch-up are tested against official Rust, with exact signed-spend UTXOs. Full verified header pages can advance live catch-up on the same socket. The Linux listener now validates inbound transactions against active UTXOs and the exact SQIsign verifier, bounds per-session transaction requests, holds accepted transactions in a byte-limited/expiring pool, and queues TX_FLUFF to ready peers. Relay queues preserve frame kind; TX_STEM selects one OS-random ready peer and retains it for a 600-second monotonic epoch. It holds at most 1,024 stems, fluffs after the Rust 20-second embargo, falls back to fluff if no next hop exists, cancels a pending stem when matching fluff arrives, and bounds duplicate fluff state to 8,192 txids. The announce roundtrip now checks the Rust stem/embargo sequence. Remaining Dandelion++ gaps are outbound-peer preference, per-sender mapping, 0.85 forwarded-stem probability and testing Rust’s randomized peer behavior; DSProof/RBF message handling also remains open; C still holds the global mempool mutex during signature verification. C and Rust recover deliberately dropped block announcements without redialing; C polls on the same 15-second cadence. Remaining network gaps include automatic DNS seed discovery, subnet diversity, peer health persistence, misbehavior scoring and bans. Prove C↔Rust block and transaction exchange in both directions and network isolation. |
-| P0 — Standalone mining | C can mine bounded coinbase-only work from synced state and relay on isolated devnet/testnet. Implement native mempool-aware templates, continuous and parallel workers, full-memory RandomX, tip/template refresh and cancellation, payout rotation, pool protocol, clean shutdown, and parity of RPC/CLI behavior. Verify on isolated testnet before any public readiness claim. |
-| P1 — Persistence | [Durable active chain, UTXOs, undo, seen-address, address-to-UTXO and optional transaction indexes](STORAGE.md) match Rust devnet across reopen, injected write failure, and reconnect. Schemas v6/v7 backfill and maintain seen-address and address UTXO indexes; schema v8 adds optional txid-to-location lookup, startup backfill, and atomic extension/reorg updates behind `--txindex`. Add wallet recovery/rescan using these primitives, pruning, recovery over pruned storage, power-loss scenarios, and observable compatibility for all `--prune`/`--txindex` combinations. No need to read Rust redb internals. |
-| P1 — Mempool | Pending: exact fee and dust policy, expiry, capacity and eviction, reorg re-admission, double-spend proofs, relay scheduling, ownership-proven first-seen-safe replacement, bump-fee, pending outgoing locks, restart behavior and adversarial cases. Match policy results and visible state against Rust. |
-| P1 — RPC and CLI | Pending: C-owned authenticated RPC with Rust-compatible request/response contracts, cookie/token lifecycle and command groups (`node`, `genesis`, `info`, `mine`, `balance`, `send`, `bump-fee`, `wallet`, `multisig`). Existing sync/mining commands are not node RPC parity. Add contract tests against Rust RPC clients and failure/auth cases. |
-| P1 — Wallet and multisig | Version-one encrypted envelopes, native SQIsign key generation/signing, BIP39, deterministic BYOE derivation/rejection, exact `scruple-hd-v1`, and address codecs have Rust differential gates. Linux sidecar locking is implemented, including parent-directory creation. Atomic 0600 file replacement is tested. Implement JSON serialization/loading and wallet validation, exact multisig derivation, backup/recovery/gap scan, sends/fees/change, pending spends, labels/freeze/coin control, native M-of-N vaults and partial transaction exchange, offline/QR cosigning, and pinned Rust vectors. Signing must use the exact compressed Scruple SQIsign wire format. |
-| P2 — Desktop GUI workflows | Port in separate `gui/` WebCross/BaseDOM project using the official GUI inventory. Current views are read-only. Implement wallet manager, BYOE/recovery, receive/QR, send/review/confirm, history/coins/coin control/RBF, mining, multisig/pairing/QR, node controls, visualizer, packaging/native host, and parity tests. Keep secrets and RPC credentials outside browser storage. |
-| Continuous — release drift | Compare each upstream release and `master` change against the pinned target. Update the compatibility inventory, test vectors, and C behavior for accepted changes; keep unreleased upstream features labeled forward-port until they ship in a Rust release. |
+### Node/core boundary
+
+Node/core owns all behavior that determines what the network accepts, stores,
+serves, relays, mines, or exposes through the headless interface.
+
+| Rust responsibility | C implementation | Current parity finding |
+| --- | --- | --- |
+| Protocol types, parameters, canonical codec | `src/wire.c`, `src/p2p_wire.c`, `src/commitment.c`, `src/address.c`; parameters in C headers | **Strong primitive parity, incomplete whole-protocol coverage.** Rust differential probes compare canonical transaction/header/block encodings, identifiers, commitments, genesis values, address parsing/formatting, and malformed inputs. Extend errors and boundary cases as the Rust test inventory is mapped. |
+| Consensus and proof of work | `src/difficulty.c`, `src/proof.c`, `src/block.c`, `src/header_index.c` | **Partial.** Target/work/LWMA/epoch arithmetic and light RandomX vectors have differential checks. Header ancestry, MTP, future drift, branch seed and target checks are implemented. Block-body validation stages reversible UTXO deltas and supports an injected signature verifier; optional native SQIsign verification is used by integration builds. Finish the exhaustive v0.0.6 accept/reject matrix and randomized branch tests before claiming consensus parity. |
+| Chain state, fork choice and restart | `src/store.c` (SQLite), `src/header_index.c` | **Substantial targeted parity; not complete.** Durable active and side bodies, UTXOs, undo, header-only best path, invalid-header fallback, tx index and atomic reorg are present. Rust/C devnet fixtures compare tips and UTXOs through restart, errors, disconnect/reconnect and competing forks. Remaining: broader generated fork/restart/error cases, pruning semantics and combinations, discovery over pruned history, recovery/rescan on pruned chains, and full Rust storage edge-case mapping. SQLite is an implementation choice; observable state and crash behavior must match, not the redb file format. |
+| Transaction mempool and policy | `src/mempool.c`, `src/block.c`, ingress in `tools/serve.c` | **Partial.** C validates incoming transactions against the active UTXO view, calls the SQIsign verifier, tracks a bounded/expiring pool, and has a focused Rust comparison probe. Missing or unproven versus Rust: complete relay-fee/dust and standardness rules, replacement/RBF and ownership proof, eviction ordering/capacity parity, conflict handling and DSProofs, exact expiry semantics, reorg re-admission, fee estimation, restart behavior, and the broad acceptance/rejection corpus. Verification currently runs while the global C mempool mutex is held; Rust preflights outside its state lock and rechecks the spent-UTXO snapshot before commit. |
+| P2P framing and peer sessions | `src/p2p_wire.c`, `src/peer_sync.c`, `src/peer_follow.c`, `src/peer_inbox.c`, `src/peer_relay.c`, `tools/serve.c` | **Partial, active development.** C can listen, serve headers and active/side block bodies, keep configured outbound sessions, sync headers-first on the same sockets, answer peer requests, validate incoming blocks and relay committed tips. Rust-backed loopback tests cover catch-up, restart/reconnect, dropped-announcement recovery, out-of-order blocks, signed spends and C-mediated Rust-to-Rust relay. Connections are bounded and current outbound configuration is loopback-restricted; this is not production always-on network parity. |
+| P2P discovery, peer quality and policy | `tools/serve.c`, SQLite peer-hint storage in `src/store.c` | **Mostly missing.** Numeric operator-supplied and received peer hints are stored/deduplicated, but C does not yet implement Rust DNS seeds, automatic dialing of discovered peers, retry/health persistence and selection tiers, IPv4/IPv6 subnet diversity, full public-address/bogon filtering, score accumulation, IP bans/expiry, seed-mode rotation, or Rust-equivalent misbehavior handling. |
+| Dandelion++ transaction relay | `src/peer_relay.c`, frame handling in `tools/serve.c` | **Partial; newly aligned rules need CI confirmation.** C has bounded stem/fluff queues, a 600-second epoch, 20-second embargo, an 8,192-txid fluff cache, per-sender route retention, and a forwarded-stem 0.85 continuation decision. The API now distinguishes forwarded from locally originated stems so only forwarded stems take that probability, matching Rust. The C peer object does not track inbound/outbound direction, so Rust’s outbound-peer preference is not implemented. Local no-peer retention/embargo behavior and congestion/send-capacity semantics also need Rust comparisons. The random forwarding test must assert protocol outcomes without assuming random choices. |
+| RPC server and authentication | No C RPC server yet | **Missing.** Rust provides authenticated HTTP JSON-RPC, cookie/token resolution and explorer/node methods. Implement the C-owned server, authentication lifecycle, method contracts, error codes, limits, and concurrent request semantics; test requests and responses against the Rust RPC client/server. Do not treat the current GUI bridge or CLI command output as RPC parity. |
+| Headless CLI and daemon lifecycle | `tools/serve.c`, `tools/sync.c`, `tools/mine.c`, `nob.c` | **Partial.** These are purpose-built C commands, not Rust CLI parity. Missing: Rust-compatible `node` configuration/lifecycle and signal shutdown, full command groups/options, wallet/send/multisig commands, RPC options/cookie behavior, data-directory defaults, help/error text contracts where externally relied upon, and integration tests for restart and configuration. |
+| Mining and pool protocol | `src/mining.c`, `tools/mine.c`, `tools/sync.c` | **Partial.** C constructs and validates bounded coinbase-only work and can relay an isolated devnet/testnet block. Missing: mempool-aware templates and fee selection, continuous and parallel workers, RandomX full-memory mode, template refresh/cancellation on tip changes, payout rotation, pool client/protocol parity, daemon mining controls, lifecycle/status behavior, and broader network validation. |
+| Cryptographic primitives and SQIsign | `src/sqisign.c`, `src/sqi_*.c`, `src/wallet_key.c`, `src/wallet_sqi.c`; optional reference verifier | **Primitive interop exists; security coverage is incomplete.** C key generation/signing and exact Scruple compressed signatures have Rust vectors; optional official C verification and real Rust-signed devnet spends are used. A reference library is not a substitute for the Rust behavioral oracle. Expand negative/adversarial verification, malformed key/signature and message vectors, and the complete transaction integration matrix. |
+| Wallet derivation and codecs | `src/bip39.c`, `src/wallet_entropy.c`, `src/wallet_hd.c`, `src/address.c`, `src/wallet_key.c` | **Targeted derivation parity.** BIP-39 words/normalization, entropy inputs, deterministic BYOE rejection, HD child seed, key derivation, and address vectors compare with Rust. Missing: product-level wallet object and exact CLI workflows, gap-limit discovery/recovery, address bookkeeping after pruning, and integrated send/sign/confirm flows. |
+| Encrypted wallet lifecycle and multisig | `src/wallet_crypto.c`, `src/wallet_file.c`, `src/wallet_lock.c`, `src/wallet_sqi.c` | **Foundational slices only.** Version-one encrypted-envelope interoperability, atomic 0600 file replacement, Linux sidecar exclusion locks, and key/signing primitives exist. Missing: Rust-compatible wallet JSON schema and validation, create/open/lock/unlock/close lifecycle, backup/restore and recovery, locked key access discipline, receive/change indexing, exact multisig descriptors/derivation, partial transaction exchange, cosigning and recovery. |
+
+### Node/core gaps in priority order
+
+1. **Close consensus and state-transition parity.** Build a Rust-derived accept/reject corpus for coinbase and subsidy, maturity, duplicate inputs/transactions, fees and value bounds, malformed authorization, invalid commitments, reorgs and restart. Compare error class, active tip, UTXOs, indexes and mempool state after every case. Add randomized competing-fork sequences and injected persistence failures.
+2. **Finish the always-on P2P node.** Add peer direction to relay sessions and implement Rust’s outbound-first stem selection. Port DNS seed/bootstrap lifecycle, peer address validation and gossip policy, retry/health persistence, subnet diversity, bans/scores, seed behavior and public IPv4/IPv6 operation. Implement DSProof/RBF wire messages and transaction relay policy. Match send queue/backpressure, stem-pool handling, local-origin offline retention, expiry and shutdown behavior.
+3. **Make mempool acceptance and reorg behavior exact.** Differentially test all Rust policy branches and concurrent acceptance. Move expensive signature verification off the global mempool lock using an owned preflight snapshot, then recheck exact spent outpoints and policy before commit so race behavior matches Rust. Implement RBF/DSProof and re-admission.
+4. **Implement C-owned RPC and the real daemon CLI.** Port the Rust methods, authentication/cookie/token behavior, error and size limits, server lifecycle, signal handling, data-dir configuration, command groups and exit semantics. RPC tests must run the same request corpus against both implementations and compare normalized observable results.
+5. **Complete standalone mining.** Add mempool-aware block templates, fees, continuous/parallel work, full-memory RandomX, template invalidation/cancellation, payout rotation and pool support; exercise mining while peers, mempool and chain tips change.
+6. **Complete wallet lifecycle and recovery.** Implement compatible wallet file schema and workflows, lock/unlock semantics, address gap scan and recovery, transaction building/fees/change, coin selection and locks, pending spends, multisig/cosigning and offline transport. Compare deterministic bytes and observable RPC/CLI behavior with Rust.
+7. **Finish storage mode parity.** Add pruning and all allowed `--prune`/`--txindex` combinations, preserve the same wallet-discovery behavior on pruned chains, test reopen/migration/failure recovery, and compare public behavior. Keep the on-disk engine independent unless file-format compatibility becomes an explicit requirement.
+
+### Cross-language verification map
+
+| Existing gate | What it demonstrates | What it does not demonstrate |
+| --- | --- | --- |
+| `tests/parity/compare.py`, `compare_address.py`, `compare_proof.py` | Selected wire, commitment, address and light-RandomX outputs match Rust. | Full consensus, all malformed input behavior, mining, node policy, or wallet lifecycle. |
+| `compare_sqi*.py`, `compare_sqi_verify.py`, `compare_wallet_sqi.py` | SQIsign field/curve/pairing, deterministic key and signature interop across selected vectors. | Exhaustive/adversarial cryptographic assurance or complete wallet operation. |
+| `compare_wallet_*.py`, `tests/wallet_crypto/interop.py`, wallet file/lock probes | Selected BIP39/HD/BYOE/address derivation, v1 envelope and Linux file/lock behavior. | Full Rust wallet schema, recovery, coin control, sends, multisig or GUI flows. |
+| `tests/p2p/compare.sh` and Python roundtrips | Selected P2P framing, Rust peer oracle, live sync/serve/relay/recovery and persistent-store behavior. | Internet-scale discovery, public peer policy, DNS seeds, bans/scoring, all race and backpressure conditions. |
+| `.github/workflows/ci.yml` | Native C tests/sanitizers, Rust differential probes, P2P integration, and GUI tests/build are wired into CI. | A passing old commit does not verify the current head; Rust’s full workspace test suite and GUI tests are not all run by the C workflow. |
+
+A parity claim must name the commit and the exact successful jobs. At audit time,
+the latest observed C head was `4f875f3190e7bfadaeb9910996af0b0d35c40c3a`;
+its workflow was still running, so this document does **not** call that head
+fully verified. The earlier run #259 passed native and GUI jobs while parity was
+still in progress.
+
+## GUI parity boundary
+
+The GUI audit is intentionally separate: [`gui/PARITY.md`](../gui/PARITY.md).
+Node capabilities such as RPC, wallet signing, peer discovery and mining are
+not GUI features. The GUI consumes those capabilities through a stable local
+API; it may not silently create a second implementation of consensus, storage,
+key custody or P2P. Until the C node API exists, GUI control workflows are
+blocked on the node/core work, while read-only rendering and interaction design
+can proceed independently.
 
 ## Design constraints
 
