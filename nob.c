@@ -94,7 +94,7 @@ int main(int argc, char **argv)
     if (!nob_cmd_run(&cmd)) return 1;
     if (serve) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
-                       "-Wextra", "-Werror", "-O2", "-Isrc", "-I", sqlite_include,
+                       "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc", "-I", sqlite_include,
                        "tools/serve.c", "src/store.c", "build/libscruple.a", sqlite_library,
                        "-o", "build/scruple-c-serve");
         return nob_cmd_run(&cmd) ? 0 : 1;
