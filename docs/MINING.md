@@ -118,7 +118,11 @@ not a claim that a block has been accepted on the public testnet.
    This does not expose RPC or the P2P listener to the Internet; the
    configured relay is an outbound peer. Run on a different host or port
    from the observer's RPC. The miner waits until both peer tips match its
-   validated chain. It checks the parent again after finding a solution.
+   validated chain. During hashing it rechecks the independent observer
+   about every two seconds (when not waiting on I/O). It cancels the
+   current search if the observer disagrees or stops answering, and
+   rechecks both peers before committing a solution. A numeric tip
+   probe has a three-second total dial-and-handshake budget.
 4. Record the height and hash from `Mined testnet block`. Neither that log
    nor `Observer reported active testnet block` alone proves independent
    acceptance. On the observer host, confirm the exact hash **by height**

@@ -54,6 +54,8 @@ int xsl_peer_remote(int fd, XslNumericPeer *);
  * session may announce private or loopback addresses. */
 int xsl_peer_gossip_scope(const XslNumericPeer *target, const XslNumericPeer *source);
 int xsl_peer_reachable(const XslNumericPeer *, XslNetwork);
+/* Numeric, direct HELLO; one 3-second budget covers dial and frame exchange.
+ * This is an observed tip, not proof of independent active-chain adoption. */
 XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *, XslNetwork, XslStore *, XslSyncProgress *);
 int xsl_peer_matches_tip(const XslIndexedHeader *, const XslSyncProgress *);
 

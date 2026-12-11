@@ -22,26 +22,31 @@ enum {
     REQUESTS_MAX = 24
 };
 
-static int connect_addresses(struct addrinfo *result, int timeout)
+static int connect_address(const struct addrinfo *ai, int timeout)
 {
-    int fd = -1;
-    for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) continue;
-        int flags = fcntl(fd, F_GETFL);
-        if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
-            if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) return fd;
-            if (errno == EINPROGRESS) {
-                struct pollfd p = {fd, POLLOUT, 0};
-                int err = 0;
-                socklen_t n = sizeof err;
-                if (poll(&p, 1, timeout) == 1 &&
-                    getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 && err == 0)
-                    return fd;
-            }
+    int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0) return -1;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) return fd;
+        if (errno == EINPROGRESS) {
+            struct pollfd p = {fd, POLLOUT, 0};
+            int err = 0;
+            socklen_t n = sizeof err;
+            if (poll(&p, 1, timeout) == 1 &&
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 && err == 0)
+                return fd;
         }
-        close(fd);
-        fd = -1;
+    }
+    close(fd);
+    return -1;
+}
+
+static int connect_addresses(const struct addrinfo *result, int timeout)
+{
+    for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
+        int fd = connect_address(ai, timeout);
+        if (fd >= 0) return fd;
     }
     return -1;
 }
@@ -402,12 +407,21 @@ XslSyncStatus xsl_peer_read_tip(int fd, XslNetwork net, XslStore *store, XslSync
 XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *peer, XslNetwork net, XslStore *store,
                                 XslSyncProgress *progress)
 {
-    int fd = xsl_peer_connect(peer->host, peer->port);
-    if (fd < 0) return XSL_SYNC_IO;
+    enum { PROBE_MS = 3000 };
     *progress = (XslSyncProgress){0};
     int64_t start = now_ms();
-    XslSyncStatus status = start < 0 ? XSL_SYNC_IO :
-        exchange_hello(fd, net, store, start + 3000, progress);
+    if (start < 0) return XSL_SYNC_IO;
+    int64_t deadline = start + PROBE_MS;
+    struct addrinfo hints = {0}, *result = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    if (getaddrinfo(peer->host, peer->port, &hints, &result) != 0) return XSL_SYNC_IO;
+    int64_t now = now_ms();
+    int fd = !result || now < 0 || now >= deadline ? -1
+        : connect_address(result, (int)(deadline - now));
+    freeaddrinfo(result);
+    if (fd < 0) return XSL_SYNC_IO;
+    XslSyncStatus status = exchange_hello(fd, net, store, deadline, progress);
     close(fd);
     return status;
 }
