@@ -97,6 +97,11 @@ jobs:
           python3 tests/p2p/announce_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob node-page-probe
           python3 tests/p2p/reorder_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync build/node-page-probe
+          python3 tests/p2p/peer_rpc_roundtrip.py upstream/target/release/scruple build/scruple-c-node
+          python3 tests/p2p/inbound_policy_roundtrip.py build/scruple-c-node upstream/target/release/scruple
+          python3 tests/p2p/peer_policy_roundtrip.py upstream/target/release/scruple build/scruple-c-node
+          python3 tests/p2p/peer_rpc_roundtrip.py upstream/target/release/scruple build/scruple-c-node
+          python3 tests/p2p/peer_policy_roundtrip.py upstream/target/release/scruple build/scruple-c-node
   gui:
     runs-on: ubuntu-latest
     defaults:
