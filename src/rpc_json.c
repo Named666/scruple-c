@@ -410,6 +410,34 @@ int xsl_json_next(XslJsonArray *a, XslJsonView *out)
     return 1;
 }
 
+int xsl_json_members(XslJsonView v, XslJsonMembers *out)
+{
+    if (!v.start || v.end - v.start < 2 || *v.start != '{' || v.end[-1] != '}') return 0;
+    *out = (XslJsonMembers){v.start + 1, v.end - 1};
+    return 1;
+}
+
+int xsl_json_member_next(XslJsonMembers *it, XslJsonView *key, XslJsonView *member)
+{
+    Json j = {it->p, it->end};
+    ws(&j);
+    if (j.p == j.end) return 0;
+    const unsigned char *start = j.p;
+    if (!string_with_size(&j, NULL, 0, NULL)) return -1;
+    *key = (XslJsonView){start, j.p};
+    ws(&j);
+    if (!take(&j, ':')) return -1;
+    ws(&j);
+    start = j.p;
+    enum Type type;
+    if (!value(&j, DEPTH_MAX, &type)) return -1;
+    *member = (XslJsonView){start, j.p};
+    ws(&j);
+    if (j.p != j.end && !take(&j, ',')) return -1;
+    it->p = j.p;
+    return 1;
+}
+
 int xsl_json_uint(XslJsonView v, uint64_t *out)
 {
     return v.start && uint64_value(v.start, v.end, out);
