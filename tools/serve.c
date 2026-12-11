@@ -1967,7 +1967,7 @@ static int node_option_arity(const char *key)
 {
     static const char *const flags[] = {"--no-listen", "--no-dns-seeds", "--seed-mode", "--txindex"};
     static const char *const one[] = {"--network", "--data-dir", "--p2p", "--rpc", "--peer",
-        "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune", "--rpc-token"};
+        "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune", "--rpc-token", "--rpc-cookie"};
     for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i)
         if (!strcmp(key, flags[i])) return 0;
     for (size_t i = 0; i < sizeof one / sizeof one[0]; ++i)
@@ -2078,6 +2078,7 @@ int main(int argc, char **argv)
     unsigned mining_blocks = 0;
     const char *rpc_host = NULL, *rpc_port = NULL, *rpc_token_arg = NULL;
     char rpc_token[XSL_RPC_TOKEN_MAX + 1] = {0};
+    const char *rpc_cookie_mirror = NULL;
     XslTestnetMiningPeers mining_peers;
     int testnet_mining = 0;
     uint64_t prune = 0;
@@ -2159,6 +2160,15 @@ int main(int argc, char **argv)
             }
             inbound_limit = n > INBOUND_MAX ? INBOUND_MAX : (size_t)n;
             configured_inbound = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--rpc-cookie")) {
+            if (rpc_cookie_mirror || i + 1 == argc || !argv[i + 1][0] ||
+                !strncmp(argv[i + 1], "--", 2)) {
+                fputs("--rpc-cookie requires an additional output path.\n", stderr);
+                return 2;
+            }
+            rpc_cookie_mirror = argv[++i];
             continue;
         }
         if (!strcmp(argv[i], "--rpc-token")) {
@@ -2274,6 +2284,10 @@ int main(int argc, char **argv)
     if (named && !rpc_host) {
         rpc_host = "127.0.0.1";
         rpc_port = net == XSL_DEVNET ? "18332" : "28332";
+    }
+    if (rpc_cookie_mirror && !rpc_host) {
+        fputs("--rpc-cookie requires a loopback RPC listener.\n", stderr);
+        return 2;
     }
     int inline_rpc_token = 0;
     if ((rpc_token_arg && !rpc_host) ||
@@ -2515,7 +2529,7 @@ int main(int argc, char **argv)
         char bound[6];
         rpc = xsl_rpc_start(net, database, rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
                             rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history,
-                            rpc_add_peer, &outbound, rpc_token, bound);
+                            rpc_add_peer, &outbound, rpc_token, rpc_cookie_mirror, bound);
         xsl_rpc_clear_token(rpc_token);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
