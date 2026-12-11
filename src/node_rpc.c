@@ -1768,12 +1768,13 @@ static void add_peer(Exchange *x, const XslRpcParams *params)
 
 static void get_peers(Exchange *x)
 {
-    XslPeerReport *rows = malloc(PEER_MAX * sizeof *rows);
-    size_t count = rows ? xsl_relay_report(rows, PEER_MAX) : 0;
-    char *buffer = malloc(RESPONSE_MAX);
+    XslPeerReport *rows = malloc(XSL_RELAY_SESSION_MAX * sizeof *rows);
+    size_t count = rows ? xsl_relay_report(rows, XSL_RELAY_SESSION_MAX) : 0;
+    const size_t initial = 4096;
+    char *buffer = malloc(initial);
     int64_t now = millis();
-    Output out = {.p = buffer, .left = RESPONSE_MAX,
-                  .ok = rows && buffer && count <= PEER_MAX && now >= 0};
+    Output out = {.p = buffer, .left = initial, .allocation = buffer,
+                  .ok = rows && buffer && count <= XSL_RELAY_SESSION_MAX && now >= 0};
     print(&out, "{\"ok\":true,\"result\":[");
     for (size_t i = 0; out.ok && i < count; ++i) {
         const XslPeerReport *p = &rows[i];
@@ -1793,9 +1794,9 @@ static void get_peers(Exchange *x)
         print(&out, "}");
     }
     print(&out, "]}");
-    if (out.ok) reply(x, "200 OK", "", buffer);
+    if (out.ok) reply(x, "200 OK", "", out.allocation);
     else error_reply(x, "200 OK", "", "Could not read connected peers");
-    free(buffer);
+    free(out.allocation);
     free(rows);
 }
 

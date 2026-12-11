@@ -18,7 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { SESSION_MAX = XSL_RELAY_INBOUND_MAX + XSL_FOLLOW_MAX, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192 };
+enum { SESSION_MAX = XSL_RELAY_SESSION_MAX, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192 };
 #define STEM_EMBARGO_SECONDS UINT64_C(20)
 
 typedef struct { XslHash txid; uint8_t *bytes; size_t len; uint64_t deadline; } StemEntry;
@@ -258,6 +258,14 @@ int xsl_relay_claim(XslRelayPeer *p, const XslHash id, int64_t now, int64_t expi
     p->claim_expires = expires;
     pthread_mutex_unlock(&lock);
     return 1;
+}
+
+int xsl_relay_inflight(const XslRelayPeer *peer, int64_t now)
+{
+    pthread_mutex_lock(&lock);
+    int pending = peer->claim_expires > now;
+    pthread_mutex_unlock(&lock);
+    return pending;
 }
 
 void xsl_relay_release(XslRelayPeer *p)

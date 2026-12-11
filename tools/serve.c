@@ -36,7 +36,15 @@
 #include <unistd.h>
 
 enum { HEADER_BATCH = 512, LOCATOR_MAX = 64, IO_TIMEOUT_MS = 30000,
-       INBOUND_MAX = 128, INBOUND_PER_IP_MAX = 4 };
+       INBOUND_PER_IP_MAX = 4 };
+#ifdef XSL_FOLLOW_ENABLED
+enum { INBOUND_MAX = XSL_RELAY_INBOUND_MAX };
+static size_t inbound_limit = XSL_INBOUND_DEFAULT;
+static int seed_mode;
+#else
+enum { INBOUND_MAX = 128 };
+static const size_t inbound_limit = INBOUND_MAX;
+#endif
 enum { RATE_WINDOW_SECONDS = 10, GET_HEADERS_LIMIT = 32, GET_BLOCK_LIMIT = 512,
        GET_PEERS_LIMIT = 8, PEERS_MAX = 64, PEER_ADDRESS_MAX = 128 };
 #ifndef NI_MAXHOST
@@ -55,16 +63,31 @@ typedef struct {
     char *database;
     char *external_addr;
     char remote_ip[NI_MAXHOST];
+    size_t slot, ip_slot;
+    int active, served_peers;
+    int64_t connected_ms, last_sync_ms;
+#ifdef XSL_FOLLOW_ENABLED
+    XslRelayPeer *relay;
+#endif
 } PeerTask;
 
 static int run_session(int fd, XslNetwork, XslStore *, const char *external_addr,
-                       const char *outbound_host, const char *outbound_port);
+                       const char *outbound_host, const char *outbound_port, PeerTask *inbound);
 
-static pthread_mutex_t sessions_mutex = PTHREAD_MUTEX_INITIALIZER;
-static size_t inbound_sessions;
+#ifdef XSL_FOLLOW_ENABLED
+enum { INBOUND_DRAIN_MAX = XSL_RELAY_DRAIN_MAX };
+#else
+enum { INBOUND_DRAIN_MAX = 0 };
+#endif
+enum { INBOUND_WORKERS = INBOUND_MAX + INBOUND_DRAIN_MAX };
+static pthread_mutex_t admission_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t admission_changed = PTHREAD_COND_INITIALIZER;
+static PeerTask *inbound_workers[INBOUND_WORKERS];
+static size_t inbound_sessions, inbound_workers_count;
 static IpSessions sessions_by_ip[INBOUND_MAX];
 #ifdef XSL_FOLLOW_ENABLED
 /* The session lock protects access to the inbox pointer through shutdown. */
+static pthread_mutex_t sessions_mutex = PTHREAD_MUTEX_INITIALIZER;
 static XslPeerInbox *inbox;
 static XslMempool *mempool;
 static XslFollow *follow_manager;
@@ -336,45 +359,143 @@ static int remember_peer_message(int fd, XslStore *store, const uint8_t *payload
     return offset == length;
 }
 
-static int claim_session(const char *ip)
+/* admission_mutex protects the slot, IP count and socket lifetime. The
+ * worker alone closes a registered descriptor; rotation only shuts it down. */
+static void uncount_session(PeerTask *task)
 {
-    int free_slot = -1, found_slot = -1, allowed = 0;
-    pthread_mutex_lock(&sessions_mutex);
-    if (inbound_sessions >= INBOUND_MAX) goto done;
-    for (size_t i = 0; i < INBOUND_MAX; ++i) {
-        if (!sessions_by_ip[i].count) {
-            if (free_slot < 0) free_slot = (int)i;
-        } else if (!strcmp(sessions_by_ip[i].ip, ip)) {
-            found_slot = (int)i;
-            break;
-        }
+    if (!task->active) return;
+    IpSessions *ip = &sessions_by_ip[task->ip_slot];
+    if (--ip->count == 0) ip->ip[0] = 0;
+    --inbound_sessions;
+    task->active = 0;
+}
+
+#ifdef XSL_FOLLOW_ENABLED
+static int inbound_syncing(const PeerTask *p, int64_t now)
+{
+    return (p->last_sync_ms >= 0 && now - p->last_sync_ms < 15000) ||
+           (p->relay && xsl_relay_inflight(p->relay, now));
+}
+
+static int evict_before(const PeerTask *a, const PeerTask *b, int64_t now)
+{
+    int sync_a = inbound_syncing(a, now), sync_b = inbound_syncing(b, now);
+    if (sync_a != sync_b) return sync_a < sync_b;
+    if (a->served_peers != b->served_peers) return a->served_peers > b->served_peers;
+    int dup_a = sessions_by_ip[a->ip_slot].count > 1, dup_b = sessions_by_ip[b->ip_slot].count > 1;
+    if (dup_a != dup_b) return dup_a > dup_b;
+    return a->connected_ms < b->connected_ms;
+}
+
+static PeerTask *rotation_victim(int64_t now)
+{
+    if (!seed_mode && inbound_limit < 16) return NULL;
+    PeerTask *best = NULL;
+    for (size_t i = 0; i < INBOUND_WORKERS; ++i) {
+        PeerTask *p = inbound_workers[i];
+        if (!p || !p->active) continue;
+        if (!seed_mode && (inbound_syncing(p, now) || now - p->connected_ms < 300000)) continue;
+        if (!best || evict_before(p, best, now)) best = p;
     }
-    if (found_slot >= 0) {
-        if (sessions_by_ip[found_slot].count >= INBOUND_PER_IP_MAX) goto done;
-        ++sessions_by_ip[found_slot].count;
-    } else {
-        if (free_slot < 0) goto done;
-        snprintf(sessions_by_ip[free_slot].ip, sizeof sessions_by_ip[free_slot].ip, "%s", ip);
-        sessions_by_ip[free_slot].count = 1;
+    return best;
+}
+
+/* Called without a relay lock. Admission can inspect an in-flight body
+ * safely until the session owner clears this pointer before freeing it. */
+static void identify_inbound_relay(PeerTask *peer, XslRelayPeer *relay)
+{
+    if (!peer) return;
+    pthread_mutex_lock(&admission_mutex);
+    peer->relay = relay;
+    pthread_mutex_unlock(&admission_mutex);
+}
+
+static void record_peer_service(PeerTask *peer, int discovery)
+{
+    if (!peer) return;
+    int64_t now = clock_ms();
+    pthread_mutex_lock(&admission_mutex);
+    if (peer->active) {
+        if (discovery) peer->served_peers = 1;
+        else if (now >= 0) peer->last_sync_ms = now;
     }
+    pthread_mutex_unlock(&admission_mutex);
+}
+#endif
+
+static int claim_session(PeerTask *task)
+{
+    int allowed = 0;
+    int64_t now = clock_ms();
+    if (now < 0) return 0;
+    pthread_mutex_lock(&admission_mutex);
+    if (!inbound_limit) goto done;
+    /* Keep retirement overhead bounded even when a busy seed rotates rapidly. */
+    if (inbound_workers_count >= inbound_limit + INBOUND_DRAIN_MAX) goto done;
+    size_t worker = 0;
+    while (worker < INBOUND_WORKERS && inbound_workers[worker]) ++worker;
+    if (worker == INBOUND_WORKERS) goto done;
+
+    const char *ip = task->remote_ip;
+    size_t ip_slot = 0;
+    while (ip_slot < INBOUND_MAX &&
+           (!sessions_by_ip[ip_slot].count || strcmp(sessions_by_ip[ip_slot].ip, ip))) ++ip_slot;
+    if (ip_slot < INBOUND_MAX && sessions_by_ip[ip_slot].count >= INBOUND_PER_IP_MAX) {
+#ifdef XSL_FOLLOW_ENABLED
+        if (strncmp(ip, "127.", 4) && strcmp(ip, "::1")) goto done;
+#else
+        goto done;
+#endif
+    }
+    if (inbound_sessions >= inbound_limit) {
+#ifdef XSL_FOLLOW_ENABLED
+        PeerTask *victim = rotation_victim(now);
+        if (!victim) goto done;
+        (void)shutdown(victim->fd, SHUT_RDWR);
+        uncount_session(victim);
+#else
+        goto done;
+#endif
+    }
+    if (ip_slot == INBOUND_MAX) {
+        for (ip_slot = 0; ip_slot < INBOUND_MAX && sessions_by_ip[ip_slot].count; ++ip_slot) {}
+        if (ip_slot == INBOUND_MAX) goto done;
+    }
+    if (!sessions_by_ip[ip_slot].count)
+        (void)snprintf(sessions_by_ip[ip_slot].ip, sizeof sessions_by_ip[ip_slot].ip, "%s", ip);
+    ++sessions_by_ip[ip_slot].count;
     ++inbound_sessions;
+    task->slot = worker;
+    task->ip_slot = ip_slot;
+    task->active = 1;
+    task->connected_ms = now;
+    task->last_sync_ms = -1;
+    inbound_workers[worker] = task;
+    ++inbound_workers_count;
     allowed = 1;
 done:
-    pthread_mutex_unlock(&sessions_mutex);
+    pthread_mutex_unlock(&admission_mutex);
     return allowed;
 }
 
-static void release_session(const char *ip)
+static void release_session(PeerTask *task)
 {
-    pthread_mutex_lock(&sessions_mutex);
-    for (size_t i = 0; i < INBOUND_MAX; ++i) {
-        if (sessions_by_ip[i].count && !strcmp(sessions_by_ip[i].ip, ip)) {
-            if (--sessions_by_ip[i].count == 0) sessions_by_ip[i].ip[0] = '\0';
-            if (inbound_sessions) --inbound_sessions;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&sessions_mutex);
+    pthread_mutex_lock(&admission_mutex);
+    uncount_session(task);
+    inbound_workers[task->slot] = NULL;
+    --inbound_workers_count;
+    close(task->fd);
+    pthread_cond_signal(&admission_changed);
+    pthread_mutex_unlock(&admission_mutex);
+}
+
+static void stop_inbound(void)
+{
+    pthread_mutex_lock(&admission_mutex);
+    for (size_t i = 0; i < INBOUND_WORKERS; ++i)
+        if (inbound_workers[i]) (void)shutdown(inbound_workers[i]->fd, SHUT_RDWR);
+    while (inbound_workers_count) pthread_cond_wait(&admission_changed, &admission_mutex);
+    pthread_mutex_unlock(&admission_mutex);
 }
 
 static void *peer_worker(void *opaque)
@@ -384,11 +505,10 @@ static void *peer_worker(void *opaque)
     int flags = fcntl(task->fd, F_GETFL);
     if (flags >= 0 && fcntl(task->fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
         xsl_store_open(task->database, task->network, &store) == XSL_STORE_OK) {
-        (void)run_session(task->fd, task->network, store, task->external_addr, NULL, NULL);
+        (void)run_session(task->fd, task->network, store, task->external_addr, NULL, NULL, task);
         xsl_store_close(store);
     }
-    close(task->fd);
-    release_session(task->remote_ip);
+    release_session(task);
     free(task->database);
     free(task->external_addr);
     free(task);
@@ -949,12 +1069,13 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
 #endif
 
 static int run_session(int fd, XslNetwork net, XslStore *store, const char *external_addr,
-                       const char *outbound_host, const char *outbound_port)
+                       const char *outbound_host, const char *outbound_port, PeerTask *inbound)
 {
     int handshaken = 0;
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay = xsl_relay_open();
     if (!relay) return 0;
+    identify_inbound_relay(inbound, relay);
     XslNumericPeer endpoint = {0};
     char remote[PEER_ADDRESS_MAX + 1] = {0}, dial[sizeof ((XslPeerReport *)0)->address] = {0};
     if (xsl_peer_remote(fd, &endpoint)) {
@@ -970,6 +1091,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #else
     (void)outbound_host;
     (void)outbound_port;
+    (void)inbound;
 #endif
 
     uint8_t *payload = malloc(XSL_P2P_MAX_FRAME_PAYLOAD);
@@ -1044,6 +1166,9 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                 xsl_relay_seen(relay, remote_head.height);
 #endif
             if (!send_headers(fd, net, store, payload, frame.payload_len)) break;
+#ifdef XSL_FOLLOW_ENABLED
+            record_peer_service(inbound, 0);
+#endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_BLOCK) {
             if (frame.payload_len != XSL_HASH_SIZE) break;
             if (!take_request(&window, frame.kind)) continue;
@@ -1052,7 +1177,12 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (!block) break;
             int found = xsl_store_block(store, payload, block, XSL_MAX_BLOCK_BYTES, &block_len);
             ok = found >= 0;
-            if (found == 1) ok = send_frame(fd, net, XSL_P2P_MSG_BLOCK, block, block_len);
+            if (found == 1) {
+                ok = send_frame(fd, net, XSL_P2P_MSG_BLOCK, block, block_len);
+#ifdef XSL_FOLLOW_ENABLED
+                if (ok) record_peer_service(inbound, 0);
+#endif
+            }
             free(block);
 #ifdef XSL_FOLLOW_ENABLED
         } else if (handshaken && frame.kind == XSL_P2P_MSG_BLOCK) {
@@ -1119,6 +1249,9 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (frame.payload_len) break;
             if (!take_request(&window, frame.kind)) continue;
             if (!send_stored_peers(fd, net, store, external_addr)) break;
+#ifdef XSL_FOLLOW_ENABLED
+            record_peer_service(inbound, 1);
+#endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_PEERS) {
             if (!take_request(&window, XSL_P2P_MSG_GET_PEERS)) continue;
             if (!remember_peer_message(fd, store, payload, frame.payload_len, external_addr,
@@ -1128,6 +1261,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 done:
     free(payload);
 #ifdef XSL_FOLLOW_ENABLED
+    identify_inbound_relay(inbound, NULL);
     xsl_relay_close(relay);
 #endif
     return handshaken;
@@ -1136,7 +1270,7 @@ done:
 #ifdef XSL_FOLLOW_ENABLED
 typedef struct {
     XslNetwork network;
-    const char *database, *external_addr, *listen_port;
+    const char *database, *external_addr, *listen_port, *advertise;
     const XslNumericPeer *mining_observer;
     const struct sockaddr *listener_address;
     socklen_t listener_length;
@@ -1539,7 +1673,7 @@ static int outbound_session(int fd, const char *host, const char *port, void *op
         xsl_peer_same(&remote, ctx->mining_observer)) return 0;
     XslStore *store = NULL;
     if (xsl_store_open(ctx->database, ctx->network, &store) != XSL_STORE_OK) return 0;
-    int negotiated = run_session(fd, ctx->network, store, ctx->external_addr, host, port);
+    int negotiated = run_session(fd, ctx->network, store, ctx->advertise, host, port, NULL);
     xsl_store_close(store);
     return negotiated;
 }
@@ -1573,13 +1707,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
                         " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
                         " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
+                        " [--max-inbound COUNT] [--no-listen] [--seed-mode]"
                         " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS]"
                         " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]\n", argv[0]);
         return 2;
     }
     XslFollowPeer upstream[XSL_FOLLOW_MAX], seeds[XSL_FOLLOW_SEEDS_MAX];
     size_t upstream_count = 0, seed_count = 0;
-    int no_dns_seeds = 0;
+    int no_dns_seeds = 0, no_listen = 0, configured_inbound = 0;
     XslHash mining_payout;
     unsigned mining_blocks = 0;
     const char *rpc_host = NULL, *rpc_port = NULL;
@@ -1609,6 +1744,26 @@ int main(int argc, char **argv)
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
+        if (!strcmp(argv[i], "--no-listen")) {
+            no_listen = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--seed-mode")) {
+            seed_mode = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--max-inbound")) {
+            const char *text = i + 1 < argc ? argv[++i] : "";
+            errno = 0;
+            unsigned long long n = strtoull(text, NULL, 10);
+            if (!*text || strspn(text, "0123456789") != strlen(text) || errno) {
+                fputs("--max-inbound requires a nonnegative connection count.\n", stderr);
+                return 2;
+            }
+            inbound_limit = n > INBOUND_MAX ? INBOUND_MAX : (size_t)n;
+            configured_inbound = 1;
+            continue;
+        }
         if (!strcmp(argv[i], "--rpc")) {
             if (rpc_host || i + 1 == argc || !parse_rpc_address(argv[++i], &rpc_host, &rpc_port)) {
                 fputs("--rpc requires a literal loopback endpoint: 127.0.0.1:PORT or [::1]:PORT.\n", stderr);
@@ -1710,6 +1865,8 @@ int main(int argc, char **argv)
     }
 
 #ifdef XSL_FOLLOW_ENABLED
+    if (!configured_inbound && seed_mode) inbound_limit = 256;
+    if (no_listen) { inbound_limit = 0; seed_mode = 0; }
     if (testnet_mining) {
         size_t place = upstream_count;
         for (size_t i = 0; i < upstream_count; ++i) {
@@ -1848,6 +2005,7 @@ int main(int argc, char **argv)
         return 1;
     }
     OutboundContext outbound = {net, argv[2], external_addr, service,
+                                inbound_limit ? external_addr : NULL,
                                 testnet_mining ? &mining_peers.observer : NULL,
                                 (const struct sockaddr *)&local, local_len};
     XslFollow *manager = xsl_follow_start(upstream, upstream_count, seeds, seed_count,
@@ -1890,12 +2048,12 @@ int main(int argc, char **argv)
     }
 #endif
 #ifdef XSL_FOLLOW_ENABLED
-    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP);"
+    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %zu peers (%u per IP);"
                     " %zu explicit outbound endpoints, %zu seed names.\n",
-            argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, upstream_count, seed_count);
+            argv[3], service, inbound_limit, INBOUND_PER_IP_MAX, upstream_count, seed_count);
 #else
-    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %u peers (%u per IP); %zu peer hints.\n",
-            argv[3], service, INBOUND_MAX, INBOUND_PER_IP_MAX, peer_count);
+    fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %zu peers (%u per IP); %zu peer hints.\n",
+            argv[3], service, inbound_limit, INBOUND_PER_IP_MAX, peer_count);
 #endif
     while (!stopping) {
         struct pollfd p = {listener, POLLIN, 0};
@@ -1907,11 +2065,18 @@ int main(int argc, char **argv)
         int peer = accept(listener, (struct sockaddr *)&remote, &remote_len);
         if (peer < 0) { if (errno == EINTR) continue; break; }
         PeerTask *task = calloc(1, sizeof *task);
-        if (!task || getnameinfo((struct sockaddr *)&remote, remote_len,
-                                 task ? task->remote_ip : NULL,
-                                 task ? sizeof task->remote_ip : 0,
-                                 NULL, 0, NI_NUMERICHOST) != 0 ||
-            !claim_session(task->remote_ip)) {
+        if (!task) { close(peer); continue; }
+        int identified = getnameinfo((struct sockaddr *)&remote, remote_len,
+                                     task->remote_ip, sizeof task->remote_ip, NULL, 0,
+                                     NI_NUMERICHOST) == 0;
+#ifdef XSL_FOLLOW_ENABLED
+        XslNumericPeer numeric;
+        if (xsl_peer_remote(peer, &numeric)) {
+            (void)snprintf(task->remote_ip, sizeof task->remote_ip, "%s", numeric.host);
+            identified = 1;
+        }
+#endif
+        if (!identified) {
             free(task);
             close(peer);
             continue;
@@ -1920,8 +2085,7 @@ int main(int argc, char **argv)
         task->network = net;
         task->database = strdup(argv[2]);
         task->external_addr = external_addr ? strdup(external_addr) : NULL;
-        if (!task->database || (external_addr && !task->external_addr)) {
-            release_session(task->remote_ip);
+        if (!task->database || (external_addr && !task->external_addr) || !claim_session(task)) {
             free(task->database);
             free(task->external_addr);
             free(task);
@@ -1936,14 +2100,14 @@ int main(int argc, char **argv)
                       pthread_create(&thread, &attr, peer_worker, task) == 0;
         if (attr_ready) (void)pthread_attr_destroy(&attr);
         if (!created) {
-            release_session(task->remote_ip);
+            release_session(task);
             free(task->database);
             free(task->external_addr);
             free(task);
-            close(peer);
         }
     }
     close(listener);
+    stop_inbound();
 #ifdef XSL_FOLLOW_ENABLED
     xsl_rpc_stop(rpc);
     xsl_node_miner_stop(miner);
