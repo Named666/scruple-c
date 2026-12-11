@@ -123,6 +123,12 @@ not a claim that a block has been accepted on the public testnet.
    current search if the observer disagrees or stops answering, and
    rechecks both peers before committing a solution. A numeric tip
    probe has a three-second total dial-and-handshake budget.
+   Add `--mining-threads 2` to use two parallel RandomX workers (1–64
+   supported). Add `--mining-full-memory` if you can spare about 2 GiB
+   for one shared dataset, plus validation/cache memory and per-worker
+   overhead. These options also work with `--mine-devnet`. With neither
+   option the daemon keeps its single-worker light mode. Both modes
+   use the same official RandomX backend and validate blocks before relay.
 4. Record the height and hash from `Mined testnet block`. Neither that log
    nor a matching observer tip or linked header reply proves independent
    acceptance. If the observer is already ahead, the miner checks up to

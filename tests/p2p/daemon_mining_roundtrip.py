@@ -4,7 +4,6 @@ import re
 import socket
 import struct
 import subprocess
-import sys
 import tempfile
 
 from follow_roundtrip import following, wait_tip, wait_until
@@ -71,10 +70,10 @@ def signed_worker_spend(rust, c_node, sync, root):
     print("Native daemon included the signed P2P spend; Rust confirmed the exact block and fee.")
 
 
-def main(rust, c_node, sync=None):
+def main(rust, c_node, sync=None, mining_opts=()):
     with tempfile.TemporaryDirectory(prefix="xsl-daemon-mining-") as tmp:
         root = Path(tmp)
-        db, log, rust_data = (root / f for f in ("c.sqlite3", "c.log", "rust"))
+        db, log, rust_data = (root / f for f in ("chain.sqlite3", "c.log", "rust"))
         rust_data.mkdir()
 
         for network, count in (("mainnet", "1"), ("testnet", "1"), ("devnet", "0"),
@@ -84,11 +83,20 @@ def main(rust, c_node, sync=None):
                 capture_output=True, timeout=5)
             assert refused.returncode == 2 and not db.exists(), refused
 
-        with following(c_node, db, [], log, extra=("--mine-devnet", PAYOUT, "2")) as (proc, port):
+        for mode_args in (("--mining-threads", "0", "--mine-devnet", PAYOUT, "1"),
+                          ("--mining-threads", "65", "--mine-devnet", PAYOUT, "1"),
+                          ("--mining-threads", "2", "--mining-threads", "2", "--mine-devnet", PAYOUT, "1"),
+                          ("--mining-full-memory",)):
+            result = subprocess.run([c_node, "node", "--network", "devnet", "--data-dir", str(db),
+                                     "--p2p", "127.0.0.1:0", "--rpc", "127.0.0.1:0", *mode_args],
+                                    capture_output=True, timeout=5)
+            assert result.returncode == 2 and not db.exists(), result
+        with following(c_node, db, [], log, extra=("--mine-devnet", PAYOUT, "2", *mining_opts),
+                       named=bool(mining_opts)) as (proc, port):
             assert not disk_utxos(db) and "Mined devnet" not in log.read_text()
             # A handshaken witness forces deterministic observation of live
             # announcements even if Rust connects after the first block.
-            with socket.create_connection(("127.0.0.1", int(port)), timeout=20) as witness:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=120 if "--mining-full-memory" in mining_opts else 20) as witness:
                 kind, genesis = receive(witness)
                 assert kind == 1 and int.from_bytes(genesis[:8], "little") == 0
                 assert not disk_utxos(db)
@@ -98,7 +106,11 @@ def main(rust, c_node, sync=None):
                         found = re.findall(r"Mined devnet block (\d+) ([a-f0-9]{64})\.", log.read_text())
                         return found if len(found) >= 2 else None
 
-                    block_ids = wait_until(mined, 30)
+                    block_ids = wait_until(mined, 120 if "--mining-full-memory" in mining_opts else 30)
+                    if mining_opts:
+                        threads = mining_opts[mining_opts.index("--mining-threads") + 1]
+                        mode = "full-memory" if "--mining-full-memory" in mining_opts else "light"
+                        assert f"Standalone miner: {threads} RandomX worker(s), {mode} mode." in log.read_text()
                     assert [height for height, _ in block_ids] == ["1", "2"], block_ids
                     wait_until(lambda: rpc(r_port, cookie, "info")["tip_hash"] == block_ids[-1][1])
                     blocks = [rpc(r_port, cookie, "get_block", height=int(h), verbose=True)
@@ -125,6 +137,18 @@ def main(rust, c_node, sync=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4):
-        sys.exit("Usage: python3 tests/p2p/daemon_mining_roundtrip.py RUST_NODE C_NODE [C_SYNC]")
-    main(*[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]])
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rust")
+    parser.add_argument("node")
+    parser.add_argument("sync", nargs="?")
+    parser.add_argument("--workers", type=int)
+    parser.add_argument("--full-memory", action="store_true")
+    args = parser.parse_args()
+    if args.full_memory and not args.workers:
+        parser.error("--full-memory requires --workers")
+    paths = [str(Path(p).resolve(strict=True)) if p else None for p in (args.rust, args.node, args.sync)]
+    opts = ("--mining-threads", str(args.workers)) if args.workers else ()
+    if args.full_memory:
+        opts += ("--mining-full-memory",)
+    main(*paths, mining_opts=opts)

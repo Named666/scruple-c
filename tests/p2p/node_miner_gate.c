@@ -99,6 +99,15 @@ int main(void)
     m.net = XSL_DEVNET;
     assert(!poll_again(&w) && probes == 3);
     assert(!pthread_mutex_destroy(&m.lock));
+    m.net = XSL_TESTNET;
+    time_ms = 3 * OBSERVER_POLL_MS;
+    peer_ready = 0;
+    assert(!pthread_mutex_init(&w.gate, NULL));
+    w.polls = 0;
+    assert(cancel_parallel(&w) && probes == 4);
+    peer_ready = 1;
+    assert(cancel_parallel(&w) && probes == 4); /* Sticky across lanes. */
+    assert(!pthread_mutex_destroy(&w.gate));
     puts("Miner cancels on missing/stale observer, local tip, relay loss and stop; devnet does not probe.");
     return 0;
 }

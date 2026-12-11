@@ -14,7 +14,7 @@ from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wait_peer
 PAYOUT = "42" * 32  # Disposable, isolated testnet only.
 
 
-def main(rust, binary):
+def main(rust, binary, mining_opts=()):
     with tempfile.TemporaryDirectory(prefix="xsl-gated-daemon-") as temp:
         root = Path(temp)
         rdir, odir, wrong = (root / name for name in ("relay", "observer", "wrong"))
@@ -23,7 +23,7 @@ def main(rust, binary):
             directory.mkdir()
 
         def opts(relay, observer):
-            return ("--no-dns-seeds", "--mine-testnet", PAYOUT, "1", relay, observer)
+            return ("--no-dns-seeds", "--mine-testnet", PAYOUT, "1", relay, observer, *mining_opts)
 
         for network, args in (
             ("mainnet", opts("127.0.0.1:1", "127.0.0.1:2")),
@@ -91,6 +91,9 @@ def main(rust, binary):
                     match = wait_until(lambda: re.search(
                         r"Observer reported active testnet block 1 ([a-f0-9]{64})\.", log.read_text()), 1800)
                     block_id = match.group(1)
+                    if mining_opts:
+                        mode = "full-memory" if "--mining-full-memory" in mining_opts else "light"
+                        assert f"Standalone miner: 2 RandomX worker(s), {mode} mode." in log.read_text()
                     for port, cookie in ((rport, rcookie), (oport, ocookie)):
                         info = rpc(port, cookie, "info")
                         assert info["height"] == 1 and info["tip_hash"] == block_id, info
@@ -137,6 +140,13 @@ def main(rust, binary):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("Usage: daemon_testnet_roundtrip.py RUST_NODE C_NODE")
-    main(*[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]])
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rust")
+    parser.add_argument("node")
+    parser.add_argument("--parallel", choices=("light", "full-memory"))
+    args = parser.parse_args()
+    opts = ("--mining-threads", "2") if args.parallel else ()
+    if args.parallel == "full-memory":
+        opts += ("--mining-full-memory",)
+    main(*[str(Path(p).resolve(strict=True)) for p in (args.rust, args.node)], mining_opts=opts)
