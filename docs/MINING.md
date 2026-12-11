@@ -85,3 +85,63 @@ three nodes. It uses full-memory RandomX (allow roughly 2.5 GB for the
 miner and extra memory for the validators). Mining time varies with luck
 and hardware. This proves the local testnet consensus and relay path, not
 access to or mining on the public chain.
+
+## Operate a standalone C miner on testnet
+
+The native daemon builds the template, hashes with official RandomX,
+validates, stores, and relays the block. It does not use Rust RPC for mining.
+The official Rust node in this runbook is an independent observer only.
+The steps work for an isolated testnet; they are a verification procedure,
+not a claim that a block has been accepted on the public testnet.
+
+1. Build `./nob node` with the RandomX, SQIsign, and SQLite dependencies
+   described in the [native build instructions](SYNC.md). Use a fresh writable testnet
+   data directory, not one from a Rust node or another network.
+2. Pick distinct, synced testnet peers. Set `RELAY_ENDPOINT` to a reachable
+   numeric P2P endpoint and `OBSERVER_ENDPOINT` to an independently run Rust
+   testnet peer's numeric P2P endpoint (bracket IPv6). The observer must be
+   able to learn the block through the network, not directly from the miner.
+   For a public run, first confirm the host can connect to both P2P ports
+   and that the observer is following the public chain. Default testnet P2P
+   and RPC ports are 28333 and 28332, respectively.
+3. Set `PAYOUT_HASH` to the 64 hex characters **after** `xsl1:` in a v1
+   address you control. This flag takes the address hash, not a Bech32m
+   string, public key, or wallet secret. Start with exactly one block:
+
+   ```sh
+   build/scruple-c-node node --network testnet --data-dir ./c-testnet \
+     --p2p 127.0.0.1:0 --rpc 127.0.0.1:28332 --no-dns-seeds \
+     --mine-testnet "$PAYOUT_HASH" 1 "$RELAY_ENDPOINT" "$OBSERVER_ENDPOINT" \
+     >c-testnet.log 2>&1
+   ```
+
+   This does not expose RPC or the P2P listener to the Internet; the
+   configured relay is an outbound peer. Run on a different host or port
+   from the observer's RPC. The miner waits until both peer tips match its
+   validated chain. It checks the parent again after finding a solution.
+4. Record the height and hash from `Mined testnet block`. Neither that log
+   nor `Observer reported active testnet block` alone proves independent
+   acceptance. On the observer host, confirm the exact hash **by height**
+   using the observer's own loopback RPC:
+
+   ```sh
+   python3 tools/verify_testnet_block.py --port 28332 \
+     --cookie-file ./rust-testnet/.cookie --height "$HEIGHT" --hash "$HASH"
+   ```
+
+   Use the observer's actual RPC port/data directory. Keep the cookie and
+   private wallet material local. The verifier prints only network, height
+   and active hash on success. It does not prove the observer was independent
+   or connected to the public network; establish those when choosing it.
+
+If the relay is unreachable, the observer is behind, or their tips differ,
+do not bypass the checks. If a block is locally committed but the worker
+cannot confirm it, the daemon remains online and does not roll it back;
+check the independent active chain before reporting success. An observer
+ahead of the block may fail the miner's exact-tip check but still accept it
+at the original height. Stop the daemon after recording the result.
+
+To rehearse the guarded workflow without any public peers, run
+`python3 tests/p2p/daemon_testnet_roundtrip.py /path/to/scruple build/scruple-c-node`.
+It compares the exact native-mined block and UTXOs across two loopback-only
+official Rust testnet nodes.
