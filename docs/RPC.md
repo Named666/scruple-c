@@ -30,8 +30,9 @@ network parameters, next target, UTXO and mempool counts, peer hints,
 negotiated connection count and transaction-index state. Chain fields are
 read in one committed store snapshot, including the active mempool view.
 Peer counters are live samples; C reports its persisted peer hints rather than Rust's full combined
-peer list. C advertises no pruning, bans, clock warning tracking or DSProofs
-in this slice. A new local connection is closed after each bounded request.
+peer list. ban_count and peer scores come from process-local policy state;
+bans expire after one hour and are not persisted. Pruning and clock-warning
+tracking remain unavailable. DSProof RPC and relay support are implemented. A new local connection is closed after each bounded request.
 The worker serializes local RPC requests and never holds the chain snapshot or
 pool lock while writing a response.
 
@@ -63,8 +64,11 @@ in session ID order. The result includes the effective peer address, a
 permitted advertised address when available, best known height, time
 connected, time since a frame was last received, and the last measured
 ping round-trip time. RTT is null until this node receives a matching
-pong. The Rust-shaped `misbehavior_score` field is zero until scoring is
-ported; it is not a peer safety assessment.
+pong. `misbehavior_score` reflects the current canonical IP’s live score.
+`ban_list` returns rows sorted by IP with score, reason, banned_at, expires_at
+and remaining_secs. Score and ban state lasts only for the daemon process.
+Rust/C parity currently covers pre-HELLO PING penalties and threshold/expiry
+response shape; invalid consensus and signature penalties remain incomplete.
 
 ### Add a peer without restarting
 
@@ -201,6 +205,10 @@ also include the block hash, height, timestamp, transaction index and
 confirmation count. Detached blocks remain readable via `get_block`;
 `get_tx` does not return their stale index locations.
 
+The ban_list response is ordered by canonical IP string and exposes
+remaining duration as integer seconds. Unlike chain and wallet queries, its
+data is in-memory and resets on process restart.
+
 The RPC copies just the matching pending entry under the pool lock and
 checks its recorded inputs against the active chain before returning it.
 This keeps a mined or invalidated spend from incorrectly appearing pending
@@ -242,9 +250,12 @@ The validation path does not hold the pool lock during signature
 verification. Conflict proofs, fee bumps, full admission error text and
 several P2P relay policies still differ from Rust.
 
-**Not implemented here:** public/LAN RPC, persistent static tokens, wallet
-or mining controls, pruning, full Rust error
-text and request parser parity. There is no unauthenticated health endpoint.
+**Still open:** public/LAN RPC, persistent static tokens, pruning-aware
+responses, exact Rust error text and request parser parity, and full wallet
+lifecycle or node-daemon CLI parity. This RPC supports wallet queries,
+transaction/block submission, fee bumps, mining templates and synchronous
+mining; it does not yet expose the complete Rust wallet command groups or
+continuous daemon controls. There is no unauthenticated health endpoint.
 
 `tests/p2p/rpc_roundtrip.py` compares the entire stable `info` response from
 the same committed chain on C and the pinned Rust node, then runs the actual
