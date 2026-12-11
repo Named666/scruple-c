@@ -66,17 +66,16 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 ## Full v0.0.6 node/core audit and remaining work
 
 This inventory compares the C tree at the time of this audit with the pinned
-Rust release. Audit snapshot (2026-12-11): main includes PR #24's inbound
-session limits, outbound-only mode and seed admission at merge commit
-`4360f3bf120e063b32b7a71bd80382cecc6584ae`. Its full CI run
-`48682861929` passed native, GUI and pinned-Rust parity jobs. PR #25 adds IP
-scoring, temporary bans and the `ban_list` RPC with a Rust/C loopback
-comparison; that scoring slice remains **pending verification** until its
-workflow passes. “Implemented” means source exists; “tested” means the named
-cross-language or behavioral gate exists. A feature is **not** marked parity
-complete merely because it compiles or has a C-only unit test. For consensus,
-wire behavior, wallet derivation, and P2P interoperability, the Rust executable
-at the pinned commit remains the oracle.
+Rust release. Audit snapshot (2026-12-11): main is at
+`33c4a980a5a573b7aec764d1e7aab3d95b54e0ca`, including PR #58's authenticated
+read-only wallet payment previews. Full CI run `48779303473` passed. PR #35's
+per-IP scoring, one-hour bans, and `ban_list` RPC are integrated; the verified
+framing-policy cases have Rust/C loopback coverage. Consensus and signature
+penalty parity remains open. “Implemented” means source exists; “tested” means
+the named cross-language or behavioral gate exists. A feature is **not** marked
+parity complete merely because it compiles or has a C-only unit test. For
+consensus, wire behavior, wallet derivation, and P2P interoperability, the Rust
+executable at the pinned commit remains the oracle.
 
 ### Node/core boundary
 
@@ -116,7 +115,7 @@ serves, relays, mines, or exposes through the headless interface.
 | `tests/parity/compare.py`, `compare_address.py`, `compare_proof.py` | Selected wire, commitment, address and light-RandomX outputs match Rust. | Full consensus, all malformed input behavior, mining, node policy, or wallet lifecycle. |
 | `compare_sqi*.py`, `compare_sqi_verify.py`, `compare_wallet_sqi.py` | SQIsign field/curve/pairing, deterministic key and signature interop across selected vectors. | Exhaustive/adversarial cryptographic assurance or complete wallet operation. |
 | `compare_wallet_*.py`, `tests/wallet_crypto/interop.py`, wallet file/lock probes | Selected BIP39/HD/BYOE/address derivation, v1 envelope and Linux file/lock behavior. | Full Rust wallet schema, recovery, coin control, sends, multisig or GUI flows. |
-| `tests/p2p/compare.sh` and Python roundtrips | Selected P2P framing, Rust peer oracle, live sync/serve/relay/recovery, persistent-store behavior, and (on this branch) peer score/ban and inbound admission roundtrips. | Internet-scale discovery, public peer policy, full consensus-violation scoring, DNS retry parity, all race and backpressure conditions. |
+| `tests/p2p/compare.sh` and Python roundtrips | Selected P2P framing, Rust peer oracle, live sync/serve/relay/recovery, persistent-store behavior, and peer score/ban and inbound admission roundtrips. | Internet-scale discovery, public peer policy, full consensus-violation scoring, DNS retry parity, all race and backpressure conditions. |
 | `.github/workflows/ci.yml` | Native C tests/sanitizers, Rust differential probes, P2P integration, and GUI tests/build are wired into CI. | A passing old commit does not verify the current head; Rust’s full workspace test suite and GUI tests are not all run by the C workflow. |
 
 A parity claim must name the commit and the exact successful jobs. The code
