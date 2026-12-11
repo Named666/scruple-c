@@ -1084,6 +1084,9 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
     }
     if (outbound_host) endpoint_text(dial, sizeof dial, outbound_host, outbound_port);
     xsl_relay_identify(relay, outbound_host ? dial : remote, outbound_host != NULL, clock_ms());
+    xsl_relay_set_socket(relay, fd);
+    xsl_relay_set_ip(relay, endpoint.host);
+    if (xsl_relay_ip_banned(endpoint.host)) { xsl_relay_close(relay); return 0; }
     HeaderRequest ancestry = {.outbound = outbound_host != NULL};
     BodyRequest download = {0};
     Heartbeat heartbeat = {0};
@@ -1105,12 +1108,37 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             !relay_ready(fd, net, store, relay, &ancestry, &download, &heartbeat, payload)) break;
 #endif
         XslP2pFrameHeader frame;
-        if (!transfer(fd, header, sizeof header, 0) ||
-            xsl_p2p_frame_header_decode(net, header, sizeof header, &frame) != XSL_P2P_OK) break;
-        if (frame.payload_len > XSL_P2P_MAX_FRAME_PAYLOAD ||
-            (frame.kind == XSL_P2P_MSG_BLOCK && frame.payload_len > XSL_MAX_BLOCK_BYTES)) break;
+        if (!transfer(fd, header, sizeof header, 0)) break;
+        XslP2pStatus frame_status = xsl_p2p_frame_header_decode(net, header, sizeof header, &frame);
+        if (frame_status != XSL_P2P_OK) {
+#ifdef XSL_FOLLOW_ENABLED
+            if (frame_status == XSL_P2P_BAD_MAGIC)
+                (void)xsl_relay_penalize_ip(endpoint.host, 100, "bad P2P magic");
+            else if (frame_status == XSL_P2P_OVERSIZED) {
+                uint32_t length = (uint32_t)header[5] | ((uint32_t)header[6] << 8) |
+                                  ((uint32_t)header[7] << 16) | ((uint32_t)header[8] << 24);
+                char reason[96];
+                (void)snprintf(reason, sizeof reason, "oversized P2P frame (%u bytes)", length);
+                (void)xsl_relay_penalize_ip(endpoint.host, 100, reason);
+            }
+#endif
+            break;
+        }
+        if (frame.kind == XSL_P2P_MSG_BLOCK && frame.payload_len > XSL_MAX_BLOCK_BYTES) {
+#ifdef XSL_FOLLOW_ENABLED
+            (void)xsl_relay_penalize_ip(endpoint.host, 100, "block payload exceeds MAX_BLOCK_SIZE");
+#endif
+            break;
+        }
+        if (frame.payload_len > XSL_P2P_MAX_FRAME_PAYLOAD) break;
         if (frame.payload_len && !transfer(fd, payload, frame.payload_len, 0)) break;
 #ifdef XSL_FOLLOW_ENABLED
+        if (!handshaken && frame.kind != XSL_P2P_MSG_HELLO) {
+            char reason[96];
+            (void)snprintf(reason, sizeof reason, "P2P message kind %u received before HELLO", frame.kind);
+            if (xsl_relay_penalize_ip(endpoint.host, 25, reason)) break;
+            continue;
+        }
         heartbeat.last_read = clock_ms();
         if (heartbeat.last_read < 0) break;
         int matched_pong = frame.kind == XSL_P2P_MSG_PONG && heartbeat.ping_expires &&
@@ -1121,7 +1149,14 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #endif
         if (frame.kind == XSL_P2P_MSG_HELLO) {
             XslP2pHello peer;
-            if (xsl_p2p_hello_decode(payload, frame.payload_len, &peer) != XSL_P2P_OK) break;
+            if (xsl_p2p_hello_decode(payload, frame.payload_len, &peer) != XSL_P2P_OK) {
+#ifdef XSL_FOLLOW_ENABLED
+                if (xsl_relay_penalize_ip(endpoint.host, 50, "malformed HELLO")) break;
+                continue;
+#else
+                break;
+#endif
+            }
 #ifdef XSL_FOLLOW_ENABLED
             if (handshaken) continue; /* Rust accepts one HELLO per session. */
             char advertised[PEER_ADDRESS_MAX + 1] = {0};
@@ -1150,15 +1185,41 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #endif
             handshaken = 1;
         } else if (frame.kind == XSL_P2P_MSG_PING) {
-            if (frame.payload_len != 8 || !send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
+            if (frame.payload_len != 8) {
 #ifdef XSL_FOLLOW_ENABLED
-        } else if (frame.kind == XSL_P2P_MSG_PONG) {
+                if (xsl_relay_penalize_ip(endpoint.host, 50, "malformed PING")) break;
+                continue;
+#else
+                break;
+#endif
+            }
+            if (!send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
+#ifdef XSL_FOLLOW_ENABLED
+        } else if (handshaken && frame.kind == XSL_P2P_MSG_PONG) {
+            if (frame.payload_len != 8) {
+                if (xsl_relay_penalize_ip(endpoint.host, 50, "malformed PONG")) break;
+                continue;
+            }
             if (matched_pong) heartbeat.ping_expires = 0;
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_HEADERS) {
-            if (frame.payload_len < 2) break;
+            if (frame.payload_len < 2) {
+#ifdef XSL_FOLLOW_ENABLED
+                if (xsl_relay_penalize_ip(endpoint.host, 50, "malformed GET_HEADERS")) break;
+                continue;
+#else
+                break;
+#endif
+            }
             size_t n = (size_t)payload[0] | ((size_t)payload[1] << 8);
-            if (n > LOCATOR_MAX || frame.payload_len != 2 + n * XSL_HASH_SIZE) break;
+            if (n > LOCATOR_MAX || frame.payload_len != 2 + n * XSL_HASH_SIZE) {
+#ifdef XSL_FOLLOW_ENABLED
+                if (xsl_relay_penalize_ip(endpoint.host, 50, "malformed GET_HEADERS")) break;
+                continue;
+#else
+                break;
+#endif
+            }
             if (!take_request(&window, frame.kind)) continue;
 #ifdef XSL_FOLLOW_ENABLED
             XslIndexedHeader remote_head;
@@ -1170,7 +1231,14 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             record_peer_service(inbound, 0);
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_BLOCK) {
-            if (frame.payload_len != XSL_HASH_SIZE) break;
+            if (frame.payload_len != XSL_HASH_SIZE) {
+#ifdef XSL_FOLLOW_ENABLED
+                if (xsl_relay_penalize_ip(endpoint.host, 50, "malformed GET_BLOCK")) break;
+                continue;
+#else
+                break;
+#endif
+            }
             if (!take_request(&window, frame.kind)) continue;
             uint8_t *block = malloc(XSL_MAX_BLOCK_BYTES);
             size_t block_len = 0;
@@ -1199,8 +1267,10 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             int64_t now = clock_ms();
             if (now < 0 || now >= ancestry.expires) continue;
             ancestry.expires = 0;
-            if (!xsl_peer_header_reply(payload, frame.payload_len, ancestry.locator, ancestry.len))
+            if (!xsl_peer_header_reply(payload, frame.payload_len, ancestry.locator, ancestry.len)) {
+                (void)xsl_relay_penalize_ip(endpoint.host, 100, "malformed HEADERS");
                 continue;
+            }
             if (frame.payload_len == 2) {
                 /* Empty is not evidence for a new tip. Retry only within an
                  * already verified range (for example after a headers-only run). */
@@ -1213,12 +1283,20 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             pthread_mutex_unlock(&sessions_mutex);
         } else if (handshaken &&
                    frame.kind == XSL_P2P_MSG_DSPROOF) {
-            if (frame.payload_len > XSL_MAX_DSPROOF_BYTES || !take_request(&window, frame.kind)) continue;
+            if (frame.payload_len > XSL_MAX_DSPROOF_BYTES) {
+                (void)xsl_relay_penalize_ip(endpoint.host, 50, "DSProof exceeds MAX_DSPROOF_LEN");
+                continue;
+            }
+            if (!take_request(&window, frame.kind)) continue;
             if (admit_current_dsproof(net, store, payload, frame.payload_len))
                 xsl_relay_dsproof(xsl_relay_id(relay), payload, frame.payload_len);
         } else if (handshaken &&
                    frame.kind == XSL_P2P_MSG_TX_BUMP) {
-            if (frame.payload_len > XSL_MAX_TX_BUMP_BYTES || !take_request(&window, frame.kind)) continue;
+            if (frame.payload_len > XSL_MAX_TX_BUMP_BYTES) {
+                (void)xsl_relay_penalize_ip(endpoint.host, 50, "TxBump exceeds MAX_TX_BUMP_LEN");
+                continue;
+            }
+            if (!take_request(&window, frame.kind)) continue;
             XslRbfOutcome accepted;
             int stale;
             if (admit_current_bump(net, store, payload, frame.payload_len, &accepted, &stale,
@@ -1228,7 +1306,10 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                                accepted.replaced_count, payload, frame.payload_len);
         } else if (handshaken &&
                    (frame.kind == XSL_P2P_MSG_TX_STEM || frame.kind == XSL_P2P_MSG_TX_FLUFF)) {
-            if (frame.payload_len > XSL_MAX_TRANSACTION_BYTES) break;
+            if (frame.payload_len > XSL_MAX_TRANSACTION_BYTES) {
+                (void)xsl_relay_penalize_ip(endpoint.host, 50, "transaction exceeds MAX_TX_SIZE");
+                continue;
+            }
             if (!take_request(&window, frame.kind)) continue;
             XslBlockStatus validation;
             XslHash txid;
@@ -1246,7 +1327,14 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                              payload, frame.payload_len, 1);
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_PEERS) {
-            if (frame.payload_len) break;
+            if (frame.payload_len) {
+#ifdef XSL_FOLLOW_ENABLED
+                if (xsl_relay_penalize_ip(endpoint.host, 50, "malformed GET_PEERS")) break;
+                continue;
+#else
+                break;
+#endif
+            }
             if (!take_request(&window, frame.kind)) continue;
             if (!send_stored_peers(fd, net, store, external_addr)) break;
 #ifdef XSL_FOLLOW_ENABLED
@@ -1256,6 +1344,10 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (!take_request(&window, XSL_P2P_MSG_GET_PEERS)) continue;
             if (!remember_peer_message(fd, store, payload, frame.payload_len, external_addr,
                                        outbound_host, outbound_port)) break;
+        } else if (handshaken) {
+            char reason[96];
+            (void)snprintf(reason, sizeof reason, "unknown P2P message kind %u", frame.kind);
+            (void)xsl_relay_penalize_ip(endpoint.host, 50, reason);
         }
     }
 done:
