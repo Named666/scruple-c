@@ -48,15 +48,32 @@ The default initial receive gap is 20; `--gap-limit` supports 0–1,024
 (initial receiving indices 0, 2, 4, ...). Run a rescan afterwards; the
 native rescan CLI is not implemented yet.
 
+### Add a receive address to an existing wallet
+
+Run `build/scruple-c-wallet new --wallet ./private-wallet/wallet.json` again,
+without creation-only entropy or encryption flags. C derives the next even
+index for HD wallets (including older joint-index formats) or adds a random
+key to a non-HD legacy wallet. The update keeps old key records, history,
+labels, pending inputs, vault metadata, and unrecognized fields; the file is
+not reconstructed from the read-only display model. Bare wallets are wrapped
+in v1 on save as in Rust.
+
+Existing encrypted wallets stay encrypted and get a fresh salt and nonce.
+Existing plaintext wallets stay plaintext even if the passphrase environment
+variable is set; unlike Rust, C does not use an address append to implicitly
+convert the file. The C writer requires an owned mode-0600 regular file and an
+owned parent not writable by other users. It uses the Rust-compatible sidecar
+lock and rechecks the file identity before publishing. Don't edit it outside
+that lock. This validates the keys, seed/entropy and counters it uses, not
+every lifecycle or multisig invariant. Native rescan and spending are still
+separate milestones.
+
+### Write safety
+
 `--encrypt` prompts for a passphrase and confirmation, or uses
 `SCRUPLE_PASSPHRASE` when set. Both operations create v1 wallets readable
 by Rust. Use a trusted directory owned by you; C rejects a group- or
-world-writable wallet parent, a symlink lock file, and any existing
-destination, including a dangling symlink. New wallet files use mode
-0600, and missing parents are created privately. Publication is atomic
-and cannot replace a file that appeared after the initial check.
-
-This release only writes fresh wallets. Rust's second `wallet new`
-derives another address in-place; the C implementation instead refuses
-the existing wallet until safe, lossless updates are ported. Migration,
-native rescan and transaction construction remain open.
+world-writable wallet parent and symlink lock files. Recovery refuses any
+existing destination, including a dangling symlink. Fresh publication cannot
+replace a file that appeared after the initial check. New wallet files use mode
+0600, and missing parents are created privately. Publication is atomic.

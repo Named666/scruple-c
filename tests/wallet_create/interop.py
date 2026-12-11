@@ -86,7 +86,7 @@ def exercise(c, rust, root):
 
     original = encrypted.read_bytes()
     fails(call(c, "recover", encrypted, data=phrase + b"\n", use_env=locked), "recovery clobbered file")
-    fails(call(c, "new", encrypted, use_env=locked), "creation clobbered file")
+    fails(call(c, "new", encrypted, "--encrypt", use_env=locked), "creation options modified existing file")
     assert encrypted.read_bytes() == original
     illegal = root / "already-there.json"
     illegal.symlink_to(root / "does-not-exist")

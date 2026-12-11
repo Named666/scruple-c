@@ -3,6 +3,7 @@
 #include "wallet_crypto.h"
 #ifdef XSL_WALLET_ENABLE_WRITE
 #include "wallet_create.h"
+#include "wallet_append.h"
 #include "wallet_entropy.h"
 #include <openssl/rand.h>
 #include <sys/stat.h>
@@ -176,6 +177,25 @@ static void print_backup(const char *phrase)
     puts("========================================================================");
 }
 
+static int append_receive(const char *path, const char *explicit)
+{
+    XslWalletReceive next;
+    Passphrase pass = {.path = path, .explicit = explicit};
+    XslWalletAppendResult result = xsl_wallet_append_receive(path, read_passphrase, &pass, &next);
+    xsl_wallet_crypto_wipe(pass.line, sizeof pass.line);
+    switch (result) {
+    case XSL_WALLET_APPEND_OK:
+        printf("Derived new SQIsign Level 1 address in %s:\n  [%" PRIu32 "] %s\n",
+               path, next.index, next.address);
+        return fflush(stdout) ? 1 : 0;
+    case XSL_WALLET_APPEND_BUSY: fputs("error: wallet lock is busy\n", stderr); break;
+    case XSL_WALLET_APPEND_AUTH: fputs("error: wallet decryption failed\n", stderr); break;
+    case XSL_WALLET_APPEND_INVALID: fputs("error: invalid wallet or address index overflow\n", stderr); break;
+    case XSL_WALLET_APPEND_IO: fputs("error: cannot update wallet safely\n", stderr); break;
+    }
+    return 1;
+}
+
 static int mutate(int argc, char **argv, int recovery)
 {
     const char *path = "./wallet.json", *explicit = NULL, *input = NULL, *source = NULL;
@@ -211,6 +231,8 @@ static int mutate(int argc, char **argv, int recovery)
 
     struct stat st;
     if (!lstat(path, &st)) {
+        if (!recovery && !(seen & (1 | 2 | 64)) && S_ISREG(st.st_mode))
+            return append_receive(path, explicit);
         fputs("error: wallet file already exists; refusing to overwrite it\n", stderr);
         return 1;
     }

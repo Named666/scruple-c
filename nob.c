@@ -171,8 +171,8 @@ int main(int argc, char **argv)
         if (wallet_cli_write)
             nob_cmd_append(&cmd, "-DXSL_WALLET_ENABLE_WRITE", "-DENABLE_SIGN", "-DSQISIGN_VARIANT=p324_3",
                            "-DSQISIGN_BUILD_TYPE_REF", "-I", sqi_include, "-Ivendor/blake3",
-                           "src/wallet_sqi.c", "src/wallet_key.c", "src/wallet_lock.c", "src/wallet_create.c");
-        nob_cmd_append(&cmd, "tools/wallet.c", "src/wallet_view.c", "src/rpc_json.c",
+                           "src/wallet_sqi.c", "src/wallet_key.c", "src/wallet_lock.c", "src/wallet_create.c", "src/wallet_append.c");
+        nob_cmd_append(&cmd, "tools/wallet.c", "src/wallet_view.c", "src/wallet_document.c", "src/rpc_json.c",
                        "src/wallet_crypto.c", "src/bip39.c", "vendor/utf8proc/utf8proc.c",
                        "build/libscruple.a", "-lcrypto");
         if (separate) nob_cmd_append(&cmd, "-largon2");

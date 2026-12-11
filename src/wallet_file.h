@@ -2,6 +2,7 @@
 #define XSL_WALLET_FILE_H
 
 #include <stddef.h>
+#include <sys/stat.h>
 
 typedef enum {
     XSL_WALLET_FILE_OK = 0,
@@ -20,4 +21,9 @@ XslWalletFileStatus xsl_wallet_file_create_atomic_0600(const char *path,
                                                         const void *data,
                                                         size_t length);
 
+/* Replace an owned 0600 regular file in a private parent, without following
+ * a destination symlink. Caller must hold the interoperable wallet lock. */
+XslWalletFileStatus xsl_wallet_file_replace_private_0600(const char *path,
+                                                         const void *data, size_t length,
+                                                         const struct stat *expected);
 #endif
