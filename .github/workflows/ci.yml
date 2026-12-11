@@ -13,6 +13,7 @@ jobs:
       - run: cc -std=c99 -O2 nob.c -o nob
       - run: ./nob build && ./nob test && ./nob sanitize
       - run: ./nob wallet-lock-test && ./nob wallet-file-test
+      - run: cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/wallet_durable_probe.c src/wallet_file.c -Wl,--wrap=fsync -o build/wallet-durable-probe && build/wallet-durable-probe
       - run: cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc src/wallet_scan.c tests/wallet_rescan/scan_indices.c -o build/wallet-scan-test && build/wallet-scan-test
   parity:
     runs-on: ubuntu-latest
@@ -77,6 +78,13 @@ jobs:
           WALLET_LIBARGON2=1 ./nob wallet-write
           python3 tests/wallet_create/interop.py build/scruple-c-wallet upstream/target/release/scruple
           python3 tests/wallet_append/interop.py build/scruple-c-wallet upstream/target/release/scruple
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -O2 -Isrc -Ivendor/utf8proc -Ivendor/blake3 -I"$SQISIGN_INCLUDE_DIR" \
+            -DXSL_WALLET_USE_LIBARGON2 -DENABLE_SIGN -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF \
+            tests/wallet_pending_probe.c src/wallet_pending.c src/wallet_rpc_coin.c src/wallet_document.c \
+            src/wallet_update.c src/wallet_create.c src/wallet_crypto.c src/wallet_lock.c src/rpc_json.c \
+            src/bip39.c src/wallet_sqi.c src/wallet_key.c vendor/utf8proc/utf8proc.c \
+            build/libscruple.a -lcrypto -largon2 "$SQISIGN_LIBRARY" -lm -o build/wallet-pending-probe
+          python3 tests/p2p/wallet_pending_roundtrip.py upstream/target/release/scruple build/wallet-tx-probe build/wallet-pending-probe
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob mine
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob header-probe
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob solo-probe

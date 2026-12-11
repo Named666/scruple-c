@@ -129,3 +129,11 @@ command). Isolated C and Rust nodes admit and confirm the same C-built spend.
 This is not yet `scruple-c-wallet send`: the library does not reconcile
 pending spends, choose coins, derive change, persist reservations, or submit
 transactions. Inputs controlled by v2 multisig are not supported by this builder.
+
+
+The internal pending-spend writer records reserved outpoints, the exact signed
+hex and the history entry together in Rust’s wallet format. A future sender
+must hold the wallet lock and complete both the file sync and directory sync
+before broadcasting. If directory sync fails after publication, the reservation
+may already be visible; the caller must not broadcast. This writer does not
+send transactions or release reservations.
