@@ -21,7 +21,7 @@ It checks key/address commitments and HD seed/entropy consistency; it does
 not validate unused vault and wallet lifecycle fields or normalize HD counters.
 The reader requires a regular file no larger than 32 MiB; malformed
 key/transaction display data and non-printable status text are not emitted.
-Signing transactions, rescan and native multisig management remain separate milestones.
+Signing transactions and native multisig management remain separate milestones.
 
 ## Check a wallet balance
 
@@ -61,8 +61,7 @@ by default their input is mixed with OS randomness. Don't use public
 examples, weak input, or a shell command line that others can inspect.
 `recover` prompts for a valid English BIP-39 phrase and never prints it.
 The default initial receive gap is 20; `--gap-limit` supports 0–1,024
-(initial receiving indices 0, 2, 4, ...). Run a rescan afterwards; the
-native rescan CLI is not implemented yet.
+(initial receiving indices 0, 2, 4, ...). Run a rescan afterwards.
 
 ### Add a receive address to an existing wallet
 
@@ -81,8 +80,28 @@ convert the file. The C writer requires an owned mode-0600 regular file and an
 owned parent not writable by other users. It uses the Rust-compatible sidecar
 lock and rechecks the file identity before publishing. Don't edit it outside
 that lock. This validates the keys, seed/entropy and counters it uses, not
-every lifecycle or multisig invariant. Native rescan and spending are still
-separate milestones.
+every lifecycle or multisig invariant. Native spending remains a separate milestone.
+
+### Discover used HD addresses after recovery
+
+```sh
+build/scruple-c-wallet rescan --wallet ./recovered/wallet.json --network testnet \
+  --data-dir ./c-testnet --gap-limit 20
+```
+
+Point this at a fully synced C or Rust node. Like Rust, `rescan` walks even
+(receive) and odd (change) derivations separately and continues past sparse
+saved keys. It uses both live UTXOs and the ever-seen address index, so a spent
+receive address still extends discovery. The node must support both RPCs; C
+does not silently treat a missing ever-seen index as unused. Batch calls do not
+share a chain snapshot, so re-run after a reorg or if the node was catching up.
+
+C atomically saves discovered HD keys and receive/change counters after all
+RPCs succeed. It keeps existing records, unknown fields, history and pending
+state intact; unlike Rust, it does not save a full transaction reconciliation.
+A legacy non-HD rescan reports matching UTXOs but does not rewrite the file.
+The scanner caps derivations at index 8191, keys at 8,192, gap at 1,024, and
+UTXO rows at 250,000. Failed queries and limits leave the wallet unchanged.
 
 ### Write safety
 

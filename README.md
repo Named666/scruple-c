@@ -50,8 +50,8 @@ and complete transaction-policy parity remain unverified.
 The C implementation persists chain state and switches forks atomically.
 [Native SQIsign key generation and signing](docs/CRYPTO.md) work against Rust
 vectors. The [native wallet CLI](docs/WALLET.md) can inspect, create and recover
-wallet files and check balances against a local node. Native rescan and spend
-construction remain open.
+wallet files, discover used HD addresses, and check balances against a local
+node. Native spend construction remains open.
 Authenticated loopback RPC is implemented; full RPC and mempool policy parity remain open.
 
 The separate [`gui/` WebCross/BaseDOM project](gui/README.md) currently offers

@@ -13,6 +13,7 @@ jobs:
       - run: cc -std=c99 -O2 nob.c -o nob
       - run: ./nob build && ./nob test && ./nob sanitize
       - run: ./nob wallet-lock-test && ./nob wallet-file-test
+      - run: cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc src/wallet_scan.c tests/wallet_rescan/scan_indices.c -o build/wallet-scan-test && build/wallet-scan-test
   parity:
     runs-on: ubuntu-latest
     steps:
@@ -97,6 +98,7 @@ jobs:
           ./nob rpc-client
           python3 tests/p2p/rpc_client_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-rpc
           python3 tests/p2p/wallet_balance_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
+          python3 tests/p2p/wallet_rescan_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
           python3 tests/p2p/follow_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
           python3 tests/p2p/repair_roundtrip.py upstream/target/release/scruple build/scruple-c-node
           cc -std=c99 -Wall -Wextra -Werror -pedantic -pthread tests/p2p/seed_order_test.c -o build/seed-order-test
