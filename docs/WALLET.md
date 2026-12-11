@@ -161,3 +161,19 @@ retry. The CLI prints the exact txid and keeps the reservation if submission
 doesn't return a matching receipt; check that txid before any manual recovery.
 No automatic release, change output, general wallet selection, or send
 support on public testnet/mainnet is implemented by this command.
+
+### Check a saved spend without resending it
+
+```sh
+build/scruple-c-wallet pending-status --wallet ./wallet.json --network devnet \
+  --rpc 127.0.0.1:18332 --cookie ./devnet/.cookie --txid "$TXID"
+```
+
+`pending-status` compares the exact signed bytes saved in the wallet with
+the node’s transaction record. For a confirmed result, it fetches the
+**active block by height**, checks its header and body commitment, and
+looks for those exact bytes at the claimed transaction index. A missing,
+pruned or inconsistent record is reported as unknown; confirmed lookups
+require `--txindex`. An unknown result is not evidence that a spend failed.
+The command never transmits the transaction, changes wallet history, or
+releases a reservation.

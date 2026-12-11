@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet_view.h"
 #include "wallet_balance.h"
+#include "wallet_pending_status.h"
 #include "wallet_crypto.h"
 #ifdef XSL_WALLET_ENABLE_WRITE
 #include "wallet_create.h"
@@ -511,12 +512,74 @@ usage:
 }
 #endif
 
+static int pending_status(int argc, char **argv)
+{
+    Passphrase pass = {.path = "./wallet.json"};
+    XslRpcClient client = {NULL, NULL, 10000};
+    const char *id = NULL;
+    XslNetwork network = XSL_DEVNET;
+    unsigned fields = 0;
+    for (int i = 2; i < argc;) {
+        const char *opt = argv[i++];
+        if (i == argc || !argv[i][0]) goto usage;
+        const char *value = argv[i++];
+        unsigned field;
+        if (!strcmp(opt, "--wallet")) { field = 1; pass.path = value; }
+        else if (!strcmp(opt, "--rpc")) { field = 2; client.loopback = value; }
+        else if (!strcmp(opt, "--cookie")) { field = 4; client.cookie_path = value; }
+        else if (!strcmp(opt, "--txid") && xsl_rpc_client_hash(value)) { field = 8; id = value; }
+        else if (!strcmp(opt, "--network")) {
+            field = 16;
+            if (!strcmp(value, "mainnet")) network = XSL_MAINNET;
+            else if (!strcmp(value, "testnet")) network = XSL_TESTNET;
+            else if (!strcmp(value, "devnet")) network = XSL_DEVNET;
+            else goto usage;
+        } else goto usage;
+        if (fields & field) goto usage;
+        fields |= field;
+    }
+    if ((fields & 30) != 30) goto usage;
+    XslPendingObservation obs;
+    XslPendingStatus result = xsl_wallet_pending_status(pass.path, id, network, read_passphrase,
+                                                        &pass, &client, &obs);
+    xsl_wallet_crypto_wipe(pass.line, sizeof pass.line);
+    switch (result) {
+    case XSL_PENDING_STATUS_MEMPOOL:
+        printf("%s: exact signed transaction is in the mempool.\n", id);
+        return fflush(stdout) ? 1 : 0;
+    case XSL_PENDING_STATUS_CONFIRMED:
+        printf("%s: exact signed transaction confirmed at height %" PRIu64 " (%s).\n",
+               id, obs.height, obs.block_hash);
+        return fflush(stdout) ? 1 : 0;
+    case XSL_PENDING_STATUS_UNKNOWN:
+        printf("%s: unknown; the node could not prove its current status. Reservation unchanged.\n", id);
+        return fflush(stdout) ? 1 : 0;
+    case XSL_PENDING_STATUS_MISMATCH:
+        fprintf(stderr, "error: node returned different signed bytes for %s; reservation unchanged\n", id);
+        break;
+    case XSL_PENDING_STATUS_LOCAL_MISSING: fputs("error: no saved pending transaction with that ID\n", stderr); break;
+    case XSL_PENDING_STATUS_BAD_WALLET:
+        fputs(obs.wallet == XSL_WALLET_VIEW_AUTH ? "error: wallet decryption failed\n" :
+              "error: cannot read or validate the saved wallet transaction\n", stderr);
+        break;
+    case XSL_PENDING_STATUS_BAD_REQUEST: fputs("error: invalid request\n", stderr); break;
+    case XSL_PENDING_STATUS_WRONG_NETWORK: fputs("error: RPC node is not on the requested network\n", stderr); break;
+    case XSL_PENDING_STATUS_RPC: fprintf(stderr, "error: %s\n", xsl_rpc_call_error(obs.rpc)); break;
+    }
+    return 1;
+usage:
+    fputs("usage: scruple-c-wallet pending-status [--wallet FILE] --network NETWORK\n"
+          "       --rpc LOOPBACK:PORT --cookie FILE --txid HASH\n", stderr);
+    return 2;
+}
+
 int main(int argc, char **argv)
 {
     Passphrase pass = {.path = "./wallet.json"};
     uint32_t idx = 0;
     int list, network = -1;
     if (argc < 2) goto usage;
+    if (!strcmp(argv[1], "pending-status")) return pending_status(argc, argv);
     if (!strcmp(argv[1], "balance")) return query_wallet(argc, argv, 0);
 #ifdef XSL_WALLET_ENABLE_WRITE
     if (!strcmp(argv[1], "new")) return mutate(argc, argv, 0);

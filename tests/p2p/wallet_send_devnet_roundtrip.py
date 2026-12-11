@@ -66,7 +66,16 @@ def main(rust, native, client):
                 args = [value for key, val in opts.items() for value in ("--" + key, val)]
                 return run(client, "send-devnet", *args, ok=ok)
 
+            def status(txid, endpoint=cp, credential=cookie, network="devnet", ok=True):
+                saved = sender.read_bytes()
+                value = run(client, "pending-status", "--wallet", str(sender), "--network", network,
+                            "--rpc", f"127.0.0.1:{endpoint}", "--cookie", str(credential),
+                            "--txid", txid, ok=ok)
+                assert sender.read_bytes() == saved
+                return value
+
             before = sender.read_bytes()
+            assert "no saved pending transaction" in status("00" * 32, ok=False)
             assert "no matching mature coin" in send(3, ok=False)
             assert "no matching mature coin" in send(1, ok=False, **{"coin-txid": "00" * 32})
             assert "no matching mature coin" in send(1, ok=False, **{"fee-grains": "10001"})
@@ -128,6 +137,10 @@ def main(rust, native, client):
             second = re.search(r"reservation retained for ([0-9a-f]{64})", failure).group(1)
             assert calls == [(method, True) for method in ("info", "utxos", "info", "submit_tx")]
             assert "submission not confirmed" in failure
+            for txid in (first, second):
+                assert "exact signed transaction is in the mempool" in status(txid.upper())
+                assert "unknown" in status(txid, endpoint=rp, credential=ref / ".cookie")
+            assert "not on the requested network" in status(first, network="testnet", ok=False)
 
             payload = json.loads(sender.read_bytes())["wallet"]
             assert payload["pending_spent"] == [dict(height=h, tx_index=0, out_index=0) for h in (1, 2)]
@@ -153,7 +166,52 @@ def main(rust, native, client):
             left = rpc(cp, token, "utxos", addr_hashes=target)
             assert left == rpc(rp, rt, "utxos", addr_hashes=target)
             assert [u["utxo"]["output"]["amount"] for u in left] == [99_990_000, 99_990_000]
-    print("C wallet sent two isolated devnet spends; a lost receipt left its exact transaction reserved.")
+            for txid in (first, second):
+                exact = f"confirmed at height 4 ({block['hash']})"
+                assert exact in status(txid)
+                assert exact in status(txid, endpoint=rp, credential=ref / ".cookie")
+
+            # The get_tx reply alone is not proof of confirmation. Simulate
+            # a different active tip on the follow-up lookup by height, and
+            # separately the same claimed ID with different signed bytes.
+            change = ["block"]
+
+            class Unstable(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    raw = self.rfile.read(int(self.headers["Content-Length"]))
+                    method = json.loads(raw)["method"]
+                    code, obj, _ = request("127.0.0.1", cp, payload=raw,
+                                           token=self.headers["X-Scruple-Cookie"])
+                    if method == "get_block" and change == ["block"]:
+                        obj["result"]["hash"] = "00" * 32
+                    elif method == "get_block" and change == ["body"]:
+                        body = obj["result"]["raw_hex"]
+                        obj["result"]["raw_hex"] = body[:-2] + ("00" if body[-2:] != "00" else "01")
+                    elif method == "get_tx" and change == ["tx"]:
+                        body = obj["result"]["raw_hex"]
+                        obj["result"]["raw_hex"] = body[:-2] + ("00" if body[-2:] != "00" else "01")
+                    result = json.dumps(obj).encode()
+                    self.send_response(code)
+                    self.send_header("Content-Length", str(len(result)))
+                    self.end_headers()
+                    self.wfile.write(result)
+
+                def log_message(self, *args):
+                    pass
+
+            with HTTPServer(("127.0.0.1", 0), Unstable) as listener:
+                thread = Thread(target=listener.serve_forever)
+                thread.start()
+                try:
+                    assert "unknown" in status(first, endpoint=listener.server_port)
+                    change[:] = ["body"]
+                    assert "unknown" in status(first, endpoint=listener.server_port)
+                    change[:] = ["tx"]
+                    assert "different signed bytes" in status(first, endpoint=listener.server_port, ok=False)
+                finally:
+                    listener.shutdown()
+                    thread.join()
+    print("Two C wallet sends confirmed on both nodes; pending status verifies exact bytes and active blocks.")
 
 
 if __name__ == "__main__":
