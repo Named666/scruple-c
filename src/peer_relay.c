@@ -8,24 +8,31 @@
 #include "mempool.h"
 #include "wire_internal.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
-enum { SESSION_MAX = XSL_RELAY_SESSION_MAX, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192 };
+#define IP_SCORE_MAX XSL_PEER_BAN_MAX
+enum { SESSION_MAX = XSL_RELAY_SESSION_MAX, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192, BAN_THRESHOLD = 100 };
 #define STEM_EMBARGO_SECONDS UINT64_C(20)
+#define DEFAULT_BAN_SECONDS UINT64_C(3600)
 
 typedef struct { XslHash txid; uint8_t *bytes; size_t len; uint64_t deadline; } StemEntry;
 typedef struct { uint64_t sender, target; } StemSenderRoute;
 
 struct XslRelayPeer {
     uint64_t id, height;
+    int socket_fd;
+    char ip[46];
     int pipefd[2], hello;
     XslNumericPeer endpoint;
     XslPeerReport report;
@@ -50,6 +57,217 @@ static size_t stem_route_count, stem_route_next;
 static size_t stem_count;
 static XslHash fluffed_txids[FLUFFED_CACHE_MAX];
 static size_t fluffed_count, fluffed_next;
+
+typedef struct { char ip[46]; uint32_t score; int64_t touched_ms; int used, banned; } IpScore;
+typedef struct {
+    char ip[46], reason[XSL_PEER_BAN_REASON_MAX];
+    uint32_t score;
+    uint64_t banned_at, expires_at;
+    int64_t expires_ms;
+    int used;
+} IpBan;
+static IpScore ip_scores[IP_SCORE_MAX];
+static IpBan ip_bans[XSL_PEER_BAN_MAX];
+
+static int64_t mono_ms(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return -1;
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static uint64_t unix_seconds(void)
+{
+    time_t now = time(NULL);
+    return now < 0 ? 0 : (uint64_t)now;
+}
+
+static int canonical_ip(const char *text, char out[46])
+{
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (text && inet_pton(AF_INET, text, &v4) == 1)
+        return inet_ntop(AF_INET, &v4, out, 46) != NULL;
+    if (!text || inet_pton(AF_INET6, text, &v6) != 1) return 0;
+    if (IN6_IS_ADDR_V4MAPPED(&v6)) {
+        memcpy(&v4, &v6.s6_addr[12], sizeof v4);
+        return inet_ntop(AF_INET, &v4, out, 46) != NULL;
+    }
+    return inet_ntop(AF_INET6, &v6, out, 46) != NULL;
+}
+
+static void expire_bans(int64_t now)
+{
+    for (size_t i = 0; i < XSL_PEER_BAN_MAX; ++i) {
+        if (!ip_bans[i].used || ip_bans[i].expires_ms > now) continue;
+        char ip[46];
+        memcpy(ip, ip_bans[i].ip, sizeof ip);
+        ip_bans[i].used = 0;
+        for (size_t j = 0; j < IP_SCORE_MAX; ++j)
+            if (ip_scores[j].used && !strcmp(ip_scores[j].ip, ip)) ip_scores[j].used = 0;
+    }
+}
+
+static size_t score_slot(const char *ip, int64_t now)
+{
+    size_t free_slot = SIZE_MAX, oldest = SIZE_MAX, oldest_unbanned = SIZE_MAX;
+    for (size_t i = 0; i < IP_SCORE_MAX; ++i) {
+        if (ip_scores[i].used && !strcmp(ip_scores[i].ip, ip)) return i;
+        if (!ip_scores[i].used && free_slot == SIZE_MAX) free_slot = i;
+        if (!ip_scores[i].used) continue;
+        if (oldest == SIZE_MAX || ip_scores[i].touched_ms < ip_scores[oldest].touched_ms)
+            oldest = i;
+        if (!ip_scores[i].banned && (oldest_unbanned == SIZE_MAX ||
+            ip_scores[i].touched_ms < ip_scores[oldest_unbanned].touched_ms))
+            oldest_unbanned = i;
+    }
+    size_t slot = free_slot != SIZE_MAX ? free_slot :
+                  (oldest_unbanned != SIZE_MAX ? oldest_unbanned : oldest);
+    if (slot != SIZE_MAX) {
+        memset(&ip_scores[slot], 0, sizeof ip_scores[slot]);
+        memcpy(ip_scores[slot].ip, ip, strlen(ip) + 1);
+        ip_scores[slot].touched_ms = now;
+        ip_scores[slot].used = 1;
+    }
+    return slot;
+}
+
+static size_t ban_slot(const char *ip)
+{
+    size_t free_slot = SIZE_MAX, earliest = SIZE_MAX;
+    for (size_t i = 0; i < XSL_PEER_BAN_MAX; ++i) {
+        if (ip_bans[i].used && !strcmp(ip_bans[i].ip, ip)) return i;
+        if (!ip_bans[i].used && free_slot == SIZE_MAX) free_slot = i;
+        if (ip_bans[i].used && (earliest == SIZE_MAX || ip_bans[i].expires_ms < ip_bans[earliest].expires_ms))
+            earliest = i;
+    }
+    return free_slot != SIZE_MAX ? free_slot : earliest;
+}
+
+static int ban_by_ip(const char *ip)
+{
+    for (size_t i = 0; i < XSL_PEER_BAN_MAX; ++i)
+        if (ip_bans[i].used && !strcmp(ip_bans[i].ip, ip)) return (int)i;
+    return -1;
+}
+
+uint32_t xsl_relay_ip_score(const char *text)
+{
+    char ip[46];
+    if (!canonical_ip(text, ip)) return 0;
+    pthread_mutex_lock(&lock);
+    expire_bans(mono_ms());
+    uint32_t score = 0;
+    for (size_t i = 0; i < IP_SCORE_MAX; ++i)
+        if (ip_scores[i].used && !strcmp(ip_scores[i].ip, ip)) { score = ip_scores[i].score; break; }
+    pthread_mutex_unlock(&lock);
+    return score;
+}
+
+int xsl_relay_ip_banned(const char *text)
+{
+    char ip[46];
+    int64_t now = mono_ms();
+    if (!canonical_ip(text, ip) || now < 0) return 0;
+    pthread_mutex_lock(&lock);
+    expire_bans(now);
+    int banned = ban_by_ip(ip) >= 0;
+    pthread_mutex_unlock(&lock);
+    return banned;
+}
+
+int xsl_relay_penalize_ip(const char *text, uint32_t delta, const char *reason)
+{
+    char ip[46];
+    int64_t now = mono_ms();
+    if (!canonical_ip(text, ip) || now < 0) return 0;
+    pthread_mutex_lock(&lock);
+    expire_bans(now);
+    size_t score_i = score_slot(ip, now);
+    if (score_i == SIZE_MAX) { pthread_mutex_unlock(&lock); return 0; }
+    IpScore *score = &ip_scores[score_i];
+    score->score = UINT32_MAX - score->score < delta ? UINT32_MAX : score->score + delta;
+    score->touched_ms = now;
+    int banned = score->score >= BAN_THRESHOLD;
+    if (banned) {
+        size_t ban_i = ban_slot(ip);
+        if (ban_i != SIZE_MAX) {
+            IpBan *entry = &ip_bans[ban_i];
+            if (entry->used && strcmp(entry->ip, ip)) {
+                for (size_t j = 0; j < IP_SCORE_MAX; ++j)
+                    if (ip_scores[j].used && !strcmp(ip_scores[j].ip, entry->ip))
+                        ip_scores[j].banned = 0;
+            }
+            memset(entry, 0, sizeof *entry);
+            memcpy(entry->ip, ip, strlen(ip) + 1);
+            entry->score = score->score;
+            entry->banned_at = unix_seconds();
+            entry->expires_at = entry->banned_at + DEFAULT_BAN_SECONDS;
+            entry->expires_ms = now + (int64_t)(DEFAULT_BAN_SECONDS * 1000);
+            (void)snprintf(entry->reason, sizeof entry->reason, "%s", reason ? reason : "misbehavior");
+            entry->used = 1;
+            score->banned = 1;
+            for (size_t j = 0; j < SESSION_MAX; ++j)
+                if (peers[j] && !strcmp(peers[j]->ip, ip) && peers[j]->socket_fd >= 0)
+                    (void)shutdown(peers[j]->socket_fd, SHUT_RDWR);
+            fprintf(stderr, "[p2p] banned IP %s for %u seconds (score=%" PRIu32 ", reason=%s)\n",
+                    ip, (unsigned)DEFAULT_BAN_SECONDS, entry->score, entry->reason);
+        } else banned = 0;
+    }
+    pthread_mutex_unlock(&lock);
+    return banned;
+}
+
+static int ban_by_ip_cmp(const void *a, const void *b)
+{
+    return strcmp(((const XslPeerBan *)a)->ip, ((const XslPeerBan *)b)->ip);
+}
+
+size_t xsl_relay_ban_list(XslPeerBan *rows, size_t capacity)
+{
+    int64_t now = mono_ms();
+    uint64_t unix_now = unix_seconds();
+    if (now < 0) return 0;
+    size_t count = 0, copied = 0;
+    pthread_mutex_lock(&lock);
+    expire_bans(now);
+    for (size_t i = 0; i < XSL_PEER_BAN_MAX; ++i) {
+        const IpBan *entry = &ip_bans[i];
+        if (!entry->used) continue;
+        if (rows && copied < capacity) {
+            XslPeerBan *row = &rows[copied++];
+            memset(row, 0, sizeof *row);
+            memcpy(row->ip, entry->ip, sizeof row->ip);
+            row->score = entry->score;
+            memcpy(row->reason, entry->reason, sizeof row->reason);
+            row->banned_at = entry->banned_at;
+            row->expires_at = entry->expires_at;
+            row->remaining_secs = (uint64_t)(entry->expires_ms - now) / 1000;
+            if (entry->expires_at > unix_now && row->remaining_secs > entry->expires_at - unix_now)
+                row->remaining_secs = entry->expires_at - unix_now;
+        }
+        ++count;
+    }
+    pthread_mutex_unlock(&lock);
+    if (rows && copied > 1) qsort(rows, copied, sizeof *rows, ban_by_ip_cmp);
+    return count;
+}
+
+void xsl_relay_set_ip(XslRelayPeer *p, const char *text)
+{
+    char ip[46] = {0};
+    if (!canonical_ip(text, ip)) return;
+    pthread_mutex_lock(&lock);
+    expire_bans(mono_ms());
+    memcpy(p->ip, ip, sizeof p->ip);
+    p->report.misbehavior_score = 0;
+    for (size_t i = 0; i < IP_SCORE_MAX; ++i)
+        if (ip_scores[i].used && !strcmp(ip_scores[i].ip, ip)) {
+            p->report.misbehavior_score = ip_scores[i].score;
+            break;
+        }
+    pthread_mutex_unlock(&lock);
+}
 
 static int wake_peer(XslRelayPeer *p)
 {
@@ -96,7 +314,7 @@ XslRelayPeer *xsl_relay_open(void)
         }
     }
     pthread_mutex_unlock(&lock);
-    if (p->id) return p;
+    if (p->id) { p->socket_fd = -1; return p; }
     xsl_relay_close(p);
     return NULL;
 }
@@ -120,6 +338,13 @@ void xsl_relay_close(XslRelayPeer *p)
 
 uint64_t xsl_relay_id(const XslRelayPeer *p) { return p->id; }
 int xsl_relay_wake_fd(const XslRelayPeer *p) { return p->pipefd[0]; }
+
+void xsl_relay_set_socket(XslRelayPeer *p, int fd)
+{
+    pthread_mutex_lock(&lock);
+    p->socket_fd = fd;
+    pthread_mutex_unlock(&lock);
+}
 
 void xsl_relay_identify(XslRelayPeer *p, const char *address, int outbound, int64_t now)
 {
@@ -160,12 +385,21 @@ size_t xsl_relay_report(XslPeerReport *rows, size_t cap)
 {
     size_t n = 0, copied = 0;
     pthread_mutex_lock(&lock);
+    int64_t now = mono_ms();
+    if (now >= 0) expire_bans(now);
     for (size_t i = 0; i < SESSION_MAX; ++i) {
         const XslRelayPeer *p = peers[i];
         if (!p || !p->report.id) continue;
         if (copied < cap) {
             rows[copied] = p->report;
-            rows[copied++].height = p->height;
+            rows[copied].height = p->height;
+            rows[copied].misbehavior_score = 0;
+            for (size_t j = 0; p->ip[0] && j < IP_SCORE_MAX; ++j)
+                if (ip_scores[j].used && !strcmp(ip_scores[j].ip, p->ip)) {
+                    rows[copied].misbehavior_score = ip_scores[j].score;
+                    break;
+                }
+            ++copied;
         }
         ++n;
     }
