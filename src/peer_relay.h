@@ -14,13 +14,31 @@ XslRelayPeer *xsl_relay_open(void);
 void xsl_relay_close(XslRelayPeer *);
 uint64_t xsl_relay_id(const XslRelayPeer *);
 int xsl_relay_wake_fd(const XslRelayPeer *);
+void xsl_relay_set_socket(XslRelayPeer *, int fd);
 typedef struct {
     uint64_t id, height;
+    uint32_t misbehavior_score;
     int outbound;
     int64_t connected_ms, last_seen_ms, rtt_ms;
     char address[262]; /* Hostname plus port, or bracketed IPv6. */
     char advertised[XSL_P2P_MAX_ADVERTISED_ADDR + 1];
 } XslPeerReport;
+
+enum { XSL_PEER_BAN_MAX = 16384, XSL_PEER_BAN_REASON_MAX = 256 };
+typedef struct {
+    char ip[46];
+    uint32_t score;
+    char reason[XSL_PEER_BAN_REASON_MAX];
+    uint64_t banned_at, expires_at, remaining_secs;
+} XslPeerBan;
+
+/* Rust v0.0.6 policy: score by canonical IP, ban at 100 for one hour.
+ * The bounded score and ban tables are process-local, as in Rust. */
+uint32_t xsl_relay_ip_score(const char *ip);
+int xsl_relay_ip_banned(const char *ip);
+int xsl_relay_penalize_ip(const char *ip, uint32_t delta, const char *reason);
+size_t xsl_relay_ban_list(XslPeerBan *rows, size_t capacity);
+void xsl_relay_set_ip(XslRelayPeer *, const char *ip);
 
 /* Timestamp and copy session metadata while the relay registry owns it. */
 void xsl_relay_identify(XslRelayPeer *, const char *address, int outbound, int64_t now);
