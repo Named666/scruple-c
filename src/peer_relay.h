@@ -26,6 +26,8 @@ typedef struct {
 void xsl_relay_identify(XslRelayPeer *, const char *address, int outbound, int64_t now);
 void xsl_relay_traffic(XslRelayPeer *, int64_t now, int64_t rtt_or_negative);
 void xsl_relay_hello(XslRelayPeer *, uint64_t height, const char *advertised);
+/* Promote only the original session, if it still needs a verified address. */
+int xsl_relay_feeler(uint64_t id, const char *endpoint);
 size_t xsl_relay_report(XslPeerReport *, size_t cap);
 /* Only actual outbound connections are named. A targeted queue insertion
  * does not write the socket or prove the peer adopted the block. */

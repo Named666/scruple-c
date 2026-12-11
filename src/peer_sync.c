@@ -22,7 +22,7 @@ enum {
     REQUESTS_MAX = 24
 };
 
-static int connect_addresses(struct addrinfo *result)
+static int connect_addresses(struct addrinfo *result, int timeout)
 {
     int fd = -1;
     for (const struct addrinfo *ai = result; ai; ai = ai->ai_next) {
@@ -35,7 +35,7 @@ static int connect_addresses(struct addrinfo *result)
                 struct pollfd p = {fd, POLLOUT, 0};
                 int err = 0;
                 socklen_t n = sizeof err;
-                if (poll(&p, 1, 5000) == 1 &&
+                if (poll(&p, 1, timeout) == 1 &&
                     getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 && err == 0)
                     return fd;
             }
@@ -55,7 +55,7 @@ int xsl_peer_connect(const char *address, const char *port)
         hints.ai_socktype = SOCK_STREAM;
         hints.ai_flags = AI_NUMERICSERV;
         if (getaddrinfo(address, port, &hints, &result) != 0) continue;
-        int fd = connect_addresses(result);
+        int fd = connect_addresses(result, 5000);
         freeaddrinfo(result);
         if (fd >= 0) return fd;
     }
@@ -172,6 +172,31 @@ static int transfer(int fd, uint8_t *in, const uint8_t *out, size_t n, int64_t d
         n -= (size_t)done;
     }
     return 1;
+}
+
+/* First frame only, no reciprocal HELLO or opportunistic application data.
+ * Use only a canonical numeric target; getaddrinfo is only a sockaddr codec. */
+int xsl_peer_reachable(const XslNumericPeer *peer, XslNetwork net)
+{
+    struct addrinfo hints = {0}, *resolved = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    if (getaddrinfo(peer->host, peer->port, &hints, &resolved) != 0) return 0;
+    int fd = connect_addresses(resolved, 3000);
+    freeaddrinfo(resolved);
+    if (fd < 0) return 0;
+    int64_t start = now_ms();
+    uint8_t prefix[XSL_P2P_FRAME_HEADER_SIZE];
+    uint8_t payload[XSL_P2P_HELLO_FIXED_SIZE + XSL_P2P_MAX_ADVERTISED_ADDR];
+    XslP2pFrameHeader frame;
+    XslP2pHello hello;
+    int valid = start >= 0 && transfer(fd, prefix, NULL, sizeof prefix, start + 3000) &&
+                xsl_p2p_frame_header_decode(net, prefix, sizeof prefix, &frame) == XSL_P2P_OK &&
+                frame.kind == XSL_P2P_MSG_HELLO && frame.payload_len <= sizeof payload &&
+                transfer(fd, payload, NULL, frame.payload_len, start + 3000) &&
+                xsl_p2p_hello_decode(payload, frame.payload_len, &hello) == XSL_P2P_OK;
+    close(fd);
+    return valid;
 }
 
 static int send_frame(int fd, XslNetwork net, uint8_t kind, const uint8_t *payload, size_t len,

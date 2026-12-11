@@ -53,6 +53,7 @@ int xsl_peer_remote(int fd, XslNumericPeer *);
 /* Rust gossip scope: unprivileged numeric addresses; only a loopback
  * session may announce private or loopback addresses. */
 int xsl_peer_gossip_scope(const XslNumericPeer *target, const XslNumericPeer *source);
+int xsl_peer_reachable(const XslNumericPeer *, XslNetwork);
 XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *, XslNetwork, XslStore *, XslSyncProgress *);
 int xsl_peer_matches_tip(const XslIndexedHeader *, const XslSyncProgress *);
 
