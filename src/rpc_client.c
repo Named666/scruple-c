@@ -1,0 +1,353 @@
+#define _POSIX_C_SOURCE 200809L
+#include "rpc_client.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { HEADER_MAX = 8192, BODY_MAX = 8 * 1024 * 1024, COOKIE_MAX = 512, HASH_MAX = 1000 };
+
+static void wipe(void *buf, size_t n)
+{
+    volatile unsigned char *p = buf;
+    while (n--) *p++ = 0;
+}
+
+static int decimal(const char *p, size_t n, size_t limit, size_t *out)
+{
+    size_t v = 0;
+    if (!n) return 0;
+    while (n--) {
+        unsigned digit = (unsigned char)*p++ - '0';
+        if (digit > 9 || digit > limit || v > (limit - digit) / 10) return 0;
+        v = 10 * v + digit;
+    }
+    *out = v;
+    return 1;
+}
+
+static int endpoint(const char *text, struct sockaddr_storage *sock, socklen_t *len)
+{
+    if (!text) return 0;
+    const char *colon = strrchr(text, ':');
+    size_t port;
+    if (!colon || !decimal(colon + 1, strlen(colon + 1), 65535, &port) || !port ||
+        strlen(colon + 1) > 5) return 0;
+    size_t n = (size_t)(colon - text);
+    char host[INET6_ADDRSTRLEN];
+    memset(sock, 0, sizeof *sock);
+    if (*text == '[') {
+        if (n < 3 || n - 2 >= sizeof host || colon[-1] != ']') return 0;
+        memcpy(host, text + 1, n - 2);
+        host[n - 2] = 0;
+        struct sockaddr_in6 address = {0};
+        if (inet_pton(AF_INET6, host, &address.sin6_addr) != 1 ||
+            !IN6_IS_ADDR_LOOPBACK(&address.sin6_addr)) return 0;
+        address.sin6_family = AF_INET6;
+        address.sin6_port = htons((uint16_t)port);
+        memcpy(sock, &address, sizeof address);
+        *len = sizeof address;
+    } else {
+        if (!n || n >= sizeof host) return 0;
+        memcpy(host, text, n);
+        host[n] = 0;
+        struct sockaddr_in address = {0};
+        if (inet_pton(AF_INET, host, &address.sin_addr) != 1 ||
+            ntohl(address.sin_addr.s_addr) >> 24 != 127) return 0;
+        address.sin_family = AF_INET;
+        address.sin_port = htons((uint16_t)port);
+        memcpy(sock, &address, sizeof address);
+        *len = sizeof address;
+    }
+    return 1;
+}
+
+static int cookie(const char *path, char value[static COOKIE_MAX + 1])
+{
+    if (!path) return 0;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    char buf[COOKIE_MAX + 3];
+    size_t n = 0;
+    int ok = 0;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & 0777) != 0600 || st.st_size < 32 ||
+        (uintmax_t)st.st_size >= sizeof buf) goto done;
+    while (n < sizeof buf) {
+        ssize_t got = read(fd, buf + n, sizeof buf - n);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) goto done;
+        if (!got) break;
+        n += (size_t)got;
+    }
+    if (n == sizeof buf) goto done;
+    while (n && (buf[n-1] == '\n' || buf[n-1] == '\r')) --n;
+    if (n < 32 || n > COOKIE_MAX) goto done;
+    for (size_t i = 0; i < n; ++i) if (buf[i] < '!' || buf[i] > '~') goto done;
+    memcpy(value, buf, n);
+    value[n] = 0;
+    ok = 1;
+done:
+    close(fd);
+    wipe(buf, sizeof buf);
+    return ok;
+}
+
+static int64_t now_ms(void)
+{
+    struct timespec now;
+    return clock_gettime(CLOCK_MONOTONIC, &now) ? -1 :
+           (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int wait_socket(int fd, short events, int64_t deadline)
+{
+    for (;;) {
+        int64_t now = now_ms();
+        if (now < 0) { errno = EIO; return 0; }
+        if (now >= deadline) { errno = ETIMEDOUT; return 0; }
+        struct pollfd p = {fd, events, 0};
+        int ready = poll(&p, 1, (int)(deadline - now));
+        if (ready > 0) return 1;
+        if (!ready) { errno = ETIMEDOUT; return 0; }
+        if (errno != EINTR) return 0;
+    }
+}
+
+static int connect_local(const struct sockaddr_storage *peer, socklen_t len, int64_t until)
+{
+    int fd = socket(peer->ss_family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+#ifdef SO_NOSIGPIPE
+    int suppress = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &suppress, sizeof suppress)) goto failed;
+#endif
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) goto failed;
+    if (!connect(fd, (const struct sockaddr *)peer, len)) return fd;
+    if (errno != EINPROGRESS && errno != EINTR) goto failed;
+    if (!wait_socket(fd, POLLOUT, until)) goto failed;
+    int error;
+    socklen_t size = sizeof error;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size)) goto failed;
+    if (!error) return fd;
+    errno = error;
+failed:
+    error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+static int send_bytes(int fd, const char *bytes, size_t size, int64_t until)
+{
+    while (size) {
+        if (!wait_socket(fd, POLLOUT, until)) return 0;
+        int flags = 0;
+#ifdef MSG_NOSIGNAL
+        flags = MSG_NOSIGNAL;
+#endif
+        ssize_t n = send(fd, bytes, size, flags);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (n <= 0) return 0;
+        bytes += n;
+        size -= (size_t)n;
+    }
+    return 1;
+}
+
+static ssize_t receive(int fd, void *buf, size_t size, int64_t until)
+{
+    for (;;) {
+        if (!wait_socket(fd, POLLIN, until)) return -1;
+        ssize_t n = recv(fd, buf, size, 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return n;
+    }
+}
+
+static const char *crlf(const char *p, const char *end)
+{
+    for (; end - p > 1; ++p)
+        if (p[0] == '\r' && p[1] == '\n') return p;
+    return NULL;
+}
+
+static int parse_headers(const char *p, const char *end, size_t *status, size_t *length)
+{
+    const char *line = crlf(p, end);
+    if (!line || line - p < 12 || memcmp(p, "HTTP/1.", 7) ||
+        (p[7] != '0' && p[7] != '1') || p[8] != ' ' ||
+        !decimal(p + 9, 3, 599, status) || *status < 100 ||
+        (line - p != 12 && p[12] != ' ')) return 0;
+    int found = 0;
+    for (p = line + 2; (line = crlf(p, end)) && line != p; p = line + 2) {
+        const char *colon = memchr(p, ':', (size_t)(line - p));
+        if (!colon || colon == p) return 0;
+        for (const char *c = p; c < colon; ++c)
+            if ((unsigned char)*c <= ' ' || (unsigned char)*c >= 127) return 0;
+        size_t field = (size_t)(colon - p);
+        if (field == 17 && !strncasecmp(p, "Transfer-Encoding", field)) return 0;
+        if (field == 14 && !strncasecmp(p, "Content-Length", field)) {
+            const char *start = colon + 1, *stop = line;
+            while (start < stop && (*start == ' ' || *start == '\t')) ++start;
+            while (stop > start && (stop[-1] == ' ' || stop[-1] == '\t')) --stop;
+            if (found++ || !decimal(start, (size_t)(stop - start), BODY_MAX, length)) return 0;
+        }
+    }
+    return found && line && line + 2 == end;
+}
+
+static XslRpcCallResult response(int fd, int64_t until, XslRpcReadMethod method, XslRpcAnswer *out)
+{
+    char header[HEADER_MAX];
+    size_t used = 0, boundary = 0, status = 0, length = 0;
+    while (used < sizeof header && !boundary) {
+        ssize_t got = receive(fd, header + used, sizeof header - used, until);
+        if (got < 0 && errno == ETIMEDOUT) return XSL_RPC_CALL_TIMEOUT;
+        if (got <= 0) return XSL_RPC_CALL_RESPONSE;
+        size_t previous = used;
+        used += (size_t)got;
+        for (size_t i = previous > 3 ? previous - 3 : 0; i + 4 <= used; ++i)
+            if (!memcmp(header + i, "\r\n\r\n", 4)) { boundary = i + 4; break; }
+    }
+    if (!boundary || !parse_headers(header, header + boundary, &status, &length) ||
+        used - boundary > length) return XSL_RPC_CALL_RESPONSE;
+    if (status == 401) return XSL_RPC_CALL_AUTH;
+    if (status != 200) return XSL_RPC_CALL_REJECTED;
+    if (!length) return XSL_RPC_CALL_RESPONSE;
+    out->body = malloc(length);
+    if (!out->body) return XSL_RPC_CALL_RESPONSE;
+    size_t already = used - boundary;
+    memcpy(out->body, header + boundary, already);
+    while (already < length) {
+        ssize_t got = receive(fd, out->body + already, length - already, until);
+        if (got < 0 && errno == ETIMEDOUT) return XSL_RPC_CALL_TIMEOUT;
+        if (got <= 0) return XSL_RPC_CALL_RESPONSE;
+        already += (size_t)got;
+    }
+    static const char *const names[] = {"ok", "result", "error"};
+    XslJsonView root, f[3];
+    int ok;
+    if (!xsl_json_object(out->body, length, &root) || !xsl_json_fields(root, names, f, 3) ||
+        !xsl_json_bool(f[0], &ok)) return XSL_RPC_CALL_RESPONSE;
+    if (!ok) return XSL_RPC_CALL_REJECTED;
+    unsigned char expected = (method == XSL_RPC_READ_INFO || method == XSL_RPC_READ_BLOCK_HEIGHT) ? '{' : '[';
+    if (!f[1].start || *f[1].start != expected) return XSL_RPC_CALL_RESPONSE;
+    out->result = f[1];
+    return XSL_RPC_CALL_OK;
+}
+
+int xsl_rpc_client_hash(const char *s)
+{
+    return s && strlen(s) == 64 &&
+           strspn(s, "0123456789abcdefABCDEF") == 64;
+}
+
+static char *request(XslRpcReadMethod method, uint64_t height, const char *const hashes[],
+                     size_t count, size_t *size)
+{
+    if (count > HASH_MAX || (count && !hashes)) return NULL;
+    size_t capacity = 128 + 68 * count;
+    char *body = malloc(capacity);
+    if (!body) return NULL;
+    int n;
+    if (method == XSL_RPC_READ_INFO && !count)
+        n = snprintf(body, capacity, "{\"method\":\"info\",\"params\":{}}");
+    else if (method == XSL_RPC_READ_BLOCK_HEIGHT && !count)
+        n = snprintf(body, capacity, "{\"method\":\"get_block\",\"params\":{\"height\":%" PRIu64 "}}", height);
+    else if (method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS) {
+        n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{\"addr_hashes\":[",
+                     method == XSL_RPC_READ_SEEN ? "seen_addresses" : "utxos");
+        if (n < 0 || (size_t)n >= capacity) goto invalid;
+        for (size_t i = 0; i < count; ++i) {
+            if (!xsl_rpc_client_hash(hashes[i])) goto invalid;
+            if (i) body[n++] = ',';
+            body[n++] = '"';
+            memcpy(body + n, hashes[i], 64);
+            n += 64;
+            body[n++] = '"';
+        }
+        memcpy(body + n, "]}}", 3);
+        n += 3;
+    } else goto invalid;
+    if (n < 0 || (size_t)n >= capacity) goto invalid;
+    *size = (size_t)n;
+    return body;
+invalid:
+    free(body);
+    return NULL;
+}
+
+XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *client, XslRpcReadMethod method,
+                                     uint64_t height, const char *const hashes[], size_t count,
+                                     XslRpcAnswer *answer)
+{
+    *answer = (XslRpcAnswer){0};
+    struct sockaddr_storage peer;
+    socklen_t len;
+    if (!client || client->timeout_ms < 1 || client->timeout_ms > 60000 ||
+        !endpoint(client->loopback, &peer, &len)) return XSL_RPC_CALL_INVALID;
+    size_t body_len;
+    char *body = request(method, height, hashes, count, &body_len);
+    if (!body) return XSL_RPC_CALL_INVALID;
+    char token[COOKIE_MAX + 1] = {0}, header[1024] = {0};
+    XslRpcCallResult result = XSL_RPC_CALL_COOKIE;
+    if (!cookie(client->cookie_path, token)) goto done;
+    int n = snprintf(header, sizeof header,
+                     "POST / HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n"
+                     "X-Scruple-Cookie: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                     client->loopback, token, body_len);
+    result = XSL_RPC_CALL_INVALID;
+    if (n <= 0 || (size_t)n >= sizeof header) goto done;
+    int64_t now = now_ms();
+    result = XSL_RPC_CALL_UNREACHABLE;
+    if (now < 0) goto done;
+    int64_t until = now + client->timeout_ms;
+    int fd = connect_local(&peer, len, until);
+    if (fd < 0) {
+        if (errno == ETIMEDOUT) result = XSL_RPC_CALL_TIMEOUT;
+        goto done;
+    }
+    if (send_bytes(fd, header, (size_t)n, until) && send_bytes(fd, body, body_len, until))
+        result = response(fd, until, method, answer);
+    else if (errno == ETIMEDOUT) result = XSL_RPC_CALL_TIMEOUT;
+    close(fd);
+done:
+    if (result != XSL_RPC_CALL_OK) xsl_rpc_answer_free(answer);
+    wipe(token, sizeof token);
+    wipe(header, sizeof header);
+    free(body);
+    return result;
+}
+
+void xsl_rpc_answer_free(XslRpcAnswer *answer)
+{
+    free(answer->body);
+    *answer = (XslRpcAnswer){0};
+}
+
+const char *xsl_rpc_call_error(XslRpcCallResult result)
+{
+    switch (result) {
+    case XSL_RPC_CALL_OK: return "";
+    case XSL_RPC_CALL_INVALID: return "invalid request (use a numeric loopback endpoint)";
+    case XSL_RPC_CALL_COOKIE: return "unreadable or unsafe RPC cookie file";
+    case XSL_RPC_CALL_UNREACHABLE: return "could not reach the local RPC server";
+    case XSL_RPC_CALL_TIMEOUT: return "local RPC request timed out";
+    case XSL_RPC_CALL_AUTH: return "RPC authentication failed";
+    case XSL_RPC_CALL_RESPONSE: return "invalid or oversized RPC response";
+    case XSL_RPC_CALL_REJECTED: return "local RPC server rejected the request";
+    }
+    return "local RPC failed";
+}

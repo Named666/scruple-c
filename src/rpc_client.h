@@ -1,0 +1,33 @@
+#ifndef XSL_RPC_CLIENT_H
+#define XSL_RPC_CLIENT_H
+#include "json_view.h"
+
+typedef enum {
+    XSL_RPC_READ_INFO, XSL_RPC_READ_BLOCK_HEIGHT, XSL_RPC_READ_SEEN, XSL_RPC_READ_UTXOS
+} XslRpcReadMethod;
+
+typedef struct {
+    const char *loopback;    /* Numeric 127/8:PORT or [::1]:PORT. */
+    const char *cookie_path; /* Private, owned, mode-0600 regular file. */
+    int timeout_ms;          /* End-to-end network deadline, 1..60000. */
+} XslRpcClient;
+
+typedef struct {
+    unsigned char *body; /* Owns result storage; discard with xsl_rpc_answer_free. */
+    XslJsonView result;
+} XslRpcAnswer;
+
+typedef enum {
+    XSL_RPC_CALL_OK, XSL_RPC_CALL_INVALID, XSL_RPC_CALL_COOKIE,
+    XSL_RPC_CALL_UNREACHABLE, XSL_RPC_CALL_TIMEOUT, XSL_RPC_CALL_AUTH,
+    XSL_RPC_CALL_RESPONSE, XSL_RPC_CALL_REJECTED
+} XslRpcCallResult;
+
+/* No arbitrary method/params. Hashes are required only for the wallet queries
+ * (0..1000 entries of 64 hex characters); height selects the active chain. */
+XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *, XslRpcReadMethod, uint64_t height,
+                                     const char *const hashes[], size_t count, XslRpcAnswer *);
+void xsl_rpc_answer_free(XslRpcAnswer *);
+const char *xsl_rpc_call_error(XslRpcCallResult);
+int xsl_rpc_client_hash(const char *);
+#endif
