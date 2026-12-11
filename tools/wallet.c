@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet_view.h"
+#include "wallet_balance.h"
 #include "wallet_crypto.h"
 #ifdef XSL_WALLET_ENABLE_WRITE
 #include "wallet_create.h"
@@ -303,12 +304,92 @@ usage:
 }
 #endif
 
+static void print_balance_row(const char *label, uint64_t grains)
+{
+    printf("%s℈%" PRIu64 ".%08" PRIu64 " XSL (%" PRIu64 " grains",
+           label, grains / 100000000, grains % 100000000, grains);
+}
+
+static int balance(int argc, char **argv)
+{
+    Passphrase pass = {.path = "./wallet.json"};
+    const char *rpc = NULL, *cookie = NULL, *data_dir = "./data";
+    int testnet = 0;
+    unsigned seen = 0;
+    for (int i = 2; i < argc;) {
+        const char *opt = argv[i++];
+        if (i == argc || !argv[i][0]) goto usage;
+        const char *v = argv[i++];
+        unsigned flag;
+        if (!strcmp(opt, "--wallet")) { flag = 1; pass.path = v; }
+        else if (!strcmp(opt, "--passphrase")) { flag = 2; pass.explicit = v; }
+        else if (!strcmp(opt, "--rpc")) { flag = 4; rpc = v; }
+        else if (!strcmp(opt, "--cookie") || !strcmp(opt, "--rpc-cookie")) { flag = 8; cookie = v; }
+        else if (!strcmp(opt, "--data-dir")) { flag = 16; data_dir = v; }
+        else if (!strcmp(opt, "--network")) {
+            flag = 32;
+            testnet = !strcmp(v, "testnet");
+            if (!testnet && strcmp(v, "mainnet") && strcmp(v, "devnet")) goto usage;
+        } else goto usage;
+        if (seen & flag) goto usage;
+        seen |= flag;
+    }
+    if (!rpc) rpc = testnet ? "127.0.0.1:28332" : "127.0.0.1:18332";
+    char *auto_cookie = NULL;
+    if (!cookie) {
+        size_t n = strlen(data_dir);
+        if (n > SIZE_MAX - sizeof "/.cookie" || !(auto_cookie = malloc(n + sizeof "/.cookie"))) {
+            fputs("error: cannot build RPC cookie path\n", stderr);
+            return 1;
+        }
+        memcpy(auto_cookie, data_dir, n);
+        memcpy(auto_cookie + n, "/.cookie", sizeof "/.cookie");
+        cookie = auto_cookie;
+    }
+    const XslRpcClient client = {rpc, cookie, 10000};
+    XslWalletBalance b;
+    XslWalletBalanceResult result = xsl_wallet_balance(pass.path, read_passphrase, &pass, &client, &b);
+    free(auto_cookie);
+    xsl_wallet_crypto_wipe(pass.line, sizeof pass.line);
+    switch (result) {
+    case XSL_WALLET_BALANCE_OK:
+        print_balance_row("spendable: ", b.spendable);
+        printf(", %zu UTXOs)\n", b.spendable_count);
+        if (b.immature) { print_balance_row("immature:  ", b.immature); puts(")"); }
+        if (b.frozen) { print_balance_row("frozen:    ", b.frozen); puts(")"); }
+        if (b.pending) {
+            print_balance_row("pending:   ", b.pending);
+            puts(" locked in unconfirmed outgoing tx)");
+        }
+        return fflush(stdout) ? 1 : 0;
+    case XSL_WALLET_BALANCE_EMPTY:
+        puts("Wallet has no addresses yet.");
+        return fflush(stdout) ? 1 : 0;
+    case XSL_WALLET_BALANCE_LOAD:
+        if (b.wallet_error == XSL_WALLET_VIEW_AUTH) fputs("error: wallet decryption failed\n", stderr);
+        else if (b.wallet_error == XSL_WALLET_VIEW_INVALID)
+            fputs("error: invalid or unsupported wallet file\n", stderr);
+        else fputs("error: cannot read wallet file\n", stderr);
+        break;
+    case XSL_WALLET_BALANCE_INVALID: fputs("error: invalid or unsupported wallet file\n", stderr); break;
+    case XSL_WALLET_BALANCE_RPC: fprintf(stderr, "error: %s\n", xsl_rpc_call_error(b.rpc_error)); break;
+    case XSL_WALLET_BALANCE_RESPONSE: fputs("error: invalid UTXO response\n", stderr); break;
+    case XSL_WALLET_BALANCE_RESOURCES: fputs("error: balance resource limit exceeded\n", stderr); break;
+    }
+    return 1;
+usage:
+    fputs("usage: scruple-c-wallet balance [--wallet FILE] [--rpc LOOPBACK:PORT]\n"
+          "       [--network NETWORK] [--data-dir DIR] [--cookie FILE]\n", stderr);
+    return 2;
+}
+
 int main(int argc, char **argv)
 {
     Passphrase pass = {.path = "./wallet.json"};
     uint32_t idx = 0;
     int list, network = -1;
     if (argc < 2) goto usage;
+    if (!strcmp(argv[1], "balance")) return balance(argc, argv);
 #ifdef XSL_WALLET_ENABLE_WRITE
     if (!strcmp(argv[1], "new")) return mutate(argc, argv, 0);
     if (!strcmp(argv[1], "recover")) return mutate(argc, argv, 1);
@@ -360,6 +441,7 @@ int main(int argc, char **argv)
 usage:
     fputs("usage: scruple-c-wallet list [--wallet FILE] [--network NETWORK]\n"
           "       scruple-c-wallet pubkey [--wallet FILE] [--index N]\n"
+          "       scruple-c-wallet balance [--wallet FILE] [--rpc LOOPBACK:PORT]\n"
           "Encrypted wallets use SCRUPLE_PASSPHRASE or an echo-free terminal prompt.\n",
           stderr);
     return 2;

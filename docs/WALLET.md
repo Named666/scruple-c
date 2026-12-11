@@ -2,7 +2,7 @@
 
 Build with `./nob wallet`. Encrypted wallets need OpenSSL 3.2+ or
 `WALLET_LIBARGON2=1 ./nob wallet` with the libargon2 development library.
-There is no Rust runtime, node, or RPC dependency for these commands.
+There is no Rust runtime, node, or RPC dependency for `list` and `pubkey`.
 
 ```sh
 build/scruple-c-wallet list --wallet ./wallet.json --network testnet
@@ -21,15 +21,31 @@ It checks key/address commitments and HD seed/entropy consistency; it does
 not validate unused vault and wallet lifecycle fields or normalize HD counters.
 The reader requires a regular file no larger than 32 MiB; malformed
 key/transaction display data and non-printable status text are not emitted.
-Signing transactions, wallet RPC workflows and native
-multisig management remain separate milestones.
+Signing transactions, rescan and native multisig management remain separate milestones.
+
+## Check a wallet balance
+
+```sh
+build/scruple-c-wallet balance --wallet ./wallet.json --network testnet \
+  --data-dir ./c-testnet
+```
+
+`balance` uses an authenticated [local RPC connection](RPC.md#native-read-only-client)
+against either C or Rust. Use `--rpc 127.0.0.1:PORT` for an explicit port and
+`--cookie FILE` to override the node directory’s private cookie. It sends only
+address commitments, batches requests at 1,000 hashes, deduplicates outpoints,
+and formats spendable, immature, frozen and pending outgoing amounts like the
+pinned Rust CLI. Like Rust, multiple RPC batches are not a single chain snapshot.
+C classifies pending locks from the live inputs without saving reconciliation
+changes to the wallet. It reports errors rather than partial totals if any call
+fails or a response limit is exceeded (8 MiB per reply, 250,000 UTXO rows in total).
 
 ## Create or recover a wallet
 
 Build `./nob wallet-write` (use `WALLET_LIBARGON2=1` if needed) with the
 [pinned SQIsign signing build](CRYPTO.md). Set its `SQISIGN_INCLUDE_DIR`
 and `SQISIGN_LIBRARY`. The resulting `build/scruple-c-wallet` supports
-both read-only commands and the following fresh-wallet operations:
+all read-only commands and the following fresh-wallet operations:
 
 ```sh
 build/scruple-c-wallet new --wallet ./private-wallet/wallet.json --encrypt

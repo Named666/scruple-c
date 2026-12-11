@@ -10,6 +10,10 @@ int xsl_json_fields(XslJsonView, const char *const names[], XslJsonView fields[]
 typedef struct { const unsigned char *p, *end; } XslJsonArray;
 int xsl_json_array(XslJsonView, XslJsonArray *);
 int xsl_json_next(XslJsonArray *, XslJsonView *);
+/* Iterate validated object members. Keys are borrowed JSON string spans. */
+typedef struct { const unsigned char *p, *end; } XslJsonMembers;
+int xsl_json_members(XslJsonView, XslJsonMembers *);
+int xsl_json_member_next(XslJsonMembers *, XslJsonView *key, XslJsonView *value);
 int xsl_json_uint(XslJsonView, uint64_t *);
 int xsl_json_bool(XslJsonView, int *);
 int xsl_json_null(XslJsonView);
