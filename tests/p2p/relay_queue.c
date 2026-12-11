@@ -97,29 +97,36 @@ int main(void)
     xsl_relay_tx_free(&relayed[0]);
     assert(!awake(ahead) && !awake(behind));
 
+    /* One eligible outbound; the other outbound has not sent HELLO. */
+    xsl_relay_identify(ahead, "127.0.0.1:20001", 1, 0);
+    xsl_relay_identify(not_ready, "127.0.0.1:20002", 1, 0);
     /* Isolate route selection from the random continuation decision. */
     transaction[1] = 2; /* A distinct transaction, not already fluffed. */
     xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction,
                  sizeof transaction, 0);
     size_t ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
     size_t behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
-    assert(ahead_count + behind_count == 1);
-    XslRelayPeer *stem_peer = ahead_count ? ahead : behind;
+    assert(ahead_count == 1 && behind_count == 0);
     assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
     xsl_relay_tx_free(&relayed[0]);
     assert(!awake(ahead) && !awake(behind));
 
-    /* Rust retains the same mapping when this same sender is the epoch peer. */
-    transaction[1] = 3;
-    xsl_relay_tx(xsl_relay_id(source), XSL_P2P_MSG_TX_STEM, transaction,
-                 sizeof transaction, 0);
-    ahead_count = xsl_relay_take_txs(ahead, relayed, XSL_RELAY_TX_QUEUE);
-    behind_count = xsl_relay_take_txs(behind, relayed, XSL_RELAY_TX_QUEUE);
-    assert(ahead_count + behind_count == 1);
-    assert((ahead_count ? ahead : behind) == stem_peer);
-    assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
-    xsl_relay_tx_free(&relayed[0]);
-    assert(!awake(ahead) && !awake(behind));
+    /* If the sender is the only outbound and the epoch peer, pick a ready
+     * inbound instead and remember that fallback for the same sender. */
+    XslRelayPeer *fallback = NULL;
+    for (uint8_t i = 3; i <= 4; ++i) {
+        transaction[1] = i;
+        xsl_relay_tx(xsl_relay_id(ahead), XSL_P2P_MSG_TX_STEM, transaction,
+                     sizeof transaction, 0);
+        int at_source = awake(source), at_behind = awake(behind);
+        assert(at_source + at_behind == 1 && !awake(ahead) && !awake(not_ready));
+        XslRelayPeer *recipient = at_source ? source : behind;
+        assert(!fallback || fallback == recipient);
+        fallback = recipient;
+        assert(xsl_relay_take_txs(recipient, relayed, XSL_RELAY_TX_QUEUE) == 1);
+        assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
+        xsl_relay_tx_free(&relayed[0]);
+    }
     xsl_relay_close(source);
     xsl_relay_close(ahead);
     xsl_relay_close(behind);

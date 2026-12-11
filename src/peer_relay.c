@@ -425,9 +425,14 @@ static int ready_peer_index(uint64_t id)
 static size_t random_peer_index(uint64_t exclude)
 {
     size_t candidates[SESSION_MAX], count = 0;
-    for (size_t i = 0; i < SESSION_MAX; ++i) {
-        XslRelayPeer *p = peers[i];
-        if (p && p->hello && p->id != exclude) candidates[count++] = i;
+    /* Rust chooses an outbound stem whenever one is eligible. Keep the
+     * epoch and per-sender route stable once chosen. */
+    for (int prefer_outbound = 1; !count && prefer_outbound >= 0; --prefer_outbound) {
+        for (size_t i = 0; i < SESSION_MAX; ++i) {
+            XslRelayPeer *p = peers[i];
+            if (p && p->hello && p->id != exclude && (!prefer_outbound || p->report.outbound))
+                candidates[count++] = i;
+        }
     }
     if (!count) return SIZE_MAX;
     uint64_t choice;
