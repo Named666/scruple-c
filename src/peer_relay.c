@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
@@ -27,6 +28,7 @@ struct XslRelayPeer {
     uint64_t id, height;
     int pipefd[2], hello;
     XslNumericPeer endpoint;
+    XslPeerReport report;
     XslHash queued[XSL_RELAY_QUEUE];
     size_t count;
     XslRelayTx tx_queued[XSL_RELAY_TX_QUEUE];
@@ -119,12 +121,57 @@ void xsl_relay_close(XslRelayPeer *p)
 uint64_t xsl_relay_id(const XslRelayPeer *p) { return p->id; }
 int xsl_relay_wake_fd(const XslRelayPeer *p) { return p->pipefd[0]; }
 
-void xsl_relay_hello(XslRelayPeer *p, uint64_t height)
+void xsl_relay_identify(XslRelayPeer *p, const char *address, int outbound, int64_t now)
 {
     pthread_mutex_lock(&lock);
+    p->report.id = p->id;
+    p->report.outbound = outbound;
+    p->report.connected_ms = p->report.last_seen_ms = now;
+    p->report.rtt_ms = -1;
+    (void)snprintf(p->report.address, sizeof p->report.address, "%s", address);
+    pthread_mutex_unlock(&lock);
+}
+
+void xsl_relay_traffic(XslRelayPeer *p, int64_t now, int64_t rtt)
+{
+    pthread_mutex_lock(&lock);
+    p->report.last_seen_ms = now;
+    if (rtt >= 0) p->report.rtt_ms = rtt;
+    pthread_mutex_unlock(&lock);
+}
+
+void xsl_relay_hello(XslRelayPeer *p, uint64_t height, const char *advertised)
+{
+    pthread_mutex_lock(&lock);
+    if (!p->hello && advertised && *advertised)
+        (void)snprintf(p->report.advertised, sizeof p->report.advertised, "%s", advertised);
     p->hello = 1;
     if (p->height < height) p->height = height;
     pthread_mutex_unlock(&lock);
+}
+
+static int peer_by_id(const void *a, const void *b)
+{
+    uint64_t x = ((const XslPeerReport *)a)->id, y = ((const XslPeerReport *)b)->id;
+    return (x > y) - (x < y);
+}
+
+size_t xsl_relay_report(XslPeerReport *rows, size_t cap)
+{
+    size_t n = 0, copied = 0;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < SESSION_MAX; ++i) {
+        const XslRelayPeer *p = peers[i];
+        if (!p || !p->report.id) continue;
+        if (copied < cap) {
+            rows[copied] = p->report;
+            rows[copied++].height = p->height;
+        }
+        ++n;
+    }
+    pthread_mutex_unlock(&lock);
+    if (copied > 1) qsort(rows, copied, sizeof *rows, peer_by_id);
+    return n;
 }
 
 void xsl_relay_seen(XslRelayPeer *p, uint64_t height)

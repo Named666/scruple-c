@@ -6,6 +6,7 @@
 
 typedef struct XslRpc XslRpc;
 typedef size_t (*XslRpcPeerCount)(void);
+typedef const char *(*XslRpcAddPeer)(void *, XslStore *, const char *, char error[256]);
 typedef size_t (*XslRpcReadProofs)(XslDsProofSummary *, size_t);
 typedef int (*XslRpcReadPool)(XslStore *, uint64_t, XslMempoolSummary **, size_t *, size_t *);
 typedef int (*XslRpcReadTx)(const XslHash, XslMempoolSnapshot *);
@@ -35,7 +36,7 @@ typedef size_t (*XslRpcTemplate)(XslNetwork, XslStore *, const XslIndexedHeader 
 XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const char *port,
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcReadProofs, XslRpcSubmitTx,
                       XslRpcSubmitBlock, XslRpcSubmitBump, XslRpcTemplate, XslRpcSeenPool, XslRpcPoolHistory,
-                      char bound_port[6]);
+                      XslRpcAddPeer, void *peer_context, char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 
 #endif

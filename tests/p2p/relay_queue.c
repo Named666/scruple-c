@@ -16,9 +16,9 @@ int main(void)
     XslRelayPeer *source = xsl_relay_open(), *ahead = xsl_relay_open();
     XslRelayPeer *behind = xsl_relay_open(), *not_ready = xsl_relay_open();
     assert(source && ahead && behind && not_ready);
-    xsl_relay_hello(source, 1);
-    xsl_relay_hello(ahead, 1);
-    xsl_relay_hello(behind, 0);
+    xsl_relay_hello(source, 1, NULL);
+    xsl_relay_hello(ahead, 1, NULL);
+    xsl_relay_hello(behind, 0, NULL);
     XslIndexedHeader tip = {0};
     tip.height = 17;
     for (size_t i = 0; i <= XSL_RELAY_QUEUE; ++i) {
