@@ -208,7 +208,8 @@ static int parse_headers(const char *p, const char *end, size_t *status, size_t 
     return found && line && line + 2 == end;
 }
 
-static XslRpcCallResult response(int fd, int64_t until, XslRpcReadMethod method, XslRpcAnswer *out)
+static XslRpcCallResult response(int fd, int64_t until, unsigned char expected,
+                                 int submitting, XslRpcAnswer *out)
 {
     char header[HEADER_MAX];
     size_t used = 0, boundary = 0, status = 0, length = 0;
@@ -224,7 +225,7 @@ static XslRpcCallResult response(int fd, int64_t until, XslRpcReadMethod method,
     if (!boundary || !parse_headers(header, header + boundary, &status, &length) ||
         used - boundary > length) return XSL_RPC_CALL_RESPONSE;
     if (status == 401) return XSL_RPC_CALL_AUTH;
-    if (status != 200) return XSL_RPC_CALL_REJECTED;
+    if (status != 200) return submitting ? XSL_RPC_CALL_RESPONSE : XSL_RPC_CALL_REJECTED;
     if (!length) return XSL_RPC_CALL_RESPONSE;
     out->body = malloc(length);
     if (!out->body) return XSL_RPC_CALL_RESPONSE;
@@ -241,8 +242,8 @@ static XslRpcCallResult response(int fd, int64_t until, XslRpcReadMethod method,
     int ok;
     if (!xsl_json_object(out->body, length, &root) || !xsl_json_fields(root, names, f, 3) ||
         !xsl_json_bool(f[0], &ok)) return XSL_RPC_CALL_RESPONSE;
-    if (!ok) return XSL_RPC_CALL_REJECTED;
-    unsigned char expected = (method == XSL_RPC_READ_INFO || method == XSL_RPC_READ_BLOCK_HEIGHT) ? '{' : '[';
+    if (!ok) return !submitting || xsl_rpc_json_text(&f[2], NULL, 0, NULL)
+                   ? XSL_RPC_CALL_REJECTED : XSL_RPC_CALL_RESPONSE;
     if (!f[1].start || *f[1].start != expected) return XSL_RPC_CALL_RESPONSE;
     out->result = f[1];
     return XSL_RPC_CALL_OK;
@@ -289,18 +290,15 @@ invalid:
     return NULL;
 }
 
-XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *client, XslRpcReadMethod method,
-                                     uint64_t height, const char *const hashes[], size_t count,
-                                     XslRpcAnswer *answer)
+static XslRpcCallResult exchange(const XslRpcClient *client, const char *body, size_t body_len,
+                                 unsigned char shape, int submitting, XslRpcAnswer *answer)
 {
     *answer = (XslRpcAnswer){0};
     struct sockaddr_storage peer;
     socklen_t len;
     if (!client || client->timeout_ms < 1 || client->timeout_ms > 60000 ||
         !endpoint(client->loopback, &peer, &len)) return XSL_RPC_CALL_INVALID;
-    size_t body_len;
-    char *body = request(method, height, hashes, count, &body_len);
-    if (!body) return XSL_RPC_CALL_INVALID;
+    int attempted = 0;
     char token[COOKIE_MAX + 1] = {0}, header[1024] = {0};
     XslRpcCallResult result = XSL_RPC_CALL_COOKIE;
     if (!cookie(client->cookie_path, token)) goto done;
@@ -319,16 +317,71 @@ XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *client, XslRpcReadMetho
         if (errno == ETIMEDOUT) result = XSL_RPC_CALL_TIMEOUT;
         goto done;
     }
-    if (send_bytes(fd, header, (size_t)n, until) && send_bytes(fd, body, body_len, until))
-        result = response(fd, until, method, answer);
-    else if (errno == ETIMEDOUT) result = XSL_RPC_CALL_TIMEOUT;
+    if (send_bytes(fd, header, (size_t)n, until)) {
+        attempted = 1;
+        if (send_bytes(fd, body, body_len, until))
+            result = response(fd, until, shape, submitting, answer);
+        else if (errno == ETIMEDOUT) result = XSL_RPC_CALL_TIMEOUT;
+    } else if (errno == ETIMEDOUT) result = XSL_RPC_CALL_TIMEOUT;
     close(fd);
 done:
     if (result != XSL_RPC_CALL_OK) xsl_rpc_answer_free(answer);
     wipe(token, sizeof token);
     wipe(header, sizeof header);
+    if (submitting && attempted && result != XSL_RPC_CALL_OK &&
+        result != XSL_RPC_CALL_AUTH && result != XSL_RPC_CALL_REJECTED)
+        return XSL_RPC_CALL_UNCERTAIN;
+    return result;
+}
+
+XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *client, XslRpcReadMethod method,
+                                     uint64_t height, const char *const hashes[], size_t count,
+                                     XslRpcAnswer *answer)
+{
+    *answer = (XslRpcAnswer){0};
+    size_t size;
+    char *body = request(method, height, hashes, count, &size);
+    if (!body) return XSL_RPC_CALL_INVALID;
+    unsigned char shape = method == XSL_RPC_READ_INFO || method == XSL_RPC_READ_BLOCK_HEIGHT ? '{' : '[';
+    XslRpcCallResult result = exchange(client, body, size, shape, 0, answer);
     free(body);
     return result;
+}
+
+XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *client, const char *hex,
+                                         const char *expected_txid, uint64_t fee, int fast_fluff)
+{
+    enum { TX_HEX_MAX = 200000 };
+    if (!hex || !xsl_rpc_client_hash(expected_txid) || (fast_fluff != 0 && fast_fluff != 1))
+        return XSL_RPC_CALL_INVALID;
+    size_t len = strnlen(hex, TX_HEX_MAX + 1);
+    if (!len || len > TX_HEX_MAX || len % 2 || strspn(hex, "0123456789abcdefABCDEF") != len)
+        return XSL_RPC_CALL_INVALID;
+    size_t cap = len + 96;
+    char *body = malloc(cap);
+    if (!body) return XSL_RPC_CALL_RESPONSE;
+    int written = snprintf(body, cap, "{\"method\":\"submit_tx\",\"params\":{\"tx_hex\":\"%s\",\"fast_fluff\":%s}}",
+                           hex, fast_fluff ? "true" : "false");
+    if (written <= 0 || (size_t)written >= cap) { free(body); return XSL_RPC_CALL_INVALID; }
+    XslRpcAnswer answer;
+    XslRpcCallResult result = exchange(client, body, (size_t)written, '{', 1, &answer);
+    free(body);
+    if (result != XSL_RPC_CALL_OK) return result;
+
+    static const char *const names[] = {"txid", "fee", "bytes", "fast_fluff"};
+    XslJsonView f[4];
+    char id[65];
+    size_t chars;
+    uint64_t submitted_fee, bytes;
+    int observed_fluff;
+    int exact = xsl_json_fields(answer.result, names, f, 4) &&
+                xsl_rpc_json_text(&f[0], id, sizeof id, &chars) && chars == 64 &&
+                xsl_rpc_client_hash(id) && !strcasecmp(id, expected_txid) &&
+                xsl_json_uint(f[1], &submitted_fee) && submitted_fee == fee &&
+                xsl_json_uint(f[2], &bytes) && bytes == len / 2 &&
+                xsl_json_bool(f[3], &observed_fluff) && observed_fluff == fast_fluff;
+    xsl_rpc_answer_free(&answer);
+    return exact ? XSL_RPC_CALL_OK : XSL_RPC_CALL_UNCERTAIN;
 }
 
 void xsl_rpc_answer_free(XslRpcAnswer *answer)
@@ -348,6 +401,7 @@ const char *xsl_rpc_call_error(XslRpcCallResult result)
     case XSL_RPC_CALL_AUTH: return "RPC authentication failed";
     case XSL_RPC_CALL_RESPONSE: return "invalid or oversized RPC response";
     case XSL_RPC_CALL_REJECTED: return "local RPC server rejected the request";
+    case XSL_RPC_CALL_UNCERTAIN: return "submission not confirmed; check the exact transaction ID before retrying";
     }
     return "local RPC failed";
 }
