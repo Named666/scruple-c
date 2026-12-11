@@ -1302,7 +1302,7 @@ static XslStoreStatus replay_side(XslStore *s, const XslHash id, uint8_t *data,
 XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
                                 const uint8_t *data, size_t len, XslVerifySignature verify,
                                 void *ctx, XslBlockStatus *body_status, int *became_tip,
-                                XslDisconnectedBranch *disconnected)
+                                XslDisconnectedBranch *disconnected, XslPrunedReorg *pruned)
 {
     if (disconnected) *disconnected = (XslDisconnectedBranch){0};
     if (!exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
@@ -1330,6 +1330,7 @@ XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
     uint64_t below;
     if (!xsl_store_pruned_below(s, &below)) { free(branch.ids); return finish(s, XSL_STORE_IO); }
     if (tip.height > branch.fork_height && branch.fork_height + 1 < below) {
+        if (pruned) *pruned = (XslPrunedReorg){branch.fork_height, below};
         free(branch.ids);
         return finish(s, XSL_STORE_PRUNED);
     }
@@ -1357,6 +1358,8 @@ XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
 done:
     free(buffer);
     free(branch.ids);
+    if (status == XSL_STORE_PRUNED && pruned)
+        *pruned = (XslPrunedReorg){branch.fork_height, below};
     if (status == XSL_STORE_OK && wins && !prune_active(s, h->height)) status = XSL_STORE_IO;
     status = finish_body(s, h->id, promote_body(s, h, status), conclusive);
     if (status == XSL_STORE_OK && wins && disconnected && previous.height > branch.fork_height)
@@ -1369,5 +1372,5 @@ XslStoreStatus xsl_store_submit(XslStore *s, const XslIndexedHeader *h, const ui
                                 size_t len, XslVerifySignature verify, void *ctx,
                                 XslBlockStatus *body_status, int *became_tip)
 {
-    return xsl_store_submit_tracked(s, h, data, len, verify, ctx, body_status, became_tip, NULL);
+    return xsl_store_submit_tracked(s, h, data, len, verify, ctx, body_status, became_tip, NULL, NULL);
 }

@@ -18,7 +18,8 @@ typedef struct {
  * catch-up keeps its existing best-header announcement threshold. */
 XslStoreStatus xsl_node_commit_block(XslNetwork, XslStore *, const XslIndexedHeader *,
                                      const uint8_t *, size_t, uint64_t origin, int local,
-                                     const XslBlockEvents *, XslBlockStatus *, int *became_tip);
+                                     const XslBlockEvents *, XslBlockStatus *, int *became_tip,
+                                     XslPrunedReorg *pruned);
 
 /* count==0 signals a durable body commit. Otherwise this reports completion
  * of one solicited batch; tip is NULL if the batch did not fully validate. */

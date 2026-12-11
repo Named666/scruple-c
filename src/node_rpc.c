@@ -954,7 +954,7 @@ static void submit_block(Exchange *x, const XslRpcParams *params)
             int became_tip;
             failure = rpc->submit_block ?
                 rpc->submit_block(rpc->net, rpc->store, &rpc->block_proof, raw, size, &block,
-                                  &accepted, &became_tip) : "block submission unavailable";
+                                  &accepted, &became_tip, error) : "block submission unavailable";
             if (!failure) {
                 char hash[65], result[192];
                 hexstr(accepted.id, XSL_HASH_SIZE, hash);
@@ -1161,7 +1161,7 @@ static void mine_request(XslRpc *rpc, const RpcMineJob *job)
             break;
         }
         failure = rpc->submit_block(rpc->net, rpc->mine_store, &verification, raw,
-                                    len, &block, &accepted, &became_tip);
+                                    len, &block, &accepted, &became_tip, err);
         if (!failure) {
             char hash[65];
             hexstr(accepted.id, XSL_HASH_SIZE, hash);

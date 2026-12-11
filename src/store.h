@@ -124,12 +124,14 @@ typedef struct {
     XslIndexedHeader previous_tip;
     uint64_t fork_height;
 } XslDisconnectedBranch;
-/* As submit; fills disconnected only for a durable winning reorg.
+typedef struct { uint64_t fork_height, pruned_below; } XslPrunedReorg;
+/* On XSL_STORE_PRUNED, reports the fork and boundary from the writer snapshot.
+ * As submit; fills disconnected only for a durable winning reorg.
  * A zeroed result means nothing was detached, including on failure. */
 XslStoreStatus xsl_store_submit_tracked(XslStore *, const XslIndexedHeader *,
                                         const uint8_t *, size_t, XslVerifySignature,
                                         void *, XslBlockStatus *, int *became_tip,
-                                        XslDisconnectedBranch *disconnected);
+                                        XslDisconnectedBranch *disconnected, XslPrunedReorg *pruned);
 /* Disconnect one expected tip atomically. Genesis cannot be disconnected.
  * Does not perform fork choice or a whole-fork switch. */
 XslStoreStatus xsl_store_disconnect(XslStore *, const XslHash expected);
