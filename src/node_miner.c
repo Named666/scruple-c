@@ -23,6 +23,7 @@ struct XslNodeMiner {
     XslRpcPow *parallel;
     XslHash payout;
     unsigned remaining;
+    int continuous;
     XslMinerReady ready;
     XslMinerTemplate prepare;
     XslMinerCommitted committed;
@@ -195,7 +196,7 @@ static void *mine(void *opaque)
     uint64_t nonce = 0;
     unsigned budget = miner->net == XSL_TESTNET ? TESTNET_BATCH : DEVNET_BATCH;
     int waiting = 0;
-    while (miner->remaining && !should_stop(miner)) {
+    while ((miner->continuous || miner->remaining) && !should_stop(miner)) {
         XslIndexedHeader parent, found;
         XslHeaderContext context;
         time_t now = time(NULL);
@@ -239,7 +240,7 @@ static void *mine(void *opaque)
                     memcmp(id, found.id, XSL_HASH_SIZE) == 0 && !should_stop(miner) &&
                     xsl_store_connect_mined(miner->store, &found, bytes, length,
                                              xsl_verify_signature_reference, NULL, NULL) == XSL_STORE_OK) {
-                    --miner->remaining;
+                    if (!miner->continuous) --miner->remaining;
                     if (miner->active_changed) miner->active_changed(miner->store);
                     if (!publish(miner, &found)) break;
                 }
@@ -263,7 +264,7 @@ XslNodeMiner *xsl_node_miner_start(XslNetwork net, const char *database, const X
                                    XslMinerReady ready, XslMinerTemplate prepare,
                                    XslMinerCommitted committed, XslActiveChanged active_changed)
 {
-    if (!blocks || threads > XSL_RPC_POW_MAX_THREADS || !ready || !prepare || !committed ||
+    if (threads > XSL_RPC_POW_MAX_THREADS || !ready || !prepare || !committed ||
         ((net == XSL_TESTNET) != (testnet != NULL)) ||
         (net != XSL_TESTNET && net != XSL_DEVNET) ||
         (testnet && (!testnet->relay.host[0] || !testnet->observer.host[0] ||
@@ -275,6 +276,7 @@ XslNodeMiner *xsl_node_miner_start(XslNetwork net, const char *database, const X
     if (testnet) miner->testnet = *testnet;
     memcpy(miner->payout, payout, XSL_HASH_SIZE);
     miner->remaining = blocks;
+    miner->continuous = blocks == 0;
     miner->ready = ready;
     miner->prepare = prepare;
     miner->committed = committed;

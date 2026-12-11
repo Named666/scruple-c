@@ -14,7 +14,8 @@ typedef void (*XslMinerCommitted)(const XslIndexedHeader *);
 typedef struct { XslNumericPeer relay, observer; } XslTestnetMiningPeers;
 
 /* One coordinator with optional parallel RandomX lanes. Zero threads selects
- * the legacy cached light VM unless full_memory is set. Testnet requires an
+ * the legacy cached light VM unless full_memory is set. Zero blocks means
+ * continuous work, not a disabled worker. Testnet requires an
  * explicit peer pair. Ready, Prepare and Committed run on the coordinator
  * except Ready may also run under the cancellation lock on a hashing lane.
  * Ready authorizes starting work. Prepare reads within a store snapshot and

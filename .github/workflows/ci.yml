@@ -109,7 +109,7 @@ jobs:
           python3 tests/p2p/testnet_observer_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob node
           ./nob rpc-client
-          python3 tests/p2p/daemon_mining_roundtrip.py upstream/target/release/scruple build/scruple-c-node --workers 3
+          python3 tests/p2p/daemon_mining_roundtrip.py upstream/target/release/scruple build/scruple-c-node --workers 3 --continuous
           python3 tests/p2p/daemon_mining_roundtrip.py upstream/target/release/scruple build/scruple-c-node --workers 2 --full-memory
           python3 tests/p2p/rpc_client_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-rpc
           python3 tests/p2p/wallet_balance_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
