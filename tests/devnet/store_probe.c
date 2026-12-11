@@ -93,6 +93,76 @@ static int eligibility(const char *path)
     return 0;
 }
 
+static int retention(const char *path)
+{
+    XslStore *store, *other;
+    assert(xsl_store_open(path, XSL_DEVNET, &store) == XSL_STORE_OK);
+    assert(xsl_store_open(path, XSL_DEVNET, &other) == XSL_STORE_OK);
+    assert(xsl_store_txindex_enable(store, 1));
+    assert(xsl_store_prune_configure(other, 2) == XSL_STORE_PRUNED);
+    assert(xsl_store_txindex_enable(store, 0));
+    assert(xsl_store_prune_configure(store, 2) == XSL_STORE_OK);
+    assert(!xsl_store_txindex_enable(other, 1));
+    XslIndexedHeader blocks[5], parent;
+    uint8_t wire[180], data[180];
+    uint64_t below = 0, coins = 0;
+    assert(xsl_store_tip(store, &blocks[0]) && blocks[0].height == 0);
+    for (size_t i = 1; i < 5; ++i) {
+        size_t len = fixture(other, &blocks[i - 1], 1, wire, &blocks[i]);
+        assert(xsl_store_submit(other, &blocks[i], wire, len, NULL, NULL, NULL, NULL) == XSL_STORE_OK);
+        assert(xsl_store_pruned_below(store, &below) && below == (i > 2 ? i - 1 : 0));
+    }
+    assert(xsl_store_utxo_count(store, &coins) && coins == 4);
+    XslHash owner;
+    memset(owner, 0x42, sizeof owner);
+    assert(xsl_store_seen_address(store, owner) == 1);
+    XslOutPoint first = {1, 0, 0};
+    XslUtxo output;
+    assert(xsl_store_utxo(store, &first, &output) == 1);
+    assert(xsl_store_header(store, blocks[1].id, &parent) && parent.height == 1);
+    size_t copied;
+    assert(xsl_store_block_validated(store, blocks[1].id) == 1);
+    assert(xsl_store_has_block(store, blocks[1].id) == 0);
+    assert(xsl_store_block(store, blocks[1].id, data, sizeof data, &copied) == 0);
+    assert(xsl_store_block(store, blocks[0].id, data, sizeof data, &copied) == 1);
+    assert(xsl_store_block(store, blocks[3].id, data, sizeof data, &copied) == 1);
+    XslActiveHeader headers[5];
+    assert(xsl_store_active_headers(store, 0, 5, headers, &copied) && copied == 5);
+    assert(headers[0].block_bytes && !headers[1].block_bytes && !headers[2].have_tx_count &&
+           headers[3].have_tx_count && headers[4].block_bytes);
+
+    /* Fork at height 1 requires rewinding the pruned height-2 block. */
+    XslIndexedHeader divergent;
+    size_t length = fixture(store, &blocks[1], 1, wire, &divergent);
+    divergent.header.nonce++;
+    xsl_header_encode(&divergent.header, wire);
+    xsl_header_id(&divergent.header, divergent.id);
+    assert(xsl_store_submit(store, &divergent, wire, length, NULL, NULL, NULL, NULL) == XSL_STORE_PRUNED);
+    assert(xsl_store_tip(store, &parent) && !memcmp(parent.id, blocks[4].id, 32));
+    length = fixture(store, &blocks[2], 1, wire, &divergent);
+    divergent.header.nonce++;
+    xsl_header_encode(&divergent.header, wire);
+    xsl_header_id(&divergent.header, divergent.id);
+    int won = -1;
+    assert(xsl_store_submit(store, &divergent, wire, length, NULL, NULL, NULL, &won) == XSL_STORE_OK);
+    assert(!won && xsl_store_has_block(store, divergent.id) == 1);
+    assert(xsl_store_tip(store, &parent) && !memcmp(parent.id, blocks[4].id, 32));
+    xsl_store_close(other);
+    xsl_store_close(store);
+
+    assert(xsl_store_open(path, XSL_DEVNET, &store) == XSL_STORE_OK);
+    assert(xsl_store_prune_configure(store, 0) == XSL_STORE_OK);
+    assert(xsl_store_pruned_below(store, &below) && below == 3);
+    assert(!xsl_store_txindex_enable(store, 1));
+    assert(xsl_store_disconnect(store, blocks[4].id) == XSL_STORE_OK);
+    assert(xsl_store_disconnect(store, blocks[3].id) == XSL_STORE_OK);
+    assert(xsl_store_disconnect(store, blocks[2].id) == XSL_STORE_PRUNED);
+    assert(xsl_store_tip(store, &parent) && !memcmp(parent.id, blocks[2].id, 32));
+    xsl_store_close(store);
+    puts("Pruning keeps headers and UTXOs, persists across handles, and rejects deep reorgs.");
+    return 0;
+}
+
 /* Test-only binary input: LE u64 timestamp followed by LE u32 length
  * and raw transaction bytes, repeating until EOF. Output is the template. */
 static int template_fixture(XslStore *store, const char *advance)
@@ -171,6 +241,8 @@ int main(int argc, char **argv)
     else return 2;
     if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "eligibility"))
         return eligibility(argv[1]);
+    if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "retention"))
+        return retention(argv[1]);
     XslStore *s = NULL;
     XslStoreStatus status = xsl_store_open(argv[1], net, &s);
     if (status != XSL_STORE_OK) { fprintf(stderr, "open %d\n", (int)status); return 1; }

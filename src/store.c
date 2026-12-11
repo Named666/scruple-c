@@ -423,10 +423,21 @@ fail:
     return 0;
 }
 
-int xsl_store_has_block(XslStore *s, const XslHash id)
+int xsl_store_block_validated(XslStore *s, const XslHash id)
 {
     const Bytes key = {id, 32};
     sqlite3_stmt *q = query(s, "SELECT 1 FROM active WHERE id=?1"
+                               " UNION ALL SELECT 1 FROM side WHERE id=?1 LIMIT 1", &key, 1);
+    if (!q) return -1;
+    int step = sqlite3_step(q);
+    sqlite3_finalize(q);
+    return step == SQLITE_ROW ? 1 : (step == SQLITE_DONE ? 0 : -1);
+}
+
+int xsl_store_has_block(XslStore *s, const XslHash id)
+{
+    const Bytes key = {id, 32};
+    sqlite3_stmt *q = query(s, "SELECT 1 FROM active WHERE id=?1 AND length(body)>0"
                                " UNION ALL SELECT 1 FROM side WHERE id=?1 LIMIT 1", &key, 1);
     if (!q) return -1;
     int step = sqlite3_step(q);
@@ -447,7 +458,8 @@ int xsl_store_block(XslStore *s, const XslHash id, uint8_t *out, size_t capacity
     if (step == SQLITE_DONE) result = 0;
     else if (step == SQLITE_ROW && sqlite3_column_type(q, 0) == SQLITE_BLOB) {
         int n = sqlite3_column_bytes(q, 0);
-        if (n > 0 && (size_t)n > capacity) result = -2;
+        if (n == 0) result = 0;
+        else if ((size_t)n > capacity) result = -2;
         else if (n > 0 && blob(q, 0, out, n)) {
             *written = (size_t)n;
             result = 1;
@@ -581,12 +593,64 @@ int xsl_store_address_utxos(XslStore *s, const XslHash address_hash,
     return 1;
 }
 
+static int retention_read(XslStore *s, uint64_t *keep, uint64_t *below)
+{
+    sqlite3_stmt *q = query(s, "SELECT keep,below FROM prune_state WHERE id=0", NULL, 0);
+    uint8_t k[HEIGHT], b[HEIGHT];
+    int ok = q && sqlite3_step(q) == SQLITE_ROW && blob(q, 0, k, HEIGHT) && blob(q, 1, b, HEIGHT);
+    sqlite3_finalize(q);
+    if (ok) {
+        *keep = decode_be(k, HEIGHT);
+        *below = decode_be(b, HEIGHT);
+    }
+    return ok;
+}
+
+int xsl_store_pruned_below(XslStore *s, uint64_t *height)
+{
+    uint64_t keep;
+    return s && height && retention_read(s, &keep, height);
+}
+
+/* Requires the active writer transaction; prune only after fork selection.
+ * Empty body is an explicit tombstone: active identity and work survive. */
+static int prune_active(XslStore *s, uint64_t tip)
+{
+    uint64_t keep, below;
+    if (!retention_read(s, &keep, &below)) return 0;
+    if (!keep || tip <= keep || tip - keep + 1 <= below) return 1;
+    uint8_t first[HEIGHT], end[HEIGHT];
+    encode_be(first, HEIGHT, below ? below : 1);
+    encode_be(end, HEIGHT, tip - keep + 1);
+    const Bytes range[] = {{first, HEIGHT}, {end, HEIGHT}};
+    const Bytes marker = {end, HEIGHT};
+    return insert(s, "UPDATE active SET body=x'' WHERE h>=?1 AND h<?2", range, 2) &&
+           insert(s, "DELETE FROM undo WHERE h>=?1 AND h<?2", range, 2) &&
+           insert(s, "UPDATE prune_state SET below=?1 WHERE id=0", &marker, 1);
+}
+
+static int txindex_setting(XslStore *s, int *indexed)
+{
+    sqlite3_stmt *q = query(s, "SELECT value FROM store_config WHERE key='txindex_enabled'", NULL, 0);
+    int ok = q && sqlite3_step(q) == SQLITE_ROW;
+    if (ok) *indexed = sqlite3_column_int(q, 0) != 0;
+    sqlite3_finalize(q);
+    return ok;
+}
+
 int xsl_store_txindex_enable(XslStore *s, int enabled)
 {
     if (!s || (enabled != 0 && enabled != 1)) return 0;
-    if (s->txindex_enabled == enabled) return 1;
     if (!exec_sql(s, "BEGIN IMMEDIATE")) return 0;
-    int ok = enabled ? rebuild_txindex(s) : exec_sql(s, "DELETE FROM tx_index");
+    uint64_t keep, below;
+    int indexed;
+    int ok = retention_read(s, &keep, &below) && txindex_setting(s, &indexed);
+    if (ok && enabled && (keep || below)) ok = 0;
+    if (ok && indexed == enabled) {
+        ok = exec_sql(s, "COMMIT");
+        if (ok) { s->txindex_enabled = enabled; return 1; }
+    }
+    if (ok) ok = enabled ? rebuild_txindex(s) : exec_sql(s, "DELETE FROM tx_index");
     if (ok) ok = exec_sql(s, enabled ?
         "UPDATE store_config SET value=1 WHERE key='txindex_enabled'" :
         "UPDATE store_config SET value=0 WHERE key='txindex_enabled'");
@@ -728,6 +792,22 @@ static XslStoreStatus finish(XslStore *s, XslStoreStatus status)
     return status;
 }
 
+XslStoreStatus xsl_store_prune_configure(XslStore *s, uint64_t keep)
+{
+    if (!s || !exec_sql(s, "BEGIN IMMEDIATE")) return XSL_STORE_IO;
+    XslIndexedHeader tip;
+    int indexed;
+    if (!txindex_setting(s, &indexed) || !xsl_store_tip(s, &tip))
+        return finish(s, XSL_STORE_IO);
+    if (indexed && keep) return finish(s, XSL_STORE_PRUNED);
+    uint8_t limit[HEIGHT];
+    encode_be(limit, HEIGHT, keep);
+    const Bytes arg = {limit, HEIGHT};
+    int ok = insert(s, "UPDATE prune_state SET keep=?1 WHERE id=0", &arg, 1) &&
+             prune_active(s, tip.height);
+    return finish(s, ok ? XSL_STORE_OK : XSL_STORE_IO);
+}
+
 int xsl_store_spent_prevout(XslStore *s, const XslHash id, const XslOutPoint *point, XslOutput *out)
 {
     uint8_t key[KEY], data[VALUE];
@@ -813,7 +893,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
             "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7 && version != 8) {
+    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7 && version != 8 && version != 9) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -875,10 +955,14 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
         "CREATE TABLE store_config(key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);"
         "INSERT INTO store_config(key,value) VALUES('txindex_enabled',0);"
         "PRAGMA user_version=8")) goto fail;
-    q = query(s, "SELECT value FROM store_config WHERE key='txindex_enabled'", NULL, 0);
-    if (!q || sqlite3_step(q) != SQLITE_ROW) { sqlite3_finalize(q); goto fail; }
-    s->txindex_enabled = sqlite3_column_int(q, 0) != 0;
-    sqlite3_finalize(q);
+    if (version <= 8 && !exec_sql(s,
+        "CREATE TABLE prune_state(id INTEGER PRIMARY KEY CHECK(id=0),"
+          "keep BLOB NOT NULL CHECK(length(keep)=8),below BLOB NOT NULL CHECK(length(below)=8));"
+        "INSERT INTO prune_state VALUES(0,zeroblob(8),zeroblob(8));"
+        "PRAGMA user_version=9")) goto fail;
+    uint64_t keep, below;
+    if (!txindex_setting(s, &s->txindex_enabled) || !retention_read(s, &keep, &below) ||
+        (s->txindex_enabled && (keep || below))) { status = XSL_STORE_FORMAT; goto fail; }
     XslIndexedHeader best;
     if (!xsl_store_best_header(s, &best, NULL)) { status = XSL_STORE_FORMAT; goto fail; }
     status = finish(s, XSL_STORE_OK);
@@ -1020,7 +1104,8 @@ static XslStoreStatus stage_extend(XslStore *s, const XslIndexedHeader *h,
     const Bytes id_arg = {h->id, 32};
     int ok = block_insert(s, h, data, len, 0) &&
              insert(s, "DELETE FROM side WHERE id=?1", &id_arg, 1);
-    if (ok && s->txindex_enabled) ok = index_block(s, h->height, data, len);
+    int indexed;
+    if (ok) ok = txindex_setting(s, &indexed) && (!indexed || index_block(s, h->height, data, len));
     for (size_t i = 0; ok && i < spent_count; ++i) ok = apply_coin(s, height, spent + i, 1);
     for (size_t i = 0; ok && i < created_count; ++i) {
         ok = apply_coin(s, height, created + i, 0);
@@ -1039,6 +1124,9 @@ static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
     if (!xsl_store_tip(s, &tip)) return XSL_STORE_IO;
     if (!tip.height || memcmp(tip.id, expected, 32) != 0)
         return XSL_STORE_STALE;
+    uint64_t below;
+    if (!xsl_store_pruned_below(s, &below)) return XSL_STORE_IO;
+    if (tip.height < below) return XSL_STORE_PRUNED;
     if (header_by_id(s, tip.header.prev_hash, &parent, ACTIVE_HEADERS) != 1 || parent.height != tip.height - 1)
         return XSL_STORE_FORMAT;
     uint8_t h[HEIGHT];
@@ -1050,9 +1138,11 @@ static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
     if (n < 0) return XSL_STORE_IO;
     /* A zero-output block is impossible, so no creation entries is corruption. */
     if (n == 0) return XSL_STORE_FORMAT;
-    int ok = insert(s, "INSERT INTO side SELECT h,id,header,body FROM active WHERE h=?1", &height, 1) &&
+    int indexed;
+    int ok = txindex_setting(s, &indexed) &&
+             insert(s, "INSERT INTO side SELECT h,id,header,body FROM active WHERE h=?1", &height, 1) &&
              sqlite3_changes(s->db) == 1 &&
-             (!s->txindex_enabled || insert(s, "DELETE FROM tx_index WHERE substr(loc,1,8)=?1", &height, 1)) &&
+             (!indexed || insert(s, "DELETE FROM tx_index WHERE substr(loc,1,8)=?1", &height, 1)) &&
              insert(s, "DELETE FROM addr_utxo WHERE substr(k,33,16) IN"
                        " (SELECT k FROM undo WHERE h=?1 AND v IS NULL)", &height, 1) &&
              insert(s, "DELETE FROM utxo WHERE k IN(SELECT k FROM undo WHERE h=?1 AND v IS NULL)",
@@ -1127,6 +1217,7 @@ static XslStoreStatus connect_block(XslStore *s, const XslIndexedHeader *h,
     if (memcmp(h->chain_work, tip.chain_work, 32) <= 0) return finish(s, XSL_STORE_STALE);
     int conclusive = 0;
     XslStoreStatus status = stage_extend(s, h, data, len, verify, ctx, body_status, &conclusive);
+    if (status == XSL_STORE_OK && !prune_active(s, h->height)) status = XSL_STORE_IO;
     return finish_body(s, h->id, promote_body(s, h, status), conclusive);
 }
 
@@ -1227,6 +1318,7 @@ XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
     int wins = memcmp(h->chain_work, tip.chain_work, 32) > 0;
     if (wins && memcmp(h->header.prev_hash, tip.id, 32) == 0) {
         XslStoreStatus status = stage_extend(s, h, data, len, verify, ctx, body_status, &conclusive);
+        if (status == XSL_STORE_OK && !prune_active(s, h->height)) status = XSL_STORE_IO;
         status = finish_body(s, h->id, promote_body(s, h, status), conclusive);
         if (status == XSL_STORE_OK && became_tip) *became_tip = 1;
         return status;
@@ -1235,6 +1327,12 @@ XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
     Branch branch = {0};
     XslStoreStatus status = branch_from(s, h, &branch);
     if (status != XSL_STORE_OK) { free(branch.ids); return finish(s, status); }
+    uint64_t below;
+    if (!xsl_store_pruned_below(s, &below)) { free(branch.ids); return finish(s, XSL_STORE_IO); }
+    if (tip.height > branch.fork_height && branch.fork_height + 1 < below) {
+        free(branch.ids);
+        return finish(s, XSL_STORE_PRUNED);
+    }
     uint8_t *buffer = branch.len ? malloc(XSL_MAX_BLOCK_BYTES) : NULL;
     if ((branch.len && !buffer) || !exec_sql(s, "SAVEPOINT candidate")) {
         status = XSL_STORE_IO;
@@ -1259,6 +1357,7 @@ XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
 done:
     free(buffer);
     free(branch.ids);
+    if (status == XSL_STORE_OK && wins && !prune_active(s, h->height)) status = XSL_STORE_IO;
     status = finish_body(s, h->id, promote_body(s, h, status), conclusive);
     if (status == XSL_STORE_OK && wins && disconnected && previous.height > branch.fork_height)
         *disconnected = (XslDisconnectedBranch){previous, branch.fork_height};

@@ -10,7 +10,7 @@ typedef struct XslStore XslStore;
 typedef void (*XslActiveChanged)(XslStore *);
 typedef enum {
     XSL_STORE_OK, XSL_STORE_IO, XSL_STORE_FORMAT, XSL_STORE_NETWORK,
-    XSL_STORE_STALE, XSL_STORE_BODY, XSL_STORE_DUPLICATE, XSL_STORE_INVALID_HEADER
+    XSL_STORE_STALE, XSL_STORE_BODY, XSL_STORE_DUPLICATE, XSL_STORE_INVALID_HEADER, XSL_STORE_PRUNED
 } XslStoreStatus;
 
 /* One handle per thread. Different handles serialize writers. This is a C
@@ -62,6 +62,13 @@ int xsl_store_block(XslStore *, const XslHash id, uint8_t *out, size_t capacity,
                     size_t *written);
 /* 1 if the full validated body is retained, 0 if absent, -1 on I/O. */
 int xsl_store_has_block(XslStore *, const XslHash id);
+/* Successful body validation survives pruning; it is not availability. */
+int xsl_store_block_validated(XslStore *, const XslHash id);
+/* Recent body retention for all writers of this database. Zero disables
+ * future pruning without recovering already pruned data; genesis is kept.
+ * Disallowed together with an enabled transaction index. */
+XslStoreStatus xsl_store_prune_configure(XslStore *, uint64_t keep);
+int xsl_store_pruned_below(XslStore *, uint64_t *height);
 /* Remember a numeric peer endpoint, most recently supplied first. The
  * database retains at most 256 addresses. Returns 1 on success, -1 on I/O. */
 int xsl_store_peer_remember(XslStore *, const char *address);

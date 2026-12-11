@@ -391,11 +391,12 @@ static int info(XslRpc *rpc, Output *out)
     XslHeader history[61];
     char peers[PEER_MAX][129];
     size_t count = 0;
-    uint64_t utxos;
+    uint64_t utxos, pruned;
     const XslNetworkParams *params = xsl_network_params(rpc->net);
     if (!params || !xsl_store_read_begin(rpc->store)) return 0;
     int ok = xsl_store_tip(rpc->store, &tip) && xsl_store_best_header(rpc->store, &best, NULL) &&
              xsl_genesis_entry(rpc->net, &genesis) && xsl_store_utxo_count(rpc->store, &utxos) &&
+             xsl_store_pruned_below(rpc->store, &pruned) &&
              xsl_store_peers(rpc->store, peers, PEER_MAX, &count);
     size_t n = 0;
     if (ok) {
@@ -425,12 +426,12 @@ static int info(XslRpc *rpc, Output *out)
                           rpc->net == XSL_TESTNET ? "testnet" : "mainnet";
     print(out, "{\"ok\":true,\"result\":{\"height\":%" PRIu64 ",\"header_height\":%" PRIu64
                ",\"tip_hash\":\"%s\",\"genesis_hash\":\"%s\",\"mempool_len\":%zu,\"mempool_bytes\":%zu"
-               ",\"utxo_count\":%" PRIu64 ",\"pruned_below_height\":0,\"next_target_bits\":\"0x%08" PRIx32
+               ",\"utxo_count\":%" PRIu64 ",\"pruned_below_height\":%" PRIu64 ",\"next_target_bits\":\"0x%08" PRIx32
                "\",\"connected_peers\":%zu,\"ban_count\":0,\"network\":\"%s\",\"coinbase_maturity\":%u"
                ",\"block_reward\":%" PRIu64 ",\"dust_floor\":5000,\"txindex\":%s"
                ",\"clock_skew_warnings\":0,\"dsproof_count\":%zu,\"peers\":[",
                tip.height, best.height, tip_hex, genesis_hex, pool_len, pool_bytes,
-               utxos, bits, peers_connected, network, (unsigned)params->coinbase_maturity,
+               utxos, pruned, bits, peers_connected, network, (unsigned)params->coinbase_maturity,
                XSL_BLOCK_SUBSIDY, indexed ? "true" : "false", proof_count);
     qsort(peers, count, sizeof peers[0], peer_order);
     for (size_t i = 0; i < count; ++i) {
@@ -660,13 +661,20 @@ static void get_block(Exchange *x, const XslRpcParams *params)
     snapshot = 1;
     int by_height = params->height_type == XSL_RPC_VALID;
     int found = by_height ? xsl_store_active_hash_at(store, params->height, id) : 1;
+    int have_header = found == 1;
     size_t length = 0;
     if (found == 1) found = xsl_store_block(store, id, raw, XSL_MAX_BLOCK_BYTES, &length);
     XslIndexedHeader indexed;
     int indexed_ok = found == 1 && xsl_store_header(store, id, &indexed);
     if (found == 0) {
-        if (by_height) (void)snprintf(error, sizeof error, "block not found at height %" PRIu64, params->height);
-        else (void)snprintf(error, sizeof error, "block not found for hash %s", params->hash);
+        if (by_height) {
+            uint64_t below;
+            if (!xsl_store_pruned_below(store, &below)) goto fail;
+            if (have_header && params->height < below)
+                (void)snprintf(error, sizeof error, "block at height %" PRIu64
+                               " has been pruned (pruned_below_height=%" PRIu64 ")", params->height, below);
+            else (void)snprintf(error, sizeof error, "block not found at height %" PRIu64, params->height);
+        } else (void)snprintf(error, sizeof error, "block not found for hash %s", params->hash);
         failed = error;
         goto fail;
     }
@@ -1548,6 +1556,9 @@ static void history_slice(void *opaque, const uint8_t *bytes, size_t body_len, s
 static int history_confirmed(XslStore *store, AddressHistory *history, XslIndexedHeader block)
 {
     if (!history->remaining) return 1;
+    uint64_t below;
+    if (!xsl_store_pruned_below(store, &below)) return 0;
+    if (block.height < below) return 1;
     uint8_t *raw = malloc(XSL_MAX_BLOCK_BYTES);
     HistoryBlock *slices = malloc(sizeof *slices);
     int ok = raw && slices;
@@ -1568,7 +1579,7 @@ static int history_confirmed(XslStore *store, AddressHistory *history, XslIndexe
             ok = history_transaction(history, row->bytes, row->len, NULL, 0, &block, view);
         }
         xsl_rpc_prevouts_close(view);
-        if (!ok || !history->remaining || !block.height) break;
+        if (!ok || !history->remaining || block.height == below) break;
         XslIndexedHeader previous;
         ok = xsl_store_header(store, block.header.prev_hash, &previous) &&
              previous.height == block.height - 1;

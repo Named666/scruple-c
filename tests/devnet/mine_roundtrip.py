@@ -17,7 +17,7 @@ from devnet_mine import rpc  # noqa: E402
 
 
 @contextmanager
-def node(binary, data, network="devnet", p2p=False, peer=None, p2p_port=0, seeds=(), txindex=False):
+def node(binary, data, network="devnet", p2p=False, peer=None, p2p_port=0, seeds=(), txindex=False, extra=()):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -33,7 +33,7 @@ def node(binary, data, network="devnet", p2p=False, peer=None, p2p_port=0, seeds
     with log.open("w+") as stream:
         p = subprocess.Popen([binary, "node", "--network", network,
                               "--data-dir", str(data), "--rpc", f"127.0.0.1:{port}",
-                              "--no-dns-seeds", *listen],
+                              "--no-dns-seeds", *listen, *extra],
                              stdout=stream, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 20
@@ -208,6 +208,7 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
         for table in ("tx_index", "store_config", "addr_utxo", "seen_addr",
                       "peer", "invalid_header", "pending_header", "best_height", "side"):
             con.execute(f"DROP TABLE {table}")
+        con.execute("DROP TABLE prune_state")
         con.execute("PRAGMA user_version=1")
     assert call("tip") == f"4 {blocks[3]['hash']}" and disk_utxos(db) == final
     assert not archived()
@@ -463,6 +464,8 @@ def main():
                 headers_replay(store_probe, oracle, root, genesis_hash, stored, branch)
         if store_probe:
             subprocess.run([store_probe, str(root / "eligibility.sqlite3"), "devnet", "eligibility"],
+                           check=True, timeout=20)
+            subprocess.run([store_probe, str(root / "retention.sqlite3"), "devnet", "retention"],
                            check=True, timeout=20)
             local_testnet(binary, solo, store_probe, root)
             compare_fee_template(binary, miner, store_probe, root)
