@@ -166,6 +166,10 @@ def main(rust, binary, mining_opts=(), continuous=False):
                     assert rpc(rport, rcookie, "get_block", height=height)["hash"] == block_id
             print(f"Testnet daemon miner: both independent Rust active chains and UTXOs match "
                   f"through height {height}: {block_id}.")
+            if continuous:
+                for block_height, active_hash in found:
+                    print(f"Independently verified testnet block {block_height}: {active_hash}")
+                print("Continuous standalone miner exited cleanly on SIGTERM.")
 
 
 if __name__ == "__main__":
