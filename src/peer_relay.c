@@ -58,7 +58,7 @@ static size_t stem_count;
 static XslHash fluffed_txids[FLUFFED_CACHE_MAX];
 static size_t fluffed_count, fluffed_next;
 
-typedef struct { char ip[46]; uint32_t score; int64_t touched_ms; int used, banned; } IpScore;
+typedef struct { char ip[46]; uint32_t score; int64_t touched_ms, banned_until_ms; int used, banned; } IpScore;
 typedef struct {
     char ip[46], reason[XSL_PEER_BAN_REASON_MAX];
     uint32_t score;
@@ -98,14 +98,12 @@ static int canonical_ip(const char *text, char out[46])
 
 static void expire_bans(int64_t now)
 {
-    for (size_t i = 0; i < XSL_PEER_BAN_MAX; ++i) {
-        if (!ip_bans[i].used || ip_bans[i].expires_ms > now) continue;
-        char ip[46];
-        memcpy(ip, ip_bans[i].ip, sizeof ip);
-        ip_bans[i].used = 0;
-        for (size_t j = 0; j < IP_SCORE_MAX; ++j)
-            if (ip_scores[j].used && !strcmp(ip_scores[j].ip, ip)) ip_scores[j].used = 0;
-    }
+    for (size_t i = 0; i < XSL_PEER_BAN_MAX; ++i)
+        if (ip_bans[i].used && ip_bans[i].expires_ms <= now) ip_bans[i].used = 0;
+    for (size_t i = 0; i < IP_SCORE_MAX; ++i)
+        if (ip_scores[i].used && ip_scores[i].banned &&
+            ip_scores[i].banned_until_ms <= now)
+            memset(&ip_scores[i], 0, sizeof ip_scores[i]);
 }
 
 static size_t score_slot(const char *ip, int64_t now)
@@ -197,6 +195,7 @@ int xsl_relay_penalize_ip(const char *text, uint32_t delta, const char *reason)
                 for (size_t j = 0; j < IP_SCORE_MAX; ++j)
                     if (ip_scores[j].used && !strcmp(ip_scores[j].ip, entry->ip))
                         ip_scores[j].banned = 0;
+                        ip_scores[j].banned_until_ms = 0;
             }
             memset(entry, 0, sizeof *entry);
             memcpy(entry->ip, ip, strlen(ip) + 1);
@@ -207,6 +206,7 @@ int xsl_relay_penalize_ip(const char *text, uint32_t delta, const char *reason)
             (void)snprintf(entry->reason, sizeof entry->reason, "%s", reason ? reason : "misbehavior");
             entry->used = 1;
             score->banned = 1;
+            score->banned_until_ms = now + (int64_t)(DEFAULT_BAN_SECONDS * 1000);
             for (size_t j = 0; j < SESSION_MAX; ++j)
                 if (peers[j] && !strcmp(peers[j]->ip, ip) && peers[j]->socket_fd >= 0)
                     (void)shutdown(peers[j]->socket_fd, SHUT_RDWR);
