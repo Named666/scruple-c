@@ -16,7 +16,7 @@ def call(binary, *args, text=None):
     return p.stdout.splitlines()
 
 
-def main(rust, native, signer, oracle):
+def main(rust, native, signer, oracle, submit):
     a, b = call(signer, "addresses")
     v1, v2 = "19" * 32, "81" * 32
     with tempfile.TemporaryDirectory(prefix="xsl-wallet-native-tx-") as temp:
@@ -60,8 +60,10 @@ def main(rust, native, signer, oracle):
             assert len(raw) == 3 + 3 * 3 + 2 * (33 + 4) + 1 + 2 * 260
 
             for port, token in ((cp, cookie), (rp, auth)):
-                accepted = rpc(port, token, "submit_tx", tx_hex=raw_hex, fast_fluff=True)
-                assert accepted["txid"] == txid
+                directory = local if port == cp else reference
+                receipt = call(submit, f"127.0.0.1:{port}", str(directory / ".cookie"), txid,
+                               text=raw_hex + "\n")
+                assert receipt == ["verified"], receipt
                 [entry] = rpc(port, token, "mempool")["txs"]
                 assert (entry["txid"], entry["fee"], entry["bytes"]) == (txid, 10_000, len(raw))
                 returned = rpc(port, token, "get_tx", txid=txid)
@@ -87,6 +89,6 @@ def main(rust, native, signer, oracle):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
-        sys.exit("Usage: wallet_tx_roundtrip.py RUST_NODE C_NODE C_TX_PROBE RUST_ORACLE")
+    if len(sys.argv) != 6:
+        sys.exit("Usage: wallet_tx_roundtrip.py RUST_NODE C_NODE C_TX_PROBE RUST_ORACLE C_SUBMIT_PROBE")
     main(*[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]])

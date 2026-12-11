@@ -319,3 +319,11 @@ resolve hosts or use proxies, and accepts only an owned, non-symlink mode
 0600 cookie file. The default network deadline is 10 seconds per request
 (`--timeout-ms 1..60000`), with bounded HTTP headers and an 8 MiB reply cap.
 This is a local read-only tool, not a general HTTP or RPC client.
+
+The C library also exposes typed `xsl_rpc_client_submit_tx` for already-signed
+transactions. It uses that same authenticated numeric-loopback transport and
+checks the exact txid, fee, byte length and relay mode in the reply. If the
+request may have reached the server but the receipt is missing or does not
+match, the result is **unconfirmed**, not rejected. Check that exact txid
+before any retry. The CLI remains read-only. A wallet caller still needs to
+bind the node to the intended network and reserve selected inputs safely.

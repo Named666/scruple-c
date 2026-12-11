@@ -20,13 +20,21 @@ typedef struct {
 typedef enum {
     XSL_RPC_CALL_OK, XSL_RPC_CALL_INVALID, XSL_RPC_CALL_COOKIE,
     XSL_RPC_CALL_UNREACHABLE, XSL_RPC_CALL_TIMEOUT, XSL_RPC_CALL_AUTH,
-    XSL_RPC_CALL_RESPONSE, XSL_RPC_CALL_REJECTED
+    XSL_RPC_CALL_RESPONSE, XSL_RPC_CALL_REJECTED, XSL_RPC_CALL_UNCERTAIN
 } XslRpcCallResult;
 
 /* No arbitrary method/params. Hashes are required only for the wallet queries
  * (0..1000 entries of 64 hex characters); height selects the active chain. */
 XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *, XslRpcReadMethod, uint64_t height,
                                      const char *const hashes[], size_t count, XslRpcAnswer *);
+/* Deliver exact, already-signed hex once, only to an authenticated loopback
+ * RPC. The caller must independently bind the endpoint to the intended
+ * network, approve the spend and safely reserve the inputs. Do not retry
+ * UNCERTAIN automatically: the node may already have accepted the tx.
+ * No id/shape/size/fee/relay-policy mismatch is reported as success. */
+XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *, const char *hex,
+                                         const char *expected_txid, uint64_t expected_fee,
+                                         int fast_fluff);
 void xsl_rpc_answer_free(XslRpcAnswer *);
 const char *xsl_rpc_call_error(XslRpcCallResult);
 int xsl_rpc_client_hash(const char *);
