@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet_create.h"
+#include "wallet_write_internal.h"
 #include "wallet_crypto.h"
 #include "wallet_file.h"
 #include "wallet_key.h"
@@ -36,26 +37,28 @@ static void hex(char *dst, const unsigned char *data, size_t n)
     dst[n * 2] = 0;
 }
 
-static int derive_key(Buffer *b, const unsigned char seed[static 64], uint32_t index,
-                      char address[static XSL_ADDRESS_TEXT_MAX])
+size_t xsl_wallet_make_record(const uint8_t *seed, uint32_t index, char *json, size_t cap,
+                              char address[static XSL_ADDRESS_TEXT_MAX])
 {
     unsigned char pub[XSL_SQISIGN_KEY_BYTES], sec[XSL_SQISIGN_SECRET_KEY_BYTES], hash[32];
     char pub_hex[2 * sizeof pub + 1], sec_hex[2 * sizeof sec + 1], hash_hex[65];
-    int ok = xsl_wallet_keypair_from_master_seed(seed, index, pub, sec) &&
-             xsl_wallet_address_hash(pub, hash) &&
-             xsl_address_format_legacy(1, hash, address, XSL_ADDRESS_TEXT_MAX);
-    if (ok) {
+    int ok = seed ? xsl_wallet_keypair_from_master_seed(seed, index, pub, sec) :
+                    xsl_sqi_keypair(pub, sec);
+    int n = 0;
+    if (ok && xsl_wallet_address_hash(pub, hash) &&
+        xsl_address_format_legacy(1, hash, address, XSL_ADDRESS_TEXT_MAX)) {
+        char prefix[32] = {0};
+        if (seed) (void)snprintf(prefix, sizeof prefix, "\"index\":%" PRIu32 ",", index);
         hex(pub_hex, pub, sizeof pub);
         hex(sec_hex, sec, sizeof sec);
         hex(hash_hex, hash, sizeof hash);
-        ok = add(b, "%s{\"index\":%" PRIu32 ",\"address\":\"%s\","
-                    "\"addr_hash_hex\":\"%s\",\"pubkey_hex\":\"%s\","
-                    "\"secret_key_hex\":\"%s\"}",
-                 index ? "," : "", index, address, hash_hex, pub_hex, sec_hex);
+        n = snprintf(json, cap, "{%s\"address\":\"%s\",\"addr_hash_hex\":\"%s\","
+                                "\"pubkey_hex\":\"%s\",\"secret_key_hex\":\"%s\"}",
+                     prefix, address, hash_hex, pub_hex, sec_hex);
     }
     xsl_wallet_crypto_wipe(sec, sizeof sec);
     xsl_wallet_crypto_wipe(sec_hex, sizeof sec_hex);
-    return ok;
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
 
 static int wallet_json(Buffer *b, const unsigned char seed[static 64],
@@ -73,8 +76,11 @@ static int wallet_json(Buffer *b, const unsigned char seed[static 64],
     xsl_wallet_crypto_wipe(entropy_hex, sizeof entropy_hex);
     char address[XSL_ADDRESS_TEXT_MAX];
     for (uint32_t i = 0; i < count && ok; ++i) {
-        ok = derive_key(b, seed, i * 2, address);
-        if (!i && ok) strcpy(first, address);
+        if (i && !add(b, ",")) return 0;
+        size_t n = xsl_wallet_make_record(seed, i * 2, b->p + b->n, b->cap - b->n, address);
+        if (!n) return 0;
+        b->n += n;
+        if (!i) strcpy(first, address);
     }
     return ok && add(b, "],\"pending_spent\":[],\"tx_history\":[],"
                        "\"frozen_outpoints\":[],\"labels\":{}}");
@@ -82,7 +88,7 @@ static int wallet_json(Buffer *b, const unsigned char seed[static 64],
 
 static int envelope(Buffer *b, const Buffer *wallet, const char *password)
 {
-    if (!password) return add(b, "{\"version\":1,\"encrypted\":false,\"wallet\":%s}\n", wallet->p);
+    if (!password) return add(b, "{\"version\":1,\"encrypted\":false,\"wallet\":%.*s}\n", (int)wallet->n, wallet->p);
     XslWalletEnvelope env;
     const size_t n = wallet->n + XSL_WALLET_TAG_BYTES;
     unsigned char *cipher = malloc(n);
@@ -103,6 +109,22 @@ static int envelope(Buffer *b, const Buffer *wallet, const char *password)
     xsl_wallet_crypto_wipe(cipher, n);
     free(cipher);
     return ok;
+}
+
+int xsl_wallet_make_envelope(XslJsonView payload, const char *password, XslWalletBytes *out)
+{
+    size_t n = (size_t)(payload.end - payload.start);
+    if (n > XSL_WALLET_FILE_MAX) return 0;
+    Buffer inner = {.p = (char *)payload.start, .n = n};
+    Buffer outer = {.cap = n * 2 + 512};
+    outer.p = malloc(outer.cap);
+    if (!outer.p) return 0;
+    if (!envelope(&outer, &inner, password)) {
+        xsl_wallet_bytes_wipe((XslWalletBytes){(unsigned char *)outer.p, outer.cap});
+        return 0;
+    }
+    *out = (XslWalletBytes){(unsigned char *)outer.p, outer.n};
+    return 1;
 }
 
 static XslWalletCreateResult destination(const char *path)

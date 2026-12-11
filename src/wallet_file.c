@@ -64,8 +64,20 @@ static int write_all(int fd, const uint8_t *data, size_t length)
     return 1;
 }
 
+enum WriteMode { REPLACE, CREATE_PRIVATE, REPLACE_PRIVATE };
+
+static int is_same_private_file(int dir, const char *name, const struct stat *expected)
+{
+    struct stat st;
+    return !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+           st.st_uid == geteuid() && (st.st_mode & 0777) == 0600 && expected &&
+           st.st_dev == expected->st_dev && st.st_ino == expected->st_ino &&
+           st.st_size == expected->st_size && st.st_mtime == expected->st_mtime &&
+           st.st_ctime == expected->st_ctime;
+}
+
 static XslWalletFileStatus write_atomic(const char *path, const void *data,
-                                       size_t length, int create_only)
+                                       size_t length, enum WriteMode mode, const struct stat *expected)
 {
     if (!path || !*path || (!data && length)) return XSL_WALLET_FILE_INVALID;
     if (!make_parent_directories(path)) return XSL_WALLET_FILE_IO;
@@ -84,7 +96,7 @@ static XslWalletFileStatus write_atomic(const char *path, const void *data,
     if (directory < 0) { free(temporary); return XSL_WALLET_FILE_IO; }
     XslWalletFileStatus result = XSL_WALLET_FILE_IO;
     struct stat st;
-    if (create_only &&
+    if (mode != REPLACE &&
         (fstat(directory, &st) || st.st_uid != geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH))))
         goto done;
     int fd = -1;
@@ -109,12 +121,12 @@ static XslWalletFileStatus write_atomic(const char *path, const void *data,
     if (fd < 0) goto done;
     int ok = fchmod(fd, S_IRUSR | S_IWUSR) == 0 && write_all(fd, data, length) && fsync(fd) == 0;
     if (close(fd) != 0) ok = 0;
-    if (ok) {
-        int published = create_only ? linkat(directory, temporary, directory, name, 0) :
+    if (ok && (mode != REPLACE_PRIVATE || is_same_private_file(directory, name, expected))) {
+        int published = mode == CREATE_PRIVATE ? linkat(directory, temporary, directory, name, 0) :
                                       renameat(directory, temporary, directory, name);
         if (published == 0) result = XSL_WALLET_FILE_OK;
     }
-    if (create_only || result != XSL_WALLET_FILE_OK) (void)unlinkat(directory, temporary, 0);
+    if (mode == CREATE_PRIVATE || result != XSL_WALLET_FILE_OK) (void)unlinkat(directory, temporary, 0);
 done:
     (void)close(directory);
     free(temporary);
@@ -124,11 +136,18 @@ done:
 XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,
                                                        const void *data, size_t length)
 {
-    return write_atomic(path, data, length, 0);
+    return write_atomic(path, data, length, REPLACE, NULL);
 }
 
 XslWalletFileStatus xsl_wallet_file_create_atomic_0600(const char *path,
                                                         const void *data, size_t length)
 {
-    return write_atomic(path, data, length, 1);
+    return write_atomic(path, data, length, CREATE_PRIVATE, NULL);
+}
+
+XslWalletFileStatus xsl_wallet_file_replace_private_0600(const char *path,
+                                                         const void *data, size_t length,
+                                                         const struct stat *expected)
+{
+    return write_atomic(path, data, length, REPLACE_PRIVATE, expected);
 }
