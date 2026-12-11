@@ -94,6 +94,8 @@ jobs:
           python3 tests/p2p/testnet_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
           python3 tests/p2p/testnet_observer_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob node
+          ./nob rpc-client
+          python3 tests/p2p/rpc_client_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-rpc
           python3 tests/p2p/follow_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
           python3 tests/p2p/repair_roundtrip.py upstream/target/release/scruple build/scruple-c-node
           cc -std=c99 -Wall -Wextra -Werror -pedantic -pthread tests/p2p/seed_order_test.c -o build/seed-order-test

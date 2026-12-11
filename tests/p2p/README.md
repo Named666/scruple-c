@@ -63,3 +63,10 @@ with a new operator-supplied peer without a restart.
 seeds and proves that a same-network Rust listener can replace one idle seed
 even before four community sessions exist; gossip and a wrong-network
 reachability response do not retire a seed.
+The native operator client has a separate test:
+`python3 tests/p2p/rpc_client_roundtrip.py RUST_NODE C_NODE C_RPC_CLIENT`
+after `./nob rpc-client`. It compares genesis bytes and wallet query results
+against both daemons and checks private cookie handling, literal loopback,
+bounded response framing, and deadlines. With `scruple-c-rpc` beside the C
+daemon executable, the guarded testnet mining fixture additionally verifies
+the exact adopted block and payout through the native client.

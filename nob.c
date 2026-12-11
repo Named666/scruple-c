@@ -21,6 +21,7 @@ int main(int argc, char **argv)
     bool solo = strcmp(task, "solo-probe") == 0;
     bool headers = strcmp(task, "header-probe") == 0;
     bool bodies = strcmp(task, "body-probe") == 0;
+    bool rpc_client = strcmp(task, "rpc-client") == 0;
     bool wallet = strcmp(task, "wallet-crypto") == 0;
     bool wallet_cli_write = strcmp(task, "wallet-write") == 0;
     bool wallet_cli = strcmp(task, "wallet") == 0 || wallet_cli_write;
@@ -62,11 +63,18 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
+    if (rpc_client) {
+        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                       "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
+                       "tools/rpc_client.c", "src/rpc_client.c", "src/rpc_json.c",
+                       "-o", "build/scruple-c-rpc");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     if (wallet) {
         const char *argon2 = getenv("WALLET_LIBARGON2");
         bool separate = argon2 && strcmp(argon2, "1") == 0;

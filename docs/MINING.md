@@ -122,16 +122,18 @@ not a claim that a block has been accepted on the public testnet.
 4. Record the height and hash from `Mined testnet block`. Neither that log
    nor `Observer reported active testnet block` alone proves independent
    acceptance. On the observer host, confirm the exact hash **by height**
-   using the observer's own loopback RPC:
+   using the observer's own loopback RPC. Build the native client with
+   `./nob rpc-client`, then run:
 
    ```sh
-   python3 tools/verify_testnet_block.py --port 28332 \
-     --cookie-file ./rust-testnet/.cookie --height "$HEIGHT" --hash "$HASH"
+   build/scruple-c-rpc --rpc 127.0.0.1:28332 \
+     --cookie-file ./rust-testnet/.cookie verify-testnet-block "$HEIGHT" "$HASH"
    ```
 
    Use the observer's actual RPC port/data directory. Keep the cookie and
    private wallet material local. The verifier prints only network, height
-   and active hash on success. It does not prove the observer was independent
+   and active hash on success. The older Python verifier is still available
+   if you do not have the C client. Neither proves the observer was independent
    or connected to the public network; establish those when choosing it.
 
 If the relay is unreachable, the observer is behind, or their tips differ,

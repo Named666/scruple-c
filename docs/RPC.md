@@ -300,3 +300,22 @@ while a spend using a detached-only input is not restored.
 `tests/p2p/submit_block_rpc_roundtrip.py` compares exact submission outcomes
 on Rust and C, and verifies that a separate official Rust peer adopts the
 native node's winning tip and UTXOs after a reorg.
+
+## Native read-only client
+
+`./nob rpc-client` builds `build/scruple-c-rpc` without Rust, Python, or
+a third-party HTTP library:
+
+```sh
+build/scruple-c-rpc --rpc 127.0.0.1:28332 --cookie-file ./c-testnet/.cookie info
+build/scruple-c-rpc --rpc 127.0.0.1:28332 --cookie-file ./c-testnet/.cookie get-block 0
+```
+
+`info`, `get-block HEIGHT`, `seen-addresses [HASH ...]`, and `utxos [HASH ...]`
+print the JSON result without the outer RPC envelope. Each hash is a
+64-digit address commitment; an empty hash list returns an empty result.
+The CLI contacts only a numeric IPv4 or IPv6 loopback address, does not
+resolve hosts or use proxies, and accepts only an owned, non-symlink mode
+0600 cookie file. The default network deadline is 10 seconds per request
+(`--timeout-ms 1..60000`), with bounded HTTP headers and an 8 MiB reply cap.
+This is a local read-only tool, not a general HTTP or RPC client.

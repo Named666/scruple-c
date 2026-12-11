@@ -92,6 +92,20 @@ def main(rust, binary):
                     wrong_hash = "00" * 32
                     rejected = subprocess.run([*verification, wrong_hash], text=True, capture_output=True)
                     assert rejected.returncode == 1 and not rejected.stdout
+                    native_client = Path(binary).with_name("scruple-c-rpc")
+                    if native_client.is_file():
+                        rpc_cmd = [str(native_client), "--rpc", f"127.0.0.1:{oport}",
+                                   "--cookie-file", str(odir / ".cookie")]
+                        native = subprocess.check_output(
+                            [*rpc_cmd, "verify-testnet-block", "1", block_id], text=True)
+                        assert json.loads(native) == json.loads(proof)
+                        bad = subprocess.run([*rpc_cmd, "verify-testnet-block", "1", wrong_hash],
+                                             text=True, capture_output=True)
+                        assert bad.returncode == 1 and not bad.stdout
+                        seen = subprocess.check_output([*rpc_cmd, "seen-addresses", PAYOUT], text=True)
+                        utxos = subprocess.check_output([*rpc_cmd, "utxos", PAYOUT], text=True)
+                        assert json.loads(seen) == [PAYOUT]
+                        assert len(json.loads(utxos)) == 1
                     assert log.read_text().count("Mined testnet block ") == 1
                     assert f"port {p2p_port} connected." not in log.read_text()
                     assert proc.poll() is None
