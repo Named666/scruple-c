@@ -1,5 +1,13 @@
 name: C99 and Rust parity
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      continuous_testnet:
+        description: "Run continuous full-memory mining on isolated testnet"
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -132,6 +140,16 @@ jobs:
           python3 tests/p2p/announce_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob node-page-probe
           python3 tests/p2p/reorder_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync build/node-page-probe
+      - name: Continuous full-memory mining (isolated testnet)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.continuous_testnet }}
+        timeout-minutes: 35
+        run: |
+          printf 'C revision: '; git rev-parse HEAD
+          printf 'Rust reference: '; git -C upstream rev-parse HEAD
+          test -x build/scruple-c-rpc
+          export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
+          time python3 -u tests/p2p/daemon_testnet_roundtrip.py \
+            upstream/target/release/scruple build/scruple-c-node --parallel full-memory --continuous
   gui:
     runs-on: ubuntu-latest
     defaults:

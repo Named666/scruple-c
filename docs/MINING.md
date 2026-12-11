@@ -164,3 +164,12 @@ To rehearse the guarded workflow without any public peers, run
 It compares the exact native-mined block and UTXOs across two loopback-only
 official Rust testnet nodes. Add `--continuous` to verify two successive
 blocks and stop the miner with SIGTERM.
+
+
+For the release check on GitHub, run **C99 and Rust parity** manually with
+`continuous_testnet` enabled. The step **Continuous full-memory mining
+(isolated testnet)** reuses the normal pinned builds and checks consecutive
+blocks on both Rust nodes, the UTXOs, the native RPC verifier, and graceful
+shutdown. It logs the C and Rust revisions and exact accepted hashes. The
+regular push and pull-request suite keeps its one-block testnet check.
+None of these runs connects to the public testnet.
