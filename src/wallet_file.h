@@ -15,4 +15,9 @@ XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,
                                                        const void *data,
                                                        size_t length);
 
+/* Publish only to a missing destination; never replace, even on a race. */
+XslWalletFileStatus xsl_wallet_file_create_atomic_0600(const char *path,
+                                                        const void *data,
+                                                        size_t length);
+
 #endif
