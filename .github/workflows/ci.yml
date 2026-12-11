@@ -99,6 +99,7 @@ jobs:
           python3 tests/p2p/rpc_client_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-rpc
           python3 tests/p2p/wallet_balance_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
           python3 tests/p2p/wallet_rescan_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
+          python3 tests/p2p/wallet_tx_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/wallet-tx-probe upstream/target/release/examples/c_parity_oracle
           python3 tests/p2p/follow_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
           python3 tests/p2p/repair_roundtrip.py upstream/target/release/scruple build/scruple-c-node
           cc -std=c99 -Wall -Wextra -Werror -pedantic -pthread tests/p2p/seed_order_test.c -o build/seed-order-test
