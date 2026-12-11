@@ -14,16 +14,17 @@
 #include <time.h>
 #include <unistd.h>
 
-typedef struct {
+typedef struct XslFollowLink {
     XslFollow *manager;
     XslFollowPeer address;
     pthread_t worker;
-    int socket;
+    int socket, dns_seed, hello;
 } Connection;
 
 struct XslFollow {
     Connection peers[XSL_FOLLOW_MAX];
-    size_t started, seed_count;
+    size_t started, seed_count, community_online;
+    int defer_seed;
     XslFollowPeer seeds[XSL_FOLLOW_SEEDS_MAX];
     pthread_t resolver;
     int resolver_started;
@@ -82,6 +83,20 @@ static int duplicate_socket(const XslFollow *m, int fd)
     return 0;
 }
 
+enum { SEED_GRACE_SECONDS = 12, SEED_COMMUNITY_MIN = 4 };
+
+void xsl_follow_hello(XslFollowLink *p)
+{
+    if (!p) return;
+    XslFollow *m = p->manager;
+    pthread_mutex_lock(&m->lock);
+    if (!p->hello) {
+        p->hello = 1;
+        if (!p->dns_seed) ++m->community_online;
+    }
+    pthread_mutex_unlock(&m->lock);
+}
+
 /* Only the connection thread closes its socket. Shutdown interrupts I/O
  * without racing a later dial that could reuse the descriptor. */
 static void *follow(void *arg)
@@ -92,6 +107,9 @@ static void *follow(void *arg)
     unsigned failures = 0;
     pthread_mutex_lock(&m->lock);
     while (!m->stop) {
+        while (!m->stop && p->dns_seed && m->community_online >= SEED_COMMUNITY_MIN)
+            pthread_cond_wait(&m->changed, &m->lock);
+        if (m->stop) break;
         pthread_mutex_unlock(&m->lock);
         int fd = xsl_peer_connect(host, port);
         pthread_mutex_lock(&m->lock);
@@ -105,8 +123,12 @@ static void *follow(void *arg)
         }
         p->socket = fd;
         pthread_mutex_unlock(&m->lock);
-        int negotiated = fd >= 0 && m->session(fd, host, port, m->context);
+        int negotiated = fd >= 0 && m->session(fd, host, port, p, m->context);
         pthread_mutex_lock(&m->lock);
+        if (p->hello && !p->dns_seed &&
+            --m->community_online == SEED_COMMUNITY_MIN - 1)
+            pthread_cond_broadcast(&m->changed);
+        p->hello = 0;
         p->socket = -1;
         if (fd >= 0) close(fd);
         if (m->stop) break;
@@ -127,12 +149,13 @@ static void *follow(void *arg)
 }
 
 /* Caller holds the lock. Published slots are immutable until shutdown. */
-static int spawn_peer(XslFollow *m, const XslFollowPeer *address)
+static int spawn_peer(XslFollow *m, const XslFollowPeer *address, int dns_seed)
 {
     Connection *p = &m->peers[m->started];
     p->manager = m;
     p->address = *address;
     p->socket = -1;
+    p->dns_seed = dns_seed;
     if (pthread_create(&p->worker, NULL, follow, p) != 0) return 0;
     ++m->started;
     return 1;
@@ -162,13 +185,27 @@ static SeedAnswers resolve_seed(const XslFollowPeer *seed)
     return answers;
 }
 
+static int wait_locked(XslFollow *m, unsigned seconds)
+{
+    struct timespec until;
+    if (clock_gettime(CLOCK_MONOTONIC, &until) != 0) return 0;
+    until.tv_sec += seconds;
+    while (!m->stop && pthread_cond_timedwait(&m->changed, &m->lock, &until) == 0) {}
+    return !m->stop;
+}
+
 /* Expand usable A/AAAA records into numeric candidates. Interleave seed
  * lists so one large answer cannot consume every available slot. */
 static void *bootstrap(void *opaque)
 {
     XslFollow *m = opaque;
     pthread_mutex_lock(&m->lock);
+    if (m->defer_seed && !wait_locked(m, SEED_GRACE_SECONDS)) goto done;
     while (!m->stop && m->started < XSL_FOLLOW_MAX) {
+        if (m->community_online >= SEED_COMMUNITY_MIN) {
+            if (!wait_locked(m, 30)) break;
+            continue;
+        }
         SeedAnswers answers[XSL_FOLLOW_SEEDS_MAX];
         for (size_t i = 0; i < m->seed_count && !m->stop; ++i) {
             pthread_mutex_unlock(&m->lock);
@@ -176,22 +213,21 @@ static void *bootstrap(void *opaque)
             pthread_mutex_lock(&m->lock);
         }
         if (m->stop) break;
+        if (m->community_online >= SEED_COMMUNITY_MIN) continue;
         for (size_t row = 0; row < XSL_FOLLOW_MAX && m->started < XSL_FOLLOW_MAX; ++row) {
             for (size_t i = 0; i < m->seed_count && m->started < XSL_FOLLOW_MAX; ++i) {
                 if (row >= answers[i].count) continue;
                 const XslFollowPeer *peer = &answers[i].addresses[row];
                 size_t j = 0;
                 while (j < m->started && !same_peer(&m->peers[j].address, peer)) ++j;
-                if (j != m->started || !spawn_peer(m, peer)) continue;
+                if (j != m->started || !spawn_peer(m, peer, 1)) continue;
                 fprintf(stderr, "Bootstrap endpoint %s port %s.\n", peer->host, peer->port);
             }
         }
         if (m->started == XSL_FOLLOW_MAX) break;
-        struct timespec retry;
-        if (clock_gettime(CLOCK_MONOTONIC, &retry) != 0) break;
-        retry.tv_sec += 30;
-        while (!m->stop && pthread_cond_timedwait(&m->changed, &m->lock, &retry) == 0) {}
+        if (!wait_locked(m, 30)) break;
     }
+done:
     pthread_mutex_unlock(&m->lock);
     return NULL;
 }
@@ -207,6 +243,7 @@ XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
     m->session = session;
     m->context = context;
     m->seed_count = seed_count;
+    m->defer_seed = count >= SEED_COMMUNITY_MIN;
     if (seed_count) memcpy(m->seeds, seeds, seed_count * sizeof *seeds);
     if (pthread_mutex_init(&m->lock, NULL) != 0) goto fail;
     pthread_condattr_t attr;
@@ -217,7 +254,7 @@ XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
     if (!cond_ready) goto mutex;
     pthread_mutex_lock(&m->lock);
     int ready = 1;
-    for (size_t i = 0; i < count && ready; ++i) ready = spawn_peer(m, &peers[i]);
+    for (size_t i = 0; i < count && ready; ++i) ready = spawn_peer(m, &peers[i], 0);
     if (ready && seed_count && count < XSL_FOLLOW_MAX) {
         m->resolver_started = pthread_create(&m->resolver, NULL, bootstrap, m) == 0;
         ready = m->resolver_started;
@@ -252,7 +289,7 @@ XslFollowAdd xsl_follow_add_saved(XslFollow *m, const XslFollowPeer *address,
         }
         if (i == XSL_FOLLOW_MAX) result = XSL_FOLLOW_FULL;
         else if (save && !save(context)) result = XSL_FOLLOW_SAVE;
-        else if (i < m->started || spawn_peer(m, address)) result = XSL_FOLLOW_ADDED;
+        else if (i < m->started || spawn_peer(m, address, 0)) result = XSL_FOLLOW_ADDED;
     }
     pthread_mutex_unlock(&m->lock);
     return result;

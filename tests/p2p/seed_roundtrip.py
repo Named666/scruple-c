@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+from seed_startup_roundtrip import main as seed_startup
 from follow_roundtrip import following, wait_tip, wait_until
 from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wait_peer
 from testnet_roundtrip import BLOCK1_ID, PAYOUT_HASH
@@ -62,6 +63,7 @@ def main(rust, c_node, c_sync):
                 assert "Bootstrap endpoint 239.1.1.1 " not in notes
                 assert notes.count(" connected.") == 1
     print("C and Rust bootstrapped from the same isolated testnet seed names and matched UTXOs.")
+    seed_startup(c_node)
 
 
 if __name__ == "__main__":

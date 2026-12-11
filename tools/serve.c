@@ -71,8 +71,10 @@ typedef struct {
 #endif
 } PeerTask;
 
+struct XslFollowLink;
 static int run_session(int fd, XslNetwork, XslStore *, const char *external_addr,
-                       const char *outbound_host, const char *outbound_port, PeerTask *inbound);
+                       const char *outbound_host, const char *outbound_port, PeerTask *inbound,
+                       struct XslFollowLink *link);
 
 #ifdef XSL_FOLLOW_ENABLED
 enum { INBOUND_DRAIN_MAX = XSL_RELAY_DRAIN_MAX };
@@ -505,7 +507,7 @@ static void *peer_worker(void *opaque)
     int flags = fcntl(task->fd, F_GETFL);
     if (flags >= 0 && fcntl(task->fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
         xsl_store_open(task->database, task->network, &store) == XSL_STORE_OK) {
-        (void)run_session(task->fd, task->network, store, task->external_addr, NULL, NULL, task);
+        (void)run_session(task->fd, task->network, store, task->external_addr, NULL, NULL, task, NULL);
         xsl_store_close(store);
     }
     release_session(task);
@@ -1069,8 +1071,12 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
 #endif
 
 static int run_session(int fd, XslNetwork net, XslStore *store, const char *external_addr,
-                       const char *outbound_host, const char *outbound_port, PeerTask *inbound)
+                       const char *outbound_host, const char *outbound_port, PeerTask *inbound,
+                       struct XslFollowLink *link)
 {
+#ifndef XSL_FOLLOW_ENABLED
+    (void)link;
+#endif
     int handshaken = 0;
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay = xsl_relay_open();
@@ -1149,6 +1155,9 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             }
 #endif
             handshaken = 1;
+#ifdef XSL_FOLLOW_ENABLED
+            xsl_follow_hello(link);
+#endif
         } else if (frame.kind == XSL_P2P_MSG_PING) {
             if (frame.payload_len != 8 || !send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
 #ifdef XSL_FOLLOW_ENABLED
@@ -1665,7 +1674,8 @@ static int self_connection(int fd, const OutboundContext *ctx)
                        NI_NUMERICHOST) == 0 && !strcmp(addr, local_addr);
 }
 
-static int outbound_session(int fd, const char *host, const char *port, void *opaque)
+static int outbound_session(int fd, const char *host, const char *port,
+                            XslFollowLink *link, void *opaque)
 {
     const OutboundContext *ctx = opaque;
     if (self_connection(fd, ctx)) return 0;
@@ -1674,7 +1684,7 @@ static int outbound_session(int fd, const char *host, const char *port, void *op
         xsl_peer_same(&remote, ctx->mining_observer)) return 0;
     XslStore *store = NULL;
     if (xsl_store_open(ctx->database, ctx->network, &store) != XSL_STORE_OK) return 0;
-    int negotiated = run_session(fd, ctx->network, store, ctx->advertise, host, port, NULL);
+    int negotiated = run_session(fd, ctx->network, store, ctx->advertise, host, port, NULL, link);
     xsl_store_close(store);
     return negotiated;
 }

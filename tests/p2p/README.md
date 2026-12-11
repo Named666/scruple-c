@@ -50,3 +50,9 @@ python3 tests/p2p/full_header_pages.py upstream/target/release/scruple \
 
 The smaller page probe runs in CI; the real wire-boundary test takes several
 minutes of RandomX work.
+
+`seed_roundtrip.py` compares C and pinned Rust bootstrap from isolated testnet
+seed names. Its `seed_startup_roundtrip.py` case checks the 12-second startup
+grace for four configured/saved peers: four validated HELLOs suppress seed
+dialing; four open TCP connections without HELLO do not. It does not exercise
+retiring established DNS seeds or reclaiming their slots.
