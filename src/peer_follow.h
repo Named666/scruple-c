@@ -7,10 +7,14 @@
 enum { XSL_FOLLOW_MAX = 8, XSL_FOLLOW_SEEDS_MAX = 11, XSL_FOLLOW_HOST_MAX = 254 };
 typedef struct { char host[XSL_FOLLOW_HOST_MAX]; char port[6]; } XslFollowPeer;
 typedef struct XslFollow XslFollow;
+typedef struct XslFollowLink XslFollowLink;
 
 /* The manager owns each socket. A session callback returns nonzero if
  * HELLO completed, and must not close the socket. Context lives until stop. */
-typedef int (*XslFollowSession)(int fd, const char *host, const char *port, void *context);
+typedef int (*XslFollowSession)(int fd, const char *host, const char *port,
+                                XslFollowLink *, void *context);
+/* A callback marks a validated HELLO once, before entering the session loop. */
+void xsl_follow_hello(XslFollowLink *);
 XslFollow *xsl_follow_start(const XslFollowPeer *explicit_peers, size_t explicit_count,
                            const XslFollowPeer *seeds, size_t seed_count,
                            XslFollowSession, void *context);
