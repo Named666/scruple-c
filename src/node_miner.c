@@ -14,7 +14,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { DEVNET_BATCH = 64, TESTNET_BATCH = 65536 };
+enum { DEVNET_BATCH = 64, TESTNET_BATCH = 65536, OBSERVER_POLL_MS = 2000 };
 struct XslNodeMiner {
     XslNetwork net;
     XslTestnetMiningPeers testnet;
@@ -33,7 +33,8 @@ struct XslNodeMiner {
 
 typedef struct {
     XslNodeMiner *miner;
-    XslHash parent;
+    XslIndexedHeader parent;
+    int64_t next_observer;
     unsigned polls;
 } Work;
 
@@ -119,16 +120,38 @@ static int publish(XslNodeMiner *miner, const XslIndexedHeader *block)
     return 0;
 }
 
+static int64_t miner_now_ms(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 static int cancel_work(void *opaque)
 {
     Work *work = opaque;
-    if (should_stop(work->miner)) return 1;
+    XslNodeMiner *miner = work->miner;
+    if (should_stop(miner)) return 1;
     /* Check persistent chain state periodically; the commit operation checks
      * the parent and best header atomically even between polls. */
     if (work->polls++ % 8) return 0;
     XslIndexedHeader tip;
-    return !transport_ready(work->miner) || !synced(work->miner->store, &tip) ||
-           memcmp(tip.id, work->parent, XSL_HASH_SIZE) != 0;
+    if (!transport_ready(miner) || !synced(miner->store, &tip) ||
+        memcmp(tip.id, work->parent.id, XSL_HASH_SIZE) != 0) return 1;
+    if (miner->net != XSL_TESTNET) return 0;
+
+    int64_t now = miner_now_ms();
+    if (now < 0) return 1;
+    if (now < work->next_observer) return 0;
+    if (!same_parent(miner, &miner->testnet.observer, &work->parent)) {
+        fputs("Testnet mining cancelled: observer no longer reports this parent.\n", stderr);
+        return 1;
+    }
+    /* Pace successful probes from completion, not from the start of I/O. */
+    now = miner_now_ms();
+    if (now < 0 || should_stop(miner)) return 1;
+    work->next_observer = now + OBSERVER_POLL_MS;
+    return 0;
 }
 
 static void *mine(void *opaque)
@@ -165,8 +188,12 @@ static void *mine(void *opaque)
             context.entry.header.nonce = nonce;
             xsl_header_encode(&context.entry.header, bytes);
             nonce += budget;
-            Work work = {.miner = miner};
-            memcpy(work.parent, parent.id, XSL_HASH_SIZE);
+            Work work = {.miner = miner, .parent = parent};
+            if (miner->net == XSL_TESTNET) {
+                int64_t started = miner_now_ms();
+                if (started < 0) break;
+                work.next_observer = started + OBSERVER_POLL_MS;
+            }
             XslHash id;
             XslMineStatus outcome = xsl_mine_block_cancellable(
                 miner->proof, context.seed, bytes, length, budget, id, cancel_work, &work);
@@ -177,7 +204,7 @@ static void *mine(void *opaque)
                     xsl_header_decode(bytes, XSL_HEADER_SIZE, &header) == XSL_WIRE_OK &&
                     xsl_verify_header(miner->proof, miner->net, &header, (uint64_t)now,
                                       xsl_store_header, miner->store, &found) == XSL_HEADER_OK &&
-                    memcmp(id, found.id, XSL_HASH_SIZE) == 0 &&
+                    memcmp(id, found.id, XSL_HASH_SIZE) == 0 && !should_stop(miner) &&
                     xsl_store_connect_mined(miner->store, &found, bytes, length,
                                              xsl_verify_signature_reference, NULL, NULL) == XSL_STORE_OK) {
                     --miner->remaining;

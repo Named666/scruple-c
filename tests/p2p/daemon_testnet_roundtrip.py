@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 from follow_roundtrip import following, wait_until
 from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wait_peer
@@ -52,6 +53,21 @@ def main(rust, binary):
 
         with node(rust, rdir, network="testnet", p2p=True) as (rport, rcookie):
             relay = f"127.0.0.1:{wait_peer(rdir)}"
+            # A real peer port that accepts TCP but never completes HELLO
+            # must not keep the worker or daemon alive after cancellation.
+            with socket.socket() as stalled:
+                stalled.bind(("127.0.0.1", 0))
+                stalled.listen(1)
+                stalled.settimeout(10)
+                observer = f"127.0.0.1:{stalled.getsockname()[1]}"
+                with following(binary, db, [], log, extra=opts(relay, observer), network="testnet") as (proc, _):
+                    stream, _ = stalled.accept()
+                    with stream:
+                        start = time.monotonic()
+                        proc.terminate()
+                        proc.wait(timeout=5)
+                        assert time.monotonic() - start < 5
+                        assert "Mined testnet block " not in log.read_text()
             with node(rust, wrong, p2p=True) as _:
                 observer = f"127.0.0.1:{wait_peer(wrong)}"
                 with following(binary, db, [], log, extra=opts(relay, observer), network="testnet"):
