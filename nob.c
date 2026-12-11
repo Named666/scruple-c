@@ -190,7 +190,7 @@ int main(int argc, char **argv)
                            "src/wallet_tx.c", "src/sqi_verify_ref.c",
                            "src/wallet_pending.c", "src/wallet_send_devnet.c");
         nob_cmd_append(&cmd, "tools/wallet.c", "src/wallet_view.c", "src/wallet_document.c",
-                       "src/wallet_balance.c", "src/wallet_rpc_coin.c", "src/rpc_client.c", "src/rpc_json.c",
+                       "src/wallet_balance.c", "src/wallet_pending_status.c", "src/wallet_rpc_coin.c", "src/rpc_client.c", "src/rpc_json.c",
                        "src/wallet_crypto.c", "src/bip39.c", "vendor/utf8proc/utf8proc.c",
                        "build/libscruple.a", "-lcrypto");
         if (separate) nob_cmd_append(&cmd, "-largon2");
