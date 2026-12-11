@@ -1138,8 +1138,9 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
         if (download->expires && now >= download->expires &&
             !download_body(fd, net, store, peer, download, now)) return 0;
         if (!repair_tick(fd, net, store, peer, ancestry, download, now)) return 0;
-        if (!download->expires && !ancestry->expires && !ancestry->validating &&
-            !ancestry->continuation && xsl_follow_seed_due(link, now) &&
+        int sync_idle = !download->expires && !ancestry->expires &&
+                        !ancestry->validating && !ancestry->continuation;
+        if (xsl_follow_seed_due(link, now, sync_idle) &&
             xsl_store_read_begin(store)) {
             XslIndexedHeader active, best;
             int caught_up = xsl_store_tip(store, &active) && xsl_store_best_header(store, &best, NULL) &&

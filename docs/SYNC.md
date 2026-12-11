@@ -181,14 +181,17 @@ expands their usable IPv4 and IPv6 records into deduplicated numeric endpoints
 up to the eight-slot outbound cap; unresolved seeds are checked every 30
 seconds while slots remain. Devnet has no automatic seeds. `--no-dns-seeds`
 disables the built-ins, and repeatable `--seed HOST:PORT` supplies explicit
-bootstrap names or IPs even when built-ins are disabled. Seed slots are not
-rotated or reclaimed yet. An explicit `--external-addr IP:PORT` is included in
+bootstrap names or IPs even when built-ins are disabled. When caught up with
+four negotiated community peers, C graduates the oldest idle DNS seed aged at
+least 20 seconds, at most one every five seconds. It protects in-flight sync
+and reuses the freed slot. Rust also graduates seeds under four community
+peers when full and a fresh community candidate is ready; C does not yet. An explicit `--external-addr IP:PORT` is included in
 outbound and inbound HELLO messages; it must be a numeric address, with
 brackets around IPv6. The node requests peer lists at handshake and every 30
 seconds, stores valid numeric addresses in SQLite, and dials learned addresses
 when an outbound slot is available. Saved peer hints are retried after restart;
-configured peers take precedence. Candidate selection is still first-seen and
-slots are not reclaimed or re-ranked. Use listener port `0` to pick a free
+configured peers take precedence. Candidate selection is still first-seen;
+C does not re-rank the community peer book. Use listener port `0` to pick a free
 one and read the actual port from the startup log. The existing concurrent
 serving limits apply. Header replies use one SQLite read snapshot, and block
 lookup searches active and side storage in one query, so a concurrent chain
@@ -202,7 +205,8 @@ HELLO advertisement, even if an external address is configured. With
 by favoring eviction of peers neither syncing nor served a recent sync response, then peers
 that already received a peer list, then peers sharing an IP, then older
 sessions. The ordinary policy never rotates at limits below sixteen.
-Proactive idle rotation and seed-slot graduation are not yet implemented.
+Proactive seed-mode rotation requires four verified, shareable outbound
+community endpoints; Rust can also use its broader healthy peer book.
 
 Each active outbound endpoint has one persistent session; it negotiates
 HELLO, requests headers, and downloads missing bodies on that same socket.
