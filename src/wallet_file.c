@@ -3,7 +3,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,24 +64,33 @@ static int write_all(int fd, const uint8_t *data, size_t length)
     return 1;
 }
 
-XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,
-                                                       const void *data,
-                                                       size_t length)
+static XslWalletFileStatus write_atomic(const char *path, const void *data,
+                                       size_t length, int create_only)
 {
     if (!path || !*path || (!data && length)) return XSL_WALLET_FILE_INVALID;
     if (!make_parent_directories(path)) return XSL_WALLET_FILE_IO;
 
-    size_t path_len = strlen(path);
-    if (path_len > SIZE_MAX - 64 || path_len > INT_MAX) return XSL_WALLET_FILE_INVALID;
-    char *temporary = malloc(path_len + 64);
-    if (!temporary) return XSL_WALLET_FILE_IO;
     const char *slash = strrchr(path, '/');
     const char *name = slash ? slash + 1 : path;
-    const size_t prefix = slash ? (size_t)(slash - path + 1) : 0;
+    size_t name_len = strlen(name);
+    if (!name_len || name_len > SIZE_MAX - 64 || !strcmp(name, ".") || !strcmp(name, ".."))
+        return XSL_WALLET_FILE_INVALID;
+    char *parent = slash ? strndup(path, slash == path ? 1 : (size_t)(slash - path))
+                         : strdup(".");
+    char *temporary = malloc(name_len + 64);
+    if (!parent || !temporary) { free(parent); free(temporary); return XSL_WALLET_FILE_IO; }
+    int directory = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(parent);
+    if (directory < 0) { free(temporary); return XSL_WALLET_FILE_IO; }
+    XslWalletFileStatus result = XSL_WALLET_FILE_IO;
+    struct stat st;
+    if (create_only &&
+        (fstat(directory, &st) || st.st_uid != geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH))))
+        goto done;
     int fd = -1;
     for (unsigned attempt = 0; attempt < 8; ++attempt) {
         uint8_t random[8];
-        if (!random_bytes(random, sizeof random)) { free(temporary); return XSL_WALLET_FILE_IO; }
+        if (!random_bytes(random, sizeof random)) goto done;
         char suffix[17];
         static const char hex[] = "0123456789abcdef";
         for (size_t i = 0; i < sizeof random; ++i) {
@@ -90,22 +98,37 @@ XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,
             suffix[2*i+1] = hex[random[i] & 15];
         }
         suffix[16] = '\0';
-        int n = snprintf(temporary, path_len + 64, "%.*s.%s.tmp.%ld.%s",
-                         (int)prefix, path, name, (long)getpid(), suffix);
-        if (n < 0 || (size_t)n >= path_len + 64) { free(temporary); return XSL_WALLET_FILE_IO; }
-        fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+        int n = snprintf(temporary, name_len + 64, ".%s.tmp.%ld.%s",
+                         name, (long)getpid(), suffix);
+        if (n < 0 || (size_t)n >= name_len + 64) goto done;
+        fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                    S_IRUSR | S_IWUSR);
         if (fd >= 0) break;
-        if (errno != EEXIST) { free(temporary); return XSL_WALLET_FILE_IO; }
+        if (errno != EEXIST) goto done;
     }
-    if (fd < 0) { free(temporary); return XSL_WALLET_FILE_IO; }
-    int ok = write_all(fd, data, length) && fsync(fd) == 0;
+    if (fd < 0) goto done;
+    int ok = fchmod(fd, S_IRUSR | S_IWUSR) == 0 && write_all(fd, data, length) && fsync(fd) == 0;
     if (close(fd) != 0) ok = 0;
-    if (!ok || rename(temporary, path) != 0) {
-        (void)unlink(temporary);
-        free(temporary);
-        return XSL_WALLET_FILE_IO;
+    if (ok) {
+        int published = create_only ? linkat(directory, temporary, directory, name, 0) :
+                                      renameat(directory, temporary, directory, name);
+        if (published == 0) result = XSL_WALLET_FILE_OK;
     }
+    if (create_only || result != XSL_WALLET_FILE_OK) (void)unlinkat(directory, temporary, 0);
+done:
+    (void)close(directory);
     free(temporary);
+    return result;
+}
 
-    return XSL_WALLET_FILE_OK;
+XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,
+                                                       const void *data, size_t length)
+{
+    return write_atomic(path, data, length, 0);
+}
+
+XslWalletFileStatus xsl_wallet_file_create_atomic_0600(const char *path,
+                                                        const void *data, size_t length)
+{
+    return write_atomic(path, data, length, 1);
 }

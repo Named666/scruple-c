@@ -73,6 +73,8 @@ jobs:
           cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --bin scruple
           WALLET_LIBARGON2=1 ./nob wallet
           python3 tests/wallet_view/interop.py build/scruple-c-wallet upstream/target/release/scruple
+          WALLET_LIBARGON2=1 ./nob wallet-write
+          python3 tests/wallet_create/interop.py build/scruple-c-wallet upstream/target/release/scruple
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob mine
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob header-probe
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob solo-probe

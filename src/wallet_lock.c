@@ -55,10 +55,16 @@ XslWalletLockStatus xsl_wallet_lock_acquire(const char *wallet_path,
         lock->path = NULL;
         return XSL_WALLET_LOCK_IO;
     }
-    lock->fd = open(lock->path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+    lock->fd = open(lock->path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR);
     if (lock->fd < 0) {
         free(lock->path);
         lock->path = NULL;
+        return XSL_WALLET_LOCK_IO;
+    }
+    struct stat st;
+    if (fstat(lock->fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_mode & (S_IRWXG | S_IRWXO)) {
+        xsl_wallet_lock_release(lock);
         return XSL_WALLET_LOCK_IO;
     }
     if (flock(lock->fd, LOCK_EX | LOCK_NB) == 0) return XSL_WALLET_LOCK_OK;

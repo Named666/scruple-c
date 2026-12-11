@@ -22,7 +22,8 @@ int main(int argc, char **argv)
     bool headers = strcmp(task, "header-probe") == 0;
     bool bodies = strcmp(task, "body-probe") == 0;
     bool wallet = strcmp(task, "wallet-crypto") == 0;
-    bool wallet_cli = strcmp(task, "wallet") == 0;
+    bool wallet_cli_write = strcmp(task, "wallet-write") == 0;
+    bool wallet_cli = strcmp(task, "wallet") == 0 || wallet_cli_write;
     bool wallet_sqi = strcmp(task, "wallet-sqi") == 0;
     bool wallet_hd = strcmp(task, "wallet-hd") == 0;
     bool wallet_bip39 = strcmp(task, "wallet-bip39") == 0;
@@ -62,7 +63,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !wallet_sqi && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -157,16 +158,25 @@ int main(int argc, char **argv)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
     if (wallet_cli) {
+        if (wallet_cli_write && (!sqi_include || !sqi_library)) {
+            nob_log(NOB_ERROR, "wallet-write needs ENABLE_SIGN=ON SQISIGN_INCLUDE_DIR and SQISIGN_LIBRARY");
+            return 2;
+        }
         const char *argon2 = getenv("WALLET_LIBARGON2");
         bool separate = argon2 && strcmp(argon2, "1") == 0;
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc",
                        "-Ivendor/utf8proc");
         if (separate) nob_cmd_append(&cmd, "-DXSL_WALLET_USE_LIBARGON2");
+        if (wallet_cli_write)
+            nob_cmd_append(&cmd, "-DXSL_WALLET_ENABLE_WRITE", "-DENABLE_SIGN", "-DSQISIGN_VARIANT=p324_3",
+                           "-DSQISIGN_BUILD_TYPE_REF", "-I", sqi_include, "-Ivendor/blake3",
+                           "src/wallet_sqi.c", "src/wallet_key.c", "src/wallet_lock.c", "src/wallet_create.c");
         nob_cmd_append(&cmd, "tools/wallet.c", "src/wallet_view.c", "src/rpc_json.c",
                        "src/wallet_crypto.c", "src/bip39.c", "vendor/utf8proc/utf8proc.c",
                        "build/libscruple.a", "-lcrypto");
         if (separate) nob_cmd_append(&cmd, "-largon2");
+        if (wallet_cli_write) nob_cmd_append(&cmd, sqi_library, "-lm");
         nob_cmd_append(&cmd, "-o", "build/scruple-c-wallet");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }

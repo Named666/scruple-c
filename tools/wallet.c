@@ -1,8 +1,16 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet_view.h"
 #include "wallet_crypto.h"
+#ifdef XSL_WALLET_ENABLE_WRITE
+#include "wallet_create.h"
+#include "wallet_entropy.h"
+#include <openssl/rand.h>
+#include <sys/stat.h>
+#include <errno.h>
+#endif
 
 #include <inttypes.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
@@ -10,36 +18,100 @@
 
 typedef struct { const char *path, *explicit; char line[4096]; } Passphrase;
 
-static const char *read_passphrase(void *context)
+static const char *configured_passphrase(const char *explicit)
 {
-    Passphrase *p = context;
-    if (p->explicit) return p->explicit;
+    if (explicit) return explicit;
     const char *env = getenv("SCRUPLE_PASSPHRASE");
-    if (env && *env) return env;
-    struct termios original, no_echo;
-    int tty = isatty(STDIN_FILENO);
-    if (tty) {
-        if (tcgetattr(STDIN_FILENO, &original)) return NULL;
-        no_echo = original;
-        no_echo.c_lflag &= (tcflag_t)~ECHO;
-        if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &no_echo)) return NULL;
+    return env && *env ? env : NULL;
+}
+
+/* Preserve terminal echo on normal exits and common prompt interruptions.
+ * tcsetattr and _exit are async-signal-safe. SIGKILL cannot be handled. */
+static struct termios original_tty;
+static volatile sig_atomic_t echo_disabled;
+static const int prompt_signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+enum { PROMPT_SIGNALS = sizeof prompt_signals / sizeof prompt_signals[0] };
+
+static void abort_prompt(int signal_number)
+{
+    if (echo_disabled) (void)tcsetattr(STDIN_FILENO, TCSANOW, &original_tty);
+    _exit(128 + signal_number);
+}
+
+typedef struct {
+    struct sigaction old[PROMPT_SIGNALS];
+    sigset_t blocked;
+} PromptGuard;
+
+static int hide_echo(PromptGuard *guard)
+{
+    if (tcgetattr(STDIN_FILENO, &original_tty)) return 0;
+    sigemptyset(&guard->blocked);
+    for (size_t i = 0; i < PROMPT_SIGNALS; ++i) sigaddset(&guard->blocked, prompt_signals[i]);
+    sigset_t previous;
+    if (sigprocmask(SIG_BLOCK, &guard->blocked, &previous)) return 0;
+    struct sigaction action = {.sa_handler = abort_prompt, .sa_mask = guard->blocked};
+    size_t installed = 0;
+    while (installed < PROMPT_SIGNALS &&
+           !sigaction(prompt_signals[installed], &action, &guard->old[installed])) ++installed;
+    struct termios hidden = original_tty;
+    hidden.c_lflag &= (tcflag_t)~ECHONL;
+    hidden.c_lflag &= (tcflag_t)~ECHO;
+    if (installed == PROMPT_SIGNALS && !tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden)) {
+        echo_disabled = 1;
+        (void)sigprocmask(SIG_SETMASK, &previous, NULL);
+        return 1;
     }
-    fprintf(stderr, "Passphrase for %s: ", p->path);
+    while (installed) {
+        --installed;
+        (void)sigaction(prompt_signals[installed], &guard->old[installed], NULL);
+    }
+    (void)sigprocmask(SIG_SETMASK, &previous, NULL);
+    return 0;
+}
+
+static int restore_echo(const PromptGuard *guard)
+{
+    sigset_t previous;
+    int blocked = sigprocmask(SIG_BLOCK, &guard->blocked, &previous) == 0;
+    int ok = tcsetattr(STDIN_FILENO, TCSANOW, &original_tty) == 0;
+    echo_disabled = 0;
+    for (size_t i = 0; i < PROMPT_SIGNALS; ++i)
+        (void)sigaction(prompt_signals[i], &guard->old[i], NULL);
+    if (blocked) (void)sigprocmask(SIG_SETMASK, &previous, NULL);
+    return ok;
+}
+
+static int secret_line(const char *prompt, const char *path, char *out, size_t capacity)
+{
+    PromptGuard guard;
+    int tty = isatty(STDIN_FILENO);
+    if (tty && !hide_echo(&guard)) return 0;
+    if (path) fprintf(stderr, "%s%s: ", prompt, path);
+    else fputs(prompt, stderr);
     fflush(stderr);
     size_t len = 0;
     int c, valid = 1;
     while ((c = fgetc(stdin)) != EOF && c != '\n') {
-        if (!c || len == sizeof p->line - 1) { valid = 0; break; }
-        p->line[len++] = (char)c;
+        if (!c || len == capacity - 1) { valid = 0; break; }
+        out[len++] = (char)c;
     }
     if (tty) {
-        if (tcsetattr(STDIN_FILENO, TCSANOW, &original)) valid = 0;
+        if (!restore_echo(&guard)) valid = 0;
         fputc('\n', stderr);
     }
-    if (!valid || ferror(stdin) || (c == EOF && !len)) return NULL;
-    while (len && p->line[len - 1] == '\r') --len;
-    p->line[len] = 0;
-    return p->line;
+    if (!valid || ferror(stdin) || (c == EOF && !len)) return 0;
+    while (len && out[len - 1] == '\r') --len;
+    out[len] = 0;
+    return 1;
+}
+
+static const char *read_passphrase(void *context)
+{
+    Passphrase *p = context;
+    const char *pass = configured_passphrase(p->explicit);
+    if (pass) return pass;
+    return secret_line("Passphrase for ", p->path, p->line, sizeof p->line) ? p->line : NULL;
 }
 
 static int get_index(const char *text, uint32_t *index)
@@ -56,12 +128,169 @@ static int get_index(const char *text, uint32_t *index)
     return 1;
 }
 
+#ifdef XSL_WALLET_ENABLE_WRITE
+typedef enum { OS_ENTROPY, HEX_ENTROPY, DICE_ENTROPY, COINS_ENTROPY, TEXT_ENTROPY } Entropy;
+
+static int generated_entropy(Entropy mode, const char *text, int mix,
+                             uint8_t out[static 32], char note[static 128])
+{
+    size_t n;
+    double bits;
+    const char *how = mix ? "mixed with 32 B OS RNG" : "pure BYOE";
+    switch (mode) {
+    case OS_ENTROPY: return RAND_priv_bytes(out, 32) == 1;
+    case HEX_ENTROPY:
+        snprintf(note, 128, "hex (%s)", mix ? how : "pure 256-bit hex");
+        return xsl_wallet_entropy_hex(text, mix, out) == XSL_WALLET_ENTROPY_OK;
+    case DICE_ENTROPY:
+        if (!xsl_wallet_estimate_dice(text, &n, &bits)) return 0;
+        snprintf(note, 128, "dice (%zu rolls, %.1f bits, %s)", n, bits, how);
+        return xsl_wallet_entropy_dice(text, mix, out) == XSL_WALLET_ENTROPY_OK;
+    case COINS_ENTROPY:
+        if (!xsl_wallet_estimate_coins(text, &n, &bits)) return 0;
+        snprintf(note, 128, "coins (%zu flips, %.1f bits, %s)", n, bits, how);
+        return xsl_wallet_entropy_coins(text, mix, out) == XSL_WALLET_ENTROPY_OK;
+    case TEXT_ENTROPY:
+        snprintf(note, 128, "text (%zu bytes, %s)", strlen(text), how);
+        return xsl_wallet_entropy_text(text, mix, out) == XSL_WALLET_ENTROPY_OK;
+    }
+    return 0;
+}
+
+/* Backup display is only for 'new', after the file has been published. */
+static void print_backup(const char *phrase)
+{
+    puts("========================================================================");
+    puts("  WRITE DOWN THIS 24-WORD RECOVERY PHRASE AND STORE IT OFFLINE!");
+    puts("  It recovers EVERY receiving and change address in this HD wallet.");
+    puts("========================================================================");
+    const char *word = phrase;
+    for (unsigned i = 0; i < 24; ++i) {
+        size_t len = strcspn(word, " ");
+        if (!(i % 6)) fputs("  ", stdout);
+        printf("%2u. %-12.*s%s", i + 1, (int)len, word, i % 6 == 5 ? "\n" : " ");
+        word += len + (word[len] == ' ');
+    }
+    puts("------------------------------------------------------------------------");
+    printf("  Mnemonic: %s\n", phrase);
+    puts("========================================================================");
+}
+
+static int mutate(int argc, char **argv, int recovery)
+{
+    const char *path = "./wallet.json", *explicit = NULL, *input = NULL, *source = NULL;
+    uint32_t gap = recovery ? XSL_WALLET_DEFAULT_GAP : 1;
+    Entropy mode = OS_ENTROPY;
+    unsigned seen = 0;
+    for (int i = 2; i < argc;) {
+        const char *opt = argv[i++];
+        unsigned field;
+        if (!strcmp(opt, "--encrypt")) field = 1;
+        else if (!recovery && !strcmp(opt, "--no-mix-os-rng")) field = 2;
+        else {
+            if (i == argc) goto usage;
+            const char *v = argv[i++];
+            if (!strcmp(opt, "--wallet")) { field = 4; path = v; }
+            else if (!strcmp(opt, "--passphrase")) { field = 8; explicit = v; }
+            else if (recovery && !strcmp(opt, "--mnemonic")) { field = 16; input = v; }
+            else if (recovery && !strcmp(opt, "--gap-limit") && get_index(v, &gap)) field = 32;
+            else if (!recovery) {
+                field = 64;
+                source = v;
+                if (!strcmp(opt, "--entropy-hex")) mode = HEX_ENTROPY;
+                else if (!strcmp(opt, "--entropy-dice")) mode = DICE_ENTROPY;
+                else if (!strcmp(opt, "--entropy-coins")) mode = COINS_ENTROPY;
+                else if (!strcmp(opt, "--entropy-text")) mode = TEXT_ENTROPY;
+                else goto usage;
+            } else goto usage;
+        }
+        if (seen & field) goto usage;
+        seen |= field;
+    }
+    if (!*path || ((seen & 2) && mode == OS_ENTROPY) || gap > XSL_WALLET_MAX_INITIAL_KEYS) goto usage;
+
+    struct stat st;
+    if (!lstat(path, &st)) {
+        fputs("error: wallet file already exists; refusing to overwrite it\n", stderr);
+        return 1;
+    }
+    if (errno != ENOENT) {
+        fputs("error: cannot inspect wallet destination\n", stderr);
+        return 1;
+    }
+    char first[4096] = {0}, confirm[4096] = {0}, note[128] = {0};
+    char phrase[XSL_BIP39_PHRASE_MAX] = {0}, address[XSL_ADDRESS_TEXT_MAX] = {0};
+    uint8_t entropy[32] = {0};
+    size_t entropy_len = sizeof entropy;
+    int rc = 1;
+    const char *pass = configured_passphrase(explicit), *error = NULL;
+    if (recovery) {
+        if (!input && secret_line("Enter recovery phrase: ", NULL, phrase, sizeof phrase)) input = phrase;
+        if (!input || !xsl_bip39_mnemonic_to_entropy_n(input, entropy, &entropy_len))
+            error = "invalid BIP-39 recovery phrase";
+    } else if (!generated_entropy(mode, source, !(seen & 2), entropy, note)) {
+        error = "could not obtain valid wallet entropy";
+    }
+    if (error) goto done;
+    if (pass && !*pass) { error = "passphrase cannot be empty"; goto done; }
+    if (!pass && (seen & 1)) {
+        if (!secret_line("New wallet passphrase: ", NULL, first, sizeof first) || !*first ||
+            !secret_line("Confirm passphrase: ", NULL, confirm, sizeof confirm) ||
+            strcmp(first, confirm)) {
+            error = "passphrases are empty, unreadable or different";
+            goto done;
+        }
+        pass = first;
+    }
+    /* Missing wallet/lock parents are private. This is a single-purpose CLI. */
+    (void)umask(S_IRWXG | S_IRWXO);
+    XslWalletCreateResult result = xsl_wallet_create(path, entropy, entropy_len, gap, pass, phrase, address);
+    if (result != XSL_WALLET_CREATE_OK) {
+        if (result == XSL_WALLET_CREATE_EXISTS) error = "wallet file already exists; refusing to overwrite it";
+        else if (result == XSL_WALLET_CREATE_BUSY) error = "wallet lock is busy";
+        else if (result == XSL_WALLET_CREATE_CRYPTO) error = "wallet key derivation or encryption failed";
+        else error = "cannot save wallet safely";
+        goto done;
+    }
+    const char *format = pass ? "encrypted (Argon2id + ChaCha20-Poly1305)" : "unencrypted";
+    if (recovery) {
+        printf("Recovered SQIsign HD wallet to %s (%s, %" PRIu32 " initial addresses derived).\n",
+               path, format, gap);
+        if (gap) printf("  [0] %s\n", address);
+        printf("Next: run `scruple wallet rescan --wallet %s` against a synced node to discover all UTXOs.\n",
+               path);
+    } else {
+        printf("Created new SQIsign Level 1 HD wallet in %s (%s):\n", path, format);
+        if (*note) printf("  entropy: %s\n", note);
+        print_backup(phrase);
+        printf("  [0] %s\n", address);
+    }
+    rc = fflush(stdout) != 0;
+done:
+    xsl_wallet_crypto_wipe(first, sizeof first);
+    xsl_wallet_crypto_wipe(confirm, sizeof confirm);
+    xsl_wallet_crypto_wipe(phrase, sizeof phrase);
+    xsl_wallet_crypto_wipe(entropy, sizeof entropy);
+    if (error) fprintf(stderr, "error: %s\n", error);
+    return rc;
+usage:
+    fputs("usage: scruple-c-wallet new [--wallet FILE] [--encrypt] [entropy options]\n"
+          "       scruple-c-wallet recover [--wallet FILE] [--encrypt] [--gap-limit N]\n"
+          "Recovery reads the phrase from stdin by default. Never share it.\n", stderr);
+    return 2;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     Passphrase pass = {.path = "./wallet.json"};
     uint32_t idx = 0;
     int list, network = -1;
     if (argc < 2) goto usage;
+#ifdef XSL_WALLET_ENABLE_WRITE
+    if (!strcmp(argv[1], "new")) return mutate(argc, argv, 0);
+    if (!strcmp(argv[1], "recover")) return mutate(argc, argv, 1);
+#endif
     if (!strcmp(argv[1], "list")) list = 1;
     else if (!strcmp(argv[1], "pubkey")) list = 0;
     else goto usage;
