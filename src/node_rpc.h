@@ -43,7 +43,8 @@ void xsl_rpc_clear_token(char token[XSL_RPC_TOKEN_MAX + 1]);
 XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const char *port,
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcReadProofs, XslRpcSubmitTx,
                       XslRpcSubmitBlock, XslRpcSubmitBump, XslRpcTemplate, XslRpcSeenPool, XslRpcPoolHistory,
-                      XslRpcAddPeer, void *peer_context, const char *static_token, char bound_port[6]);
+                      XslRpcAddPeer, void *peer_context, const char *static_token,
+                      const char *mirror_cookie, char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 
 #endif

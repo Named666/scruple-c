@@ -2070,39 +2070,156 @@ int xsl_rpc_resolve_token(const char *cli, const char *env,
     return ok;
 }
 
-static int existing_cookie(const char *path)
+typedef struct {
+    int dir;
+    const char *leaf;
+    struct stat parent;
+} CookieMirror;
+
+/* Open (or create) directory components relative to the current descriptor.
+ * Do not follow a symlink in an explicit token publication path. */
+static int open_cookie_dir(char *parent, int create)
 {
+    int dir = open(parent[0] == '/' ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    char *next = parent;
+    while (dir >= 0 && *next) {
+        while (*next == '/') ++next;
+        if (!*next) break;
+        char *end = strchr(next, '/');
+        if (end) *end = 0;
+        int child = openat(dir, next, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (child < 0 && errno == ENOENT && create && strcmp(next, "..") &&
+            (mkdirat(dir, next, 0700) == 0 || errno == EEXIST))
+            child = openat(dir, next, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        close(dir);
+        dir = child;
+        if (!end) break;
+        next = end + 1;
+    }
+    return dir;
+}
+
+static int open_mirror(const char *path, CookieMirror *out, int create)
+{
+    const char *slash = strrchr(path, '/');
+    out->leaf = slash ? slash + 1 : path;
+    if (!*out->leaf || !strcmp(out->leaf, ".") || !strcmp(out->leaf, "..")) return 0;
+    char *parent = slash && slash != path ? strndup(path, (size_t)(slash - path)) :
+                                           strdup(slash ? "/" : ".");
+    if (!parent) return 0;
+    out->dir = open_cookie_dir(parent, create);
+    free(parent);
+    if (out->dir < 0) return 0;
+    if (fstat(out->dir, &out->parent) == 0 &&
+        (!create || (out->parent.st_uid == geteuid() && !(out->parent.st_mode & 0022))))
+        return 1;
+    close(out->dir);
+    out->dir = -1;
+    return 0;
+}
+
+static int same_cookie_name(const CookieMirror *a, const CookieMirror *b)
+{
+    return a->parent.st_dev == b->parent.st_dev && a->parent.st_ino == b->parent.st_ino &&
+           !strcmp(a->leaf, b->leaf);
+}
+
+/* Missing is distinct from unsafe; both input descriptors are read at
+ * most once per check and must match the cookie's exact stored format. */
+static int read_cookie_at(int dir, const char *leaf, char token[XSL_RPC_TOKEN_MAX + 1])
+{
+    token[0] = 0;
+    int fd = openat(dir, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
     struct stat st;
-    if (lstat(path, &st) != 0) return errno == ENOENT;
-    int fd = private_file(path);
-    if (fd < 0) return 0;
     char buf[XSL_RPC_TOKEN_MAX + 2];
     size_t n = 0;
-    int ok = read_bounded(fd, buf, sizeof buf, &n);
+    int ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+        st.st_uid == geteuid() && (st.st_mode & 0777) == 0600 &&
+        read_bounded(fd, buf, sizeof buf, &n);
     if (close(fd) != 0) ok = 0;
     ok = ok && n > 0 && buf[n - 1] == '\n' && valid_token(buf, n - 1);
+    if (ok) {
+        memcpy(token, buf, n - 1);
+        token[n - 1] = 0;
+    }
     clear_bytes(buf, sizeof buf);
+    return ok ? 1 : -1;
+}
+
+static int random_cookie_bytes(uint8_t entropy[32])
+{
+    FILE *source = fopen("/dev/urandom", "rb");
+    if (!source) return 0;
+    int ok = fread(entropy, 1, 32, source) == 32;
+    fclose(source);
     return ok;
 }
 
-static int cookie(XslRpc *rpc, const char *path, const char *static_token)
+/* A missing extra output is created without replacing a concurrent file.
+ * Replacements must be from the previous publication (not just 0600). */
+static int publish_mirror(const CookieMirror *target, const char *previous, const char *token)
 {
-    if (!existing_cookie(path)) return 0;
-    int ok;
+    char old[XSL_RPC_TOKEN_MAX + 1];
+    int state = read_cookie_at(target->dir, target->leaf, old);
+    if (state == 1 && auth_equal(old, strlen(old), token)) {
+        xsl_rpc_clear_token(old);
+        return 1;
+    }
+    int permitted = state == 0 || (state == 1 && previous[0] && auth_equal(old, strlen(old), previous));
+    xsl_rpc_clear_token(old);
+    if (!permitted) return 0;
+
+    uint8_t entropy[32];
+    if (!random_cookie_bytes(entropy)) { clear_bytes(entropy, sizeof entropy); return 0; }
+    char temp[sizeof ".cookie-mirror." + 64] = ".cookie-mirror.";
+    hexstr(entropy, sizeof entropy, temp + sizeof ".cookie-mirror." - 1);
+    clear_bytes(entropy, sizeof entropy);
+    int fd = openat(target->dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return 0;
+    char line[XSL_RPC_TOKEN_MAX + 1];
+    size_t n = strlen(token);
+    memcpy(line, token, n);
+    line[n++] = '\n';
+    size_t done = 0;
+    while (done < n) {
+        ssize_t result = write(fd, line + done, n - done);
+        if (result < 0 && errno == EINTR) continue;
+        if (result <= 0) break;
+        done += (size_t)result;
+    }
+    clear_bytes(line, sizeof line);
+    int ok = done == n && fchmod(fd, 0600) == 0 && fsync(fd) == 0;
+    if (close(fd) != 0) ok = 0;
+    if (ok && state == 0) ok = linkat(target->dir, temp, target->dir, target->leaf, 0) == 0;
+    else if (ok) {
+        int current = read_cookie_at(target->dir, target->leaf, old);
+        ok = current == 1 && auth_equal(old, strlen(old), previous) &&
+             renameat(target->dir, temp, target->dir, target->leaf) == 0;
+        xsl_rpc_clear_token(old);
+    }
+    (void)unlinkat(target->dir, temp, 0);
+    return ok;
+}
+
+static int make_cookie_token(XslRpc *rpc, const char *static_token)
+{
     if (static_token && *static_token) {
         size_t len = strlen(static_token);
         if (!valid_token(static_token, len)) return 0;
         memcpy(rpc->token, static_token, len + 1);
     } else {
         uint8_t entropy[32];
-        FILE *source = fopen("/dev/urandom", "rb");
-        if (!source) return 0;
-        ok = fread(entropy, 1, sizeof entropy, source) == sizeof entropy;
-        fclose(source);
+        int ok = random_cookie_bytes(entropy);
         if (ok) hexstr(entropy, sizeof entropy, rpc->token);
         clear_bytes(entropy, sizeof entropy);
         if (!ok) return 0;
     }
+    return 1;
+}
+
+static int write_default_cookie(XslRpc *rpc, const char *path)
+{
     char wire[XSL_RPC_TOKEN_MAX + 1];
     size_t wire_len = strlen(rpc->token) + 1;
     memcpy(wire, rpc->token, wire_len - 1);
@@ -2121,7 +2238,7 @@ static int cookie(XslRpc *rpc, const char *path, const char *static_token)
     memcpy(temp, path, n);
     memcpy(temp + n, suffix, sizeof suffix);
     int fd = mkstemp(temp);
-    ok = 0;
+    int ok = 0;
     if (fd >= 0) {
         size_t done = 0;
         while (done < wire_len) {
@@ -2137,6 +2254,41 @@ static int cookie(XslRpc *rpc, const char *path, const char *static_token)
     }
     free(temp);
     clear_bytes(wire, sizeof wire);
+    return ok;
+}
+
+static int cookie(XslRpc *rpc, const char *path, const char *static_token, const char *mirror)
+{
+    char previous[XSL_RPC_TOKEN_MAX + 1], old[XSL_RPC_TOKEN_MAX + 1];
+    /* Use the existing relative/absolute default path semantics; only the
+     * explicit output requires non-symlink directory components. */
+    int status = read_cookie_at(AT_FDCWD, path, previous);
+    CookieMirror destination = {.dir = -1};
+    int ok = status >= 0 && make_cookie_token(rpc, static_token);
+    if (ok && mirror && strcmp(mirror, path)) {
+        ok = open_mirror(mirror, &destination, 1);
+        if (ok) {
+            CookieMirror standard = {.dir = -1};
+            if (open_mirror(path, &standard, 0)) {
+                if (same_cookie_name(&standard, &destination)) {
+                    close(destination.dir);
+                    destination.dir = -1;
+                }
+                close(standard.dir);
+            }
+        }
+        if (ok && destination.dir >= 0) {
+            int known = read_cookie_at(destination.dir, destination.leaf, old);
+            ok = known == 0 || (known == 1 &&
+                ((previous[0] && auth_equal(old, strlen(old), previous)) ||
+                 auth_equal(old, strlen(old), rpc->token)));
+            xsl_rpc_clear_token(old);
+        }
+    }
+    if (ok) ok = write_default_cookie(rpc, path);
+    if (ok && destination.dir >= 0) ok = publish_mirror(&destination, previous, rpc->token);
+    if (destination.dir >= 0) close(destination.dir);
+    xsl_rpc_clear_token(previous);
     return ok;
 }
 
@@ -2206,7 +2358,8 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
                       XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block, XslRpcSubmitBump submit_bump,
                       XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool,
                       XslRpcPoolHistory pool_history, XslRpcAddPeer add_peer_callback,
-                      void *peer_context, const char *static_token, char bound[6])
+                      void *peer_context, const char *static_token,
+                      const char *mirror_cookie, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -2237,7 +2390,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&
         xsl_store_open(database, net, &rpc->store) == XSL_STORE_OK &&
         xsl_store_open(database, net, &rpc->mine_store) == XSL_STORE_OK &&
-        cookie(rpc, path, static_token) && pthread_create(&rpc->mine_thread, NULL, serve_mining, rpc) == 0;
+        cookie(rpc, path, static_token, mirror_cookie) && pthread_create(&rpc->mine_thread, NULL, serve_mining, rpc) == 0;
     free(path);
     if (started) {
         rpc->mine_started = 1;

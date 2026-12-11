@@ -26,7 +26,14 @@ the effective user with mode 0600. Keep it separate from the chain directory
 if desired. The active credential is atomically published in the standard
 `.cookie` for stock Rust RPC clients. Omit the option and unset the
 environment variable to return to a fresh token on every startup.
-Non-loopback RPC and extra cookie output paths are not supported yet.
+Use `--rpc-cookie PATH` to publish a second mode-0600 cookie for local
+clients. For example, the stock Rust CLI accepts `--cookie PATH`. C creates
+missing directories privately, refuses symlinks in the output path, and
+will only replace an existing mirror if it still matches the active
+credential or the standard cookie from the previous startup. Keep the
+mirror in a directory that other users cannot write to. Each file is
+published atomically, not as a pair. If publication of the second file
+fails after the standard cookie is updated, RPC does not start. Non-loopback RPC is not supported yet.
 
 Send a JSON request such as `{"method":"info"}` in an HTTP POST, using either
 `X-Scruple-Cookie: <token>` or HTTP Basic auth with `__cookie__:<token>`.

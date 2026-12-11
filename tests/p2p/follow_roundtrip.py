@@ -235,6 +235,8 @@ def main(rust, binary, sync):
                     binary, rust], check=True, timeout=165)
     subprocess.run([sys.executable, str(Path(__file__).with_name("static_rpc_token_roundtrip.py")),
                     binary, rust], check=True, timeout=90)
+    subprocess.run([sys.executable, str(Path(__file__).with_name("rpc_cookie_mirror_roundtrip.py")),
+                    binary, rust], check=True, timeout=90)
     oracle = Path(rust).with_name("examples") / "c_parity_oracle"
     if oracle.is_file():
         subprocess.run([sys.executable, str(Path(__file__).with_name("scoped_bump_alert_roundtrip.py")),
