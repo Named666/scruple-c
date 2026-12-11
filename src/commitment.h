@@ -7,6 +7,7 @@ enum { XSL_HASH_SIZE = 32 };
 typedef uint8_t XslHash[XSL_HASH_SIZE];
 typedef struct { XslHash txid, wtxid; } XslTxIds;
 typedef enum { XSL_MAINNET, XSL_TESTNET, XSL_DEVNET } XslNetwork;
+void xsl_address_hash_sqisign(const uint8_t *public_key, XslHash out);
 enum { XSL_GENESIS_SIZE = 126 };
 
 /* Off-chain authorization message for a specific old/replacement txid pair. */

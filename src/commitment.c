@@ -14,10 +14,15 @@ static void hash(const char *domain, const uint8_t *bytes, size_t len, XslHash o
     blake3_hasher_finalize(&h, out, XSL_HASH_SIZE);
 }
 
+void xsl_address_hash_sqisign(const uint8_t *public_key, XslHash out)
+{
+    hash("scruple-addr-v1", public_key, XSL_SQISIGN_KEY_BYTES, out);
+}
+
 void xsl_wire_auth_hash(const XslWireAuth *auth, XslHash out)
 {
     if (auth->version == 1) {
-        hash("scruple-addr-v1", auth->keys, XSL_SQISIGN_KEY_BYTES, out);
+        xsl_address_hash_sqisign(auth->keys, out);
     } else {
         /* The immediately preceding wire bytes are threshold and key count. */
         hash("scruple-addr-v2", auth->keys - 2,
