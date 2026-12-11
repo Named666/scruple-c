@@ -2,6 +2,7 @@
 #include "wallet_view.h"
 #include "wallet_balance.h"
 #include "wallet_pending_status.h"
+#include "wallet_preview.h"
 #include "wallet_crypto.h"
 #ifdef XSL_WALLET_ENABLE_WRITE
 #include "wallet_create.h"
@@ -423,7 +424,6 @@ usage:
     return 2;
 }
 
-#ifdef XSL_WALLET_ENABLE_WRITE
 static int natural(const char *text, size_t n, uint64_t *out)
 {
     uint64_t v = 0;
@@ -437,6 +437,7 @@ static int natural(const char *text, size_t n, uint64_t *out)
     return 1;
 }
 
+#ifdef XSL_WALLET_ENABLE_WRITE
 static int outpoint(const char *s, XslOutPoint *out)
 {
     const char *a = strchr(s, ':');
@@ -512,6 +513,102 @@ usage:
 }
 #endif
 
+static void print_hash(const XslHash b)
+{
+    for (size_t i = 0; i < XSL_HASH_SIZE; ++i) printf("%02x", (unsigned)b[i]);
+}
+
+static int preview(int argc, char **argv)
+{
+    Passphrase pass = {.path = "./wallet.json"};
+    XslRpcClient rpc = {NULL, NULL, 10000};
+    XslNetwork network = XSL_DEVNET;
+    const char *to = NULL;
+    uint64_t send = 0, rate = 1, floor = 0;
+    enum { FILE_FLAG = 1, RPC_FLAG = 2, COOKIE_FLAG = 4, NETWORK_FLAG = 8,
+           TO_FLAG = 16, SEND_FLAG = 32, MAX_FLAG = 64, RATE_FLAG = 128, FLOOR_FLAG = 256 };
+    unsigned seen = 0;
+    for (int i = 2; i < argc;) {
+        const char *opt = argv[i++];
+        if (!strcmp(opt, "--send-max")) {
+            if (seen & MAX_FLAG) goto usage;
+            seen |= MAX_FLAG;
+            continue;
+        }
+        if (i == argc || !argv[i][0]) goto usage;
+        const char *value = argv[i++];
+        unsigned flag;
+        if (!strcmp(opt, "--wallet")) { flag = FILE_FLAG; pass.path = value; }
+        else if (!strcmp(opt, "--rpc")) { flag = RPC_FLAG; rpc.loopback = value; }
+        else if (!strcmp(opt, "--cookie")) { flag = COOKIE_FLAG; rpc.cookie_path = value; }
+        else if (!strcmp(opt, "--network")) {
+            flag = NETWORK_FLAG;
+            if (!strcmp(value, "mainnet")) network = XSL_MAINNET;
+            else if (!strcmp(value, "testnet")) network = XSL_TESTNET;
+            else if (!strcmp(value, "devnet")) network = XSL_DEVNET;
+            else goto usage;
+        } else if (!strcmp(opt, "--to")) { flag = TO_FLAG; to = value; }
+        else if (!strcmp(opt, "--amount-grains") && natural(value, strlen(value), &send))
+            flag = SEND_FLAG;
+        else if (!strcmp(opt, "--fee-rate") && natural(value, strlen(value), &rate))
+            flag = RATE_FLAG;
+        else if (!strcmp(opt, "--fee-floor-grains") && natural(value, strlen(value), &floor))
+            flag = FLOOR_FLAG;
+        else goto usage;
+        if (seen & flag) goto usage;
+        seen |= flag;
+    }
+    const unsigned required = RPC_FLAG | COOKIE_FLAG | NETWORK_FLAG | TO_FLAG;
+    if ((seen & required) != required || !(seen & (SEND_FLAG | MAX_FLAG)) ||
+        (seen & (SEND_FLAG | MAX_FLAG)) == (SEND_FLAG | MAX_FLAG)) goto usage;
+
+    XslWalletPreview estimate;
+    XslPreviewStatus result = xsl_wallet_preview(pass.path, read_passphrase, &pass, &rpc, network, to,
+                                                 seen & SEND_FLAG ? &send : NULL, rate, floor, &estimate);
+    xsl_wallet_crypto_wipe(pass.line, sizeof pass.line);
+    switch (result) {
+    case XSL_PREVIEW_OK: {
+        XslWalletQuote q = estimate.quote;
+        printf("{\"tip_height\":%" PRIu64 ",\"tip_hash\":\"", estimate.height);
+        print_hash(estimate.tip);
+        printf("\",\"bytes\":%zu,\"fee_grains\":%" PRIu64 ",\"send_grains\":%" PRIu64
+               ",\"change_grains\":%" PRIu64 ",\"absorbed_grains\":%" PRIu64 ",\"outputs\":%zu,\"inputs\":[",
+               q.bytes, q.fee, q.send, q.change, q.absorbed, q.outputs);
+        for (size_t i = 0; i < q.inputs; ++i) {
+            XslUtxo *coin = &estimate.selected[i];
+            printf("%s{\"outpoint\":\"%" PRIu64 ":%" PRIu32 ":%" PRIu32 "\",\"creating_txid\":\"",
+                   i ? "," : "", coin->point.height, coin->point.tx_index, coin->point.out_index);
+            print_hash(coin->output.creating_txid);
+            printf("\",\"amount_grains\":%" PRIu64 "}", coin->output.amount);
+        }
+        puts("]}");
+        return fflush(stdout) ? 1 : 0;
+    }
+    case XSL_PREVIEW_INVALID: fputs("error: expected a Bech32m recipient on the requested network\n", stderr); break;
+    case XSL_PREVIEW_WALLET:
+        fputs(estimate.wallet == XSL_WALLET_VIEW_AUTH ? "error: wallet decryption failed\n" :
+              "error: cannot read or validate wallet keys and reservations\n", stderr);
+        break;
+    case XSL_PREVIEW_RPC: fprintf(stderr, "error: %s\n", xsl_rpc_call_error(estimate.rpc)); break;
+    case XSL_PREVIEW_CHAIN: fputs("error: RPC network or active tip changed or did not match\n", stderr); break;
+    case XSL_PREVIEW_RESPONSE: fputs("error: invalid RPC tip or UTXO response\n", stderr); break;
+    case XSL_PREVIEW_LIMIT: fputs("error: preview resource limit exceeded\n", stderr); break;
+    case XSL_PREVIEW_QUOTE:
+        if (estimate.selection == XSL_WALLET_QUOTE_INSUFFICIENT)
+            fputs("error: insufficient mature, unlocked funds at that fee\n", stderr);
+        else if (estimate.selection == XSL_WALLET_QUOTE_SIZE)
+            fputs("error: selection exceeds a transaction size or input limit\n", stderr);
+        else fputs("error: invalid amount, fee arithmetic, or quote resource limit\n", stderr);
+        break;
+    }
+    return 1;
+usage:
+    fputs("usage: scruple-c-wallet preview [--wallet FILE] --network NETWORK \n"
+          "       --rpc LOOPBACK:PORT --cookie FILE --to BECH32M \n"
+          "       (--amount-grains N | --send-max) [--fee-rate N] [--fee-floor-grains N]\n", stderr);
+    return 2;
+}
+
 static int pending_status(int argc, char **argv)
 {
     Passphrase pass = {.path = "./wallet.json"};
@@ -579,6 +676,7 @@ int main(int argc, char **argv)
     uint32_t idx = 0;
     int list, network = -1;
     if (argc < 2) goto usage;
+    if (!strcmp(argv[1], "preview")) return preview(argc, argv);
     if (!strcmp(argv[1], "pending-status")) return pending_status(argc, argv);
     if (!strcmp(argv[1], "balance")) return query_wallet(argc, argv, 0);
 #ifdef XSL_WALLET_ENABLE_WRITE
@@ -635,6 +733,7 @@ usage:
     fputs("usage: scruple-c-wallet list [--wallet FILE] [--network NETWORK]\n"
           "       scruple-c-wallet pubkey [--wallet FILE] [--index N]\n"
           "       scruple-c-wallet balance [--wallet FILE] [--rpc LOOPBACK:PORT]\n"
+          "       scruple-c-wallet preview [payment preview options]\n"
           "Encrypted wallets use SCRUPLE_PASSPHRASE or an echo-free terminal prompt.\n",
           stderr);
     return 2;

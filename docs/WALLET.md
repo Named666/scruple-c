@@ -114,6 +114,28 @@ replace a file that appeared after the initial check. New wallet files use mode
 0600, and missing parents are created privately. Publication is atomic.
 
 
+## Preview a payment without signing
+
+```sh
+build/scruple-c-wallet preview --wallet ./wallet.json --network devnet \
+  --rpc 127.0.0.1:18332 --cookie ./devnet/.cookie --to "$DXSL_TO" \
+  --amount-grains 25000000 --fee-rate 2
+```
+
+Use `--send-max` instead of an amount to sweep economical inputs in the
+quote. The recipient must be Bech32m for the selected network. The JSON
+result includes the observed tip, exact transaction bytes and fee, planned
+change, and the selected outpoints with their creating transaction IDs.
+`--fee-floor-grains` optionally sets a minimum absolute fee.
+
+The command works with `./nob wallet` against a trusted, authenticated
+loopback C or Rust node. It pins one cookie, checks the active tip before
+and after batched UTXO reads, and uses only confirmed, mature v1 outputs
+from the wallet’s saved keys. Frozen and pending outpoints in the saved
+wallet remain excluded even if Rust’s sending command would reconcile
+them. A preview is not an atomic chain snapshot and may become stale; it
+does not allocate a change address, sign, submit, or write the wallet.
+
 ## Fee and change previews (library)
 
 `src/wallet_quote.h` quotes an already selected set of eligible v1 inputs
