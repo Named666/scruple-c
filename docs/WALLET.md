@@ -112,3 +112,20 @@ world-writable wallet parent and symlink lock files. Recovery refuses any
 existing destination, including a dangling symlink. Fresh publication cannot
 replace a file that appeared after the initial check. New wallet files use mode
 0600, and missing parents are created privately. Publication is atomic.
+
+
+## Native transaction builder (library)
+
+`src/wallet_tx.h` exposes a builder for already selected v1 inputs and exact
+v1/v2 outputs, including any change the caller has chosen. The builder sorts the
+inputs and outputs, binds signatures to the full creating outputs and their
+txids, and writes one native SQIsign authorization per distinct owner. It
+checks maturity and relay policy against the caller's confirmed UTXO snapshot,
+requires the exact caller-supplied fee, and verifies the final witness before
+returning it. Use the pinned native signing backend from [CRYPTO.md](CRYPTO.md).
+The build target `./nob wallet-sqi` includes a fixture probe (not a wallet
+command). Isolated C and Rust nodes admit and confirm the same C-built spend.
+
+This is not yet `scruple-c-wallet send`: the library does not reconcile
+pending spends, choose coins, derive change, persist reservations, or submit
+transactions. Inputs controlled by v2 multisig are not supported by this builder.
