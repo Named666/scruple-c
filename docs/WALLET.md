@@ -128,7 +128,14 @@ one SQIsign witness per distinct input owner. It follows pinned Rust's
 change and Send Max sizing, including its refusal to burn non-dust excess
 when an extra output would exceed the transaction size limit. Callers
 must check ownership, maturity and reservations before quoting; this is
-not an authorization, an automatic coin selector, or a CLI send path.
+not an authorization or a CLI send path.
+
+The same library can also recommend inputs from an already vetted snapshot.
+Like Rust, it drops uneconomical inputs and compares the net value of the
+remaining inputs, accounting for the cheaper witness cost after choosing
+another input from the same address. Send Max sweeps the economical inputs.
+The result includes ordered indices into the original snapshot and the
+exact quote; it does not derive, reserve, or persist a change address.
 `./nob wallet-quote-probe` builds the test fixture used for Rust parity.
 
 ## Native transaction builder (library)
