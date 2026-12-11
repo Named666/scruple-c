@@ -112,7 +112,8 @@ older body and undo data from this database; keep an archival copy if you
 need it. The chain header, work, genesis, UTXOs and historical seen-address
 index are retained. Disk pages may be reused by SQLite without immediately
 shrinking the database file. Losing fork experiments do not move the
-pruning boundary, and reorgs needing discarded undo are refused.
+pruning boundary. For a reorg needing discarded undo, `submit_block`
+reports both the fork height and the pruning boundary, matching Rust.
 
 Restarting without `--prune` stops future pruning, not past pruning. The
 durable boundary is visible as `info.pruned_below_height`; `get_headers`
@@ -123,7 +124,8 @@ full history or enable `--txindex`, sync into a fresh archival database.
 
 A small storage probe is part of the regular devnet suite. The longer
 threshold check generates genuine proof-bearing devnet blocks with pinned
-Rust, exercises an injected pruning write failure, and compares both RPC
+Rust, exercises an injected pruning write failure, and compares deep-reorg
+rejection with a proof-bearing fork as well as both RPC
 implementations at the CLI's real 288-block boundary:
 
 ```sh

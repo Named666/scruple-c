@@ -47,13 +47,13 @@ struct XslPeerInbox {
 XslStoreStatus xsl_node_commit_block(XslNetwork net, XslStore *store, const XslIndexedHeader *checked,
                                      const uint8_t *bytes, size_t len, uint64_t origin, int local,
                                      const XslBlockEvents *events, XslBlockStatus *body,
-                                     int *became_tip)
+                                     int *became_tip, XslPrunedReorg *pruned)
 {
     *became_tip = 0;
     XslDisconnectedBranch detached;
     XslStoreStatus status = xsl_store_submit_tracked(store, checked, bytes, len,
                                                     xsl_verify_signature_reference,
-                                                    NULL, body, became_tip, &detached);
+                                                    NULL, body, became_tip, &detached, pruned);
     if (status != XSL_STORE_OK || !*became_tip) return status;
     if (events->active_changed) events->active_changed(store);
     XslIndexedHeader head;
@@ -69,7 +69,7 @@ static void submit(XslPeerInbox *inbox, Candidate candidate, const XslIndexedHea
 {
     int became_tip;
     XslStoreStatus status = xsl_node_commit_block(inbox->network, inbox->store, checked,
-        candidate.bytes, candidate.len, candidate.origin, 0, &inbox->events, NULL, &became_tip);
+        candidate.bytes, candidate.len, candidate.origin, 0, &inbox->events, NULL, &became_tip, NULL);
     if (status == XSL_STORE_OK && inbox->on_progress)
         inbox->on_progress(candidate.origin, NULL, 0, 0);
     if (status == XSL_STORE_OK && became_tip)

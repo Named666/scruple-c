@@ -35,7 +35,8 @@ def main(rust, binary, sync, fixture):
             rejected = subprocess.run([binary, "devnet", str(db), "127.0.0.1", "0", *options],
                                       capture_output=True, text=True, timeout=5)
             assert rejected.returncode == 2 and not db.exists()
-        subprocess.run([fixture, str(reference)], check=True, capture_output=True, timeout=360)
+        alternate = root / "alternate-block.bin"
+        subprocess.run([fixture, str(reference), str(alternate)], check=True, capture_output=True, timeout=360)
         with node(rust, reference, p2p=True) as (rp, rt):
             first = rpc(rp, rt, "get_block", height=1)
             assert rpc(rp, rt, "info")["height"] == 289
@@ -59,6 +60,10 @@ def main(rust, binary, sync, fixture):
             with following(binary, db, [rust_peer], log, options):
                 cp, ct = rpc_address(log), (root / ".cookie").read_text().strip()
                 assert rpc(cp, ct, "info")["pruned_below_height"] == 2
+                alt = {"block_hex": alternate.read_bytes().hex()}
+                exact = {"ok": False, "error": "cannot reorg to height 0 below pruned height 2"}
+                assert rpc_reply(rp, rt, "submit_block", **alt) == exact
+                assert rpc_reply(cp, ct, "submit_block", **alt) == exact
                 for args in ({"height": 1}, {"hash": first["hash"]}, {"height": 0}, {"height": 2}):
                     assert rpc_reply(cp, ct, "get_block", **args) == rpc_reply(rp, rt, "get_block", **args)
                 for method, args in (("get_headers", {"from_height": 0, "count": 5}),

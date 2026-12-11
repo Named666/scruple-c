@@ -137,7 +137,10 @@ static int retention(const char *path)
     divergent.header.nonce++;
     xsl_header_encode(&divergent.header, wire);
     xsl_header_id(&divergent.header, divergent.id);
-    assert(xsl_store_submit(store, &divergent, wire, length, NULL, NULL, NULL, NULL) == XSL_STORE_PRUNED);
+    XslPrunedReorg pruned = {0};
+    assert(xsl_store_submit_tracked(store, &divergent, wire, length, NULL, NULL, NULL,
+                                    NULL, NULL, &pruned) == XSL_STORE_PRUNED);
+    assert(pruned.fork_height == 1 && pruned.pruned_below == 3);
     assert(xsl_store_tip(store, &parent) && !memcmp(parent.id, blocks[4].id, 32));
     length = fixture(store, &blocks[2], 1, wire, &divergent);
     divergent.header.nonce++;

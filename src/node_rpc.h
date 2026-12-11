@@ -19,7 +19,7 @@ typedef const char *(*XslRpcSubmitBump)(XslNetwork, XslStore *, const uint8_t *,
 
 typedef const char *(*XslRpcSubmitBlock)(XslNetwork, XslStore *, XslProof **,
                                           const uint8_t *, size_t, const XslBlockWire *,
-                                          XslIndexedHeader *, int *);
+                                          XslIndexedHeader *, int *, char error[192]);
 
 typedef struct { XslHash hash; int seen; } XslRpcAddress;
 typedef int (*XslRpcPoolHistory)(XslStore *, uint64_t, XslMempoolHistoryVisitor, void *);

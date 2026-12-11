@@ -1431,7 +1431,7 @@ static const char *submitted_header_error(XslHeaderStatus status)
 
 static const char *rpc_submit_block(XslNetwork net, XslStore *store, XslProof **proof,
                                       const uint8_t *bytes, size_t size, const XslBlockWire *block,
-                                      XslIndexedHeader *accepted, int *became_tip)
+                                      XslIndexedHeader *accepted, int *became_tip, char error[192])
 {
     static const char unavailable[] = "Could not read block chain state";
     if (!xsl_store_read_begin(store)) return unavailable;
@@ -1473,13 +1473,18 @@ lookup_done:
         *accepted = context.entry;
     }
     XslBlockStatus body = XSL_BLOCK_BACKEND;
+    XslPrunedReorg pruned = {0};
     XslStoreStatus result = xsl_node_commit_block(net, store, accepted, bytes, size, 0, 1,
-                                                  &block_events, &body, became_tip);
+                                                  &block_events, &body, became_tip, &pruned);
     if (result == XSL_STORE_OK) return NULL;
     if (result == XSL_STORE_DUPLICATE) return "block already known";
     if (result == XSL_STORE_STALE) return "unknown parent block";
     if (result == XSL_STORE_INVALID_HEADER) return "invalid block: invalidated header or ancestor";
-    if (result == XSL_STORE_PRUNED) return "cannot reorg below the pruned height";
+    if (result == XSL_STORE_PRUNED) {
+        (void)snprintf(error, 192, "cannot reorg to height %" PRIu64 " below pruned height %" PRIu64,
+                       pruned.fork_height, pruned.pruned_below);
+        return error;
+    }
     if (result != XSL_STORE_BODY) return "Could not commit block";
     if (body == XSL_BLOCK_MERKLE) return "merkle root mismatch";
     if (body == XSL_BLOCK_COINBASE && !block->tx_count) return "invalid coinbase: block has no transactions";
