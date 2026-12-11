@@ -24,4 +24,15 @@ XslWalletQuoteStatus xsl_wallet_quote(const XslUtxo *, size_t count,
                                     uint8_t recipient_version, const uint64_t *amount,
                                     uint64_t fee_rate, uint64_t fee_override, XslWalletQuote *out);
 
+/* Select and quote from a vetted wallet snapshot. The caller still verifies
+ * ownership, maturity, frozen and pending state. Zero-value or non-v1 rows
+ * are ignored; a duplicate follows the same first-row rule as explicit quote.
+ * On success selected contains out->inputs indices in Rust selection order,
+ * not signing order. Provide space for XSL_MAX_TX_IO indices. Neither output
+ * changes on failure. No signing, reserving, allocating change or sending. */
+XslWalletQuoteStatus xsl_wallet_select(const XslUtxo *, size_t count,
+                                     uint8_t recipient_version, const uint64_t *amount,
+                                     uint64_t fee_rate, uint64_t fee_override,
+                                     size_t *selected, XslWalletQuote *out);
+
 #endif

@@ -9,6 +9,7 @@ fn hash(i: u16) -> [u8; 32] {
 }
 
 fn main() {
+    let selecting = std::env::args().nth(1).as_deref() == Some("select");
     // Synthetic ownership only. This preview must not read key material.
     let mut wallet = Wallet::default();
     wallet.keys = (0..1024)
@@ -50,19 +51,25 @@ fn main() {
             })
             .collect();
         assert!(data.next().is_none());
-        match wallet.preview_coin_control_tx(
-            &inputs,
-            version,
-            [0x81; 32],
-            fixed.then_some(amount),
-            fee_rate,
-            Some(fee_override),
-        ) {
-            Ok(q) => println!(
-                "{} {} {} {} {} {} {}",
-                q.exact_bytes, q.fee, q.send_amount, q.change_amount, q.change_absorbed_as_fee,
-                q.input_count, q.output_count
-            ),
+        let result = if selecting {
+            wallet
+                .select_coins_for_fee_rate(&inputs, version, [0x81; 32], fixed.then_some(amount),
+                                           fee_rate, Some(fee_override))
+        } else {
+            wallet
+                .preview_coin_control_tx(&inputs, version, [0x81; 32], fixed.then_some(amount),
+                                         fee_rate, Some(fee_override))
+                .map(|q| (Vec::new(), q))
+        };
+        match result {
+            Ok((picked, q)) => {
+                print!("{} {} {} {} {} {} {}", q.exact_bytes, q.fee, q.send_amount, q.change_amount,
+                       q.change_absorbed_as_fee, q.input_count, q.output_count);
+                for (p, _) in picked {
+                    print!(" {}:{}:{}", p.height, p.tx_index, p.out_index);
+                }
+                println!();
+            }
             Err(_) => println!("error"),
         }
     }

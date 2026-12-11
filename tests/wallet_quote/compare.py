@@ -13,8 +13,8 @@ def coin(amount, height=1, tx=0, out=0, signer=0, version=1):
     return height, tx, out, signer, version, amount
 
 
-def run(probe, cases):
-    return subprocess.run([probe], input="\n".join(cases) + "\n", text=True,
+def run(probe, cases, *args):
+    return subprocess.run([probe, *args], input="\n".join(cases) + "\n", text=True,
                           capture_output=True, check=True, timeout=90).stdout.splitlines()
 
 
@@ -70,6 +70,39 @@ def main(c, rust):
     assert any(row.endswith(" 2") for row in got)
     assert any(row == "error" for row in got)
     print(f"C and official Rust agree on {len(tests)} selected-coin wallet quotes.")
+
+    selections = tests + [
+        # Once the first signature is paid a smaller same-address input wins.
+        fixture(16000, 20, 0, [coin(15000, 3), coin(8000, 4), coin(12000, 2, signer=1)]),
+        # Effective-value tie with different face values uses the larger coin.
+        fixture(17000, 10, 0, [coin(16000, 3), coin(6000, 4), coin(8600, 2, signer=1)]),
+        # Both individually marginal-negative at the first-input rate, but
+        # together one signer makes the group economical.
+        fixture(None, 100, 0, [coin(21000, 2), coin(15000, 1)]),
+        fixture(5000, 100, 0, [coin(15500, 4), coin(15500, 3),
+                                coin(17000, 2, signer=1), coin(17000, 1, signer=1)]),
+        fixture(None, 100, 0, [coin(26500, 2, signer=1), coin(27000, 1)]),
+        fixture(None, 100, 0, [coin(500, 2), coin(26500, 1)]),
+        fixture(None, 2**64 - 1, 0, [coin(2**64 - 1, 1)]),
+        fixture(None, 1, 0, [coin(0, 1), coin(100000, 1), coin(6000, 2)]),
+        fixture(None, 1, 0, [coin(40000, i + 1) for i in range(1024)]),
+        fixture(5_000, 1, 0, [coin(40000, i + 1) for i in range(1025)]),
+    ]
+    for _ in range(850):
+        entries = [coin(randomizer.randrange(1, 35_000), i + 1, out=randomizer.randrange(2),
+                        signer=randomizer.randrange(12)) for i in range(randomizer.randrange(4, 35))]
+        randomizer.shuffle(entries)
+        rate = randomizer.choice([1, 3, 25, 50, 100, 150, 255, 500])
+        amount = randomizer.choice([None, 5000, 10_000, 90_000, 300_000])
+        selections.append(fixture(amount, rate, randomizer.randrange(10_000), entries))
+    expected, got = run(rust, selections, "select"), run(c, selections, "select")
+    assert len(expected) == len(got) == len(selections)
+    for i, (ref, result) in enumerate(zip(expected, got)):
+        assert ref == result, (i, selections[i], ref, result)
+    at = len(tests)
+    assert got[at].split()[7:9] == ["3:0:0", "4:0:0"]
+    assert got[at + 1].split()[7:9] == ["3:0:0", "2:0:0"]
+    print(f"C and official Rust agree on {len(selections)} exact coin selections and quotes.")
 
 
 if __name__ == "__main__":
