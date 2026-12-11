@@ -77,4 +77,3 @@ int xsl_wallet_edit_envelope(const XslWalletDocument *doc, XslWalletBytes payloa
     xsl_wallet_bytes_wipe(fresh);
     return ok;
 }
-
