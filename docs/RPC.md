@@ -67,14 +67,14 @@ the replacement, then relays the original `TxBump` bundle to connected peers.
 The result gives `txid`, `fee`, `bytes`, and the ordered `replaced_txids`.
 The official Rust wallet’s `bump-fee` command works against this local RPC.
 `dsproofs` lists verified double-spend alerts, whether received from a peer
-or generated when a correctly signed ordinary transaction conflicts with
-a known pending spend. Each row identifies the outpoint, original
+or generated when a correctly signed transaction conflicts with a known
+pending spend. An unauthorized fee bump flags only the original spends
+whose required owner proofs are missing or invalid. Each row identifies the outpoint, original
 transaction and conflicting transaction. Affected pending transactions
 set `double_spend_detected`, and `info` reports the total. C rejects the
 conflicting spend, ignores repeats and legitimately superseded old
 transactions, and clears outdated proofs when their exact inputs no
-longer match the accepted chain. Originating proofs for specifically
-unauthorized fee-bump attempts remains open.
+longer match the accepted chain.
 
 ### Read wallet transaction history
 
@@ -182,7 +182,8 @@ confirmation count. Detached blocks remain readable via `get_block`;
 The RPC copies just the matching pending entry under the pool lock and
 checks its recorded inputs against the active chain before returning it.
 This keeps a mined or invalidated spend from incorrectly appearing pending
-after a chain change. Double-spend proofs are not implemented; `double_spend_detected` is false.
+after a chain change. For a pending spend, `double_spend_detected` reports
+a live verified alert related to that transaction.
 
 ### List the mempool
 

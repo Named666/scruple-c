@@ -647,9 +647,24 @@ static int bump_cosigners(const uint8_t *bundle, size_t len)
     return 1;
 }
 
+static void relay_local_dsproofs(uint64_t origin, const uint8_t *raw, size_t len,
+                                  const XslDsProofSummary *rows, size_t n)
+{
+    if (!n) return;
+    uint8_t *buffer = malloc(XSL_MAX_DSPROOF_BYTES);
+    if (!buffer) return;
+    for (size_t i = 0; i < n; ++i) {
+        XslDsProofWire proof = {.point = rows[i].point, .conflicting_tx = raw, .tx_len = len};
+        memcpy(proof.original_id, rows[i].original_id, XSL_HASH_SIZE);
+        size_t written = xsl_dsproof_encode(&proof, buffer, XSL_MAX_DSPROOF_BYTES);
+        if (written) xsl_relay_dsproof(origin, buffer, written);
+    }
+    free(buffer);
+}
+
 static XslMempoolStatus admit_current_bump(XslNetwork net, XslStore *store,
                                            const uint8_t *raw, size_t len,
-                                           XslRbfOutcome *out, int *stale)
+                                           XslRbfOutcome *out, int *stale, uint64_t origin)
 {
     XslIndexedHeader tip, current;
     XslMempoolBump *candidate = NULL;
@@ -667,7 +682,9 @@ static XslMempoolStatus admit_current_bump(XslNetwork net, XslStore *store,
         out->validation = XSL_BLOCK_POLICY;
         status = XSL_MEMPOOL_INVALID;
     }
+    XslDsProofSummary *alerts = NULL;
     if (status == XSL_MEMPOOL_ACCEPTED) {
+        alerts = malloc(XSL_MAX_TX_IO * sizeof *alerts);
         int64_t now = clock_ms();
         if (now < 0 || !xsl_store_tip_guard_begin(store)) status = XSL_MEMPOOL_BACKEND;
         else {
@@ -678,13 +695,17 @@ static XslMempoolStatus admit_current_bump(XslNetwork net, XslStore *store,
             } else {
                 pthread_mutex_lock(&mempool_mutex);
                 if (prune_pool_locked(store, &current, (uint64_t)(now / 1000)))
-                    status = xsl_mempool_bump_commit(mempool, candidate, (uint64_t)(now / 1000), out);
+                    status = xsl_mempool_bump_commit(mempool, candidate, (uint64_t)(now / 1000), out,
+                                                     alerts, alerts ? XSL_MAX_TX_IO : 0);
                 else status = XSL_MEMPOOL_BACKEND;
                 pthread_mutex_unlock(&mempool_mutex);
             }
             if (!xsl_store_read_end(store)) status = XSL_MEMPOOL_BACKEND;
         }
     }
+    if (status == XSL_MEMPOOL_INVALID && out->alert_count)
+        relay_local_dsproofs(origin, raw, out->bytes, alerts, out->alert_count);
+    free(alerts);
     xsl_mempool_bump_free(candidate);
     return status;
 }
@@ -760,9 +781,8 @@ static XslMempoolStatus originate_conflict(XslNetwork net, XslStore *store, uint
     }
 
     XslDsProofSummary *rows = malloc(XSL_MAX_TX_IO * sizeof *rows);
-    uint8_t *buffer = malloc(XSL_MAX_DSPROOF_BYTES);
     size_t n = 0;
-    if (rows && buffer && xsl_store_tip_guard_begin(store)) {
+    if (rows && xsl_store_tip_guard_begin(store)) {
         int64_t now = clock_ms();
         XslIndexedHeader active;
         if (now >= 0 && xsl_store_tip(store, &active) && !memcmp(tip.id, active.id, XSL_HASH_SIZE)) {
@@ -773,13 +793,7 @@ static XslMempoolStatus originate_conflict(XslNetwork net, XslStore *store, uint
         }
         if (!xsl_store_read_end(store)) n = 0;
     }
-    for (size_t i = 0; i < n; ++i) {
-        XslDsProofWire proof = {.point = rows[i].point, .conflicting_tx = raw, .tx_len = len};
-        memcpy(proof.original_id, rows[i].original_id, XSL_HASH_SIZE);
-        size_t written = xsl_dsproof_encode(&proof, buffer, XSL_MAX_DSPROOF_BYTES);
-        if (written) xsl_relay_dsproof(origin, buffer, written);
-    }
-    free(buffer);
+    relay_local_dsproofs(origin, raw, len, rows, n);
     free(rows);
 done:
     xsl_mempool_dsproof_free(pending);
@@ -1041,7 +1055,8 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (frame.payload_len > XSL_MAX_TX_BUMP_BYTES || !take_request(&window, frame.kind)) continue;
             XslRbfOutcome accepted;
             int stale;
-            if (admit_current_bump(net, store, payload, frame.payload_len, &accepted, &stale) ==
+            if (admit_current_bump(net, store, payload, frame.payload_len, &accepted, &stale,
+                                   xsl_relay_id(relay)) ==
                 XSL_MEMPOOL_ACCEPTED)
                 xsl_relay_bump(xsl_relay_id(relay), accepted.txid, accepted.replaced,
                                accepted.replaced_count, payload, frame.payload_len);
@@ -1186,7 +1201,7 @@ static const char *rpc_submit_bump(XslNetwork net, XslStore *store, const uint8_
                                    XslRbfOutcome *out, char error[192])
 {
     int stale;
-    XslMempoolStatus status = admit_current_bump(net, store, raw, len, out, &stale);
+    XslMempoolStatus status = admit_current_bump(net, store, raw, len, out, &stale, 0);
     if (stale) return "active chain changed during transaction verification; retry";
     if (status == XSL_MEMPOOL_ACCEPTED || status == XSL_MEMPOOL_ALREADY_KNOWN) {
         xsl_relay_bump(0, out->txid, out->replaced, out->replaced_count, raw, len);
