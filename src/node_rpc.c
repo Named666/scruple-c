@@ -424,14 +424,15 @@ static int info(XslRpc *rpc, Output *out)
     size_t peers_connected = rpc->peer_count ? rpc->peer_count() : 0;
     const char *network = rpc->net == XSL_DEVNET ? "devnet" :
                           rpc->net == XSL_TESTNET ? "testnet" : "mainnet";
+    size_t ban_count = xsl_relay_ban_list(NULL, 0);
     print(out, "{\"ok\":true,\"result\":{\"height\":%" PRIu64 ",\"header_height\":%" PRIu64
                ",\"tip_hash\":\"%s\",\"genesis_hash\":\"%s\",\"mempool_len\":%zu,\"mempool_bytes\":%zu"
                ",\"utxo_count\":%" PRIu64 ",\"pruned_below_height\":%" PRIu64 ",\"next_target_bits\":\"0x%08" PRIx32
-               "\",\"connected_peers\":%zu,\"ban_count\":0,\"network\":\"%s\",\"coinbase_maturity\":%u"
+               "\",\"connected_peers\":%zu,\"ban_count\":%zu,\"network\":\"%s\",\"coinbase_maturity\":%u"
                ",\"block_reward\":%" PRIu64 ",\"dust_floor\":5000,\"txindex\":%s"
                ",\"clock_skew_warnings\":0,\"dsproof_count\":%zu,\"peers\":[",
                tip.height, best.height, tip_hex, genesis_hex, pool_len, pool_bytes,
-               utxos, pruned, bits, peers_connected, network, (unsigned)params->coinbase_maturity,
+               utxos, pruned, bits, peers_connected, ban_count, network, (unsigned)params->coinbase_maturity,
                XSL_BLOCK_SUBSIDY, indexed ? "true" : "false", proof_count);
     qsort(peers, count, sizeof peers[0], peer_order);
     for (size_t i = 0; i < count; ++i) {
@@ -1795,9 +1796,9 @@ static void get_peers(Exchange *x)
         if (*p->advertised) quoted(&out, p->advertised);
         else print(&out, "null");
         print(&out, ",\"direction\":\"%s\",\"best_height\":%" PRIu64
-              ",\"misbehavior_score\":0,\"connected_secs\":%" PRId64
+              ",\"misbehavior_score\":%" PRIu32 ",\"connected_secs\":%" PRId64
               ",\"last_seen_secs\":%" PRId64 ",\"rtt_ms\":",
-              p->outbound ? "outbound" : "inbound", p->height,
+              p->outbound ? "outbound" : "inbound", p->height, p->misbehavior_score,
               now > p->connected_ms ? (now - p->connected_ms) / 1000 : 0,
               now > p->last_seen_ms ? (now - p->last_seen_ms) / 1000 : 0);
         if (p->rtt_ms >= 0) print(&out, "%" PRId64, p->rtt_ms);
@@ -1807,6 +1808,32 @@ static void get_peers(Exchange *x)
     print(&out, "]}");
     if (out.ok) reply(x, "200 OK", "", out.allocation);
     else error_reply(x, "200 OK", "", "Could not read connected peers");
+    free(out.allocation);
+    free(rows);
+}
+
+static void get_ban_list(Exchange *x)
+{
+    XslPeerBan *rows = malloc(XSL_PEER_BAN_MAX * sizeof *rows);
+    size_t count = rows ? xsl_relay_ban_list(rows, XSL_PEER_BAN_MAX) : 0;
+    size_t capacity = 1024;
+    char *buffer = malloc(capacity);
+    Output out = {.p = buffer, .left = capacity, .allocation = buffer,
+                  .ok = rows && buffer && count <= XSL_PEER_BAN_MAX};
+    print(&out, "{\"ok\":true,\"result\":[");
+    for (size_t i = 0; out.ok && i < count; ++i) {
+        const XslPeerBan *ban = &rows[i];
+        print(&out, "%s{\"ip\":", i ? "," : "");
+        quoted(&out, ban->ip);
+        print(&out, ",\"score\":%" PRIu32 ",\"reason\":", ban->score);
+        quoted(&out, ban->reason);
+        print(&out, ",\"banned_at\":%" PRIu64 ",\"expires_at\":%" PRIu64
+                    ",\"remaining_secs\":%" PRIu64 "}",
+                    ban->banned_at, ban->expires_at, ban->remaining_secs);
+    }
+    print(&out, "]}");
+    if (out.ok) reply(x, "200 OK", "", out.allocation);
+    else error_reply(x, "200 OK", "", "Could not read peer ban list");
     free(out.allocation);
     free(rows);
 }
@@ -1892,6 +1919,8 @@ static void handle(XslRpc *rpc, int fd)
         get_mempool(&x);
     } else if (method == XSL_RPC_JSON_PEERS) {
         get_peers(&x);
+    } else if (method == XSL_RPC_JSON_BAN_LIST) {
+        get_ban_list(&x);
     } else if (method == XSL_RPC_JSON_DSPROOFS) {
         get_dsproofs(&x);
     } else if (method == XSL_RPC_JSON_INFO) {
