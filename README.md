@@ -31,18 +31,24 @@ ladders, hinted bases, pairings and signature expansion have targeted Rust
 parity tests. P2P framing/HELLO and authenticated wallet-envelope crypto also
 have Rust interoperability tests. These are not a full peer session or wallet.
 
-An initial [`serve` command](docs/SYNC.md#inbound-header-and-block-serving)
-can serve locally retained headers and blocks to concurrent peers. The
-[loopback-only node](docs/SYNC.md#persistent-local-node) keeps explicit
-outbound connections open, validates announcements in either direction, and
-relays newly committed tips. Loopback tests verify Rust-to-C-to-Rust relay
-and live catch-up, including signed spends.
-Automatic discovery and full transaction-policy parity are still missing.
+The [standalone node](docs/SYNC.md#persistent-local-node) keeps outbound
+connections open, validates announcements, and relays committed tips. An
+isolated devnet launch uses the same named options as the Rust daemon:
+
+```sh
+build/scruple-c-node node --network devnet --data-dir ./c-devnet \
+  --p2p 127.0.0.1:0 --rpc 127.0.0.1:0 --no-dns-seeds
+```
+
+The data directory holds the C SQLite chain and a private RPC cookie. Use a
+separate directory for the Rust node. Loopback tests cover discovery, live
+catch-up, signed spends, and Rust-to-C-to-Rust relay. Public testnet operation
+and complete transaction-policy parity remain unverified.
 
 The C implementation persists chain state and switches forks atomically.
 [Native SQIsign key generation and signing](docs/CRYPTO.md) work against Rust
 vectors; end-to-end wallet lifecycle and spend construction are still missing.
-The mempool still needs full policy parity, and authenticated RPC remains open.
+Authenticated loopback RPC is implemented; full RPC and mempool policy parity remain open.
 
 The separate [`gui/` WebCross/BaseDOM project](gui/README.md) currently offers
 read-only node, peer, explorer and mempool views. It does not run the node.
