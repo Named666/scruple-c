@@ -1086,6 +1086,7 @@ typedef struct {
     const struct sockaddr *listener;
     socklen_t listener_length;
     XslNetwork network;
+    const XslNumericPeer *excluded_observer;
 } FeelerContext;
 
 static FeelerContext feeler_context;
@@ -1102,9 +1103,16 @@ static void verify_peer_reachability(uint64_t session, const char *advertised,
         (*advertised != '[' || strchr(host, ':')) &&
         xsl_feeler_candidate(host, port, remote, &endpoint) &&
         !xsl_relay_ip_banned(endpoint.host) &&
+        (!feeler_context.excluded_observer ||
+         !xsl_peer_same(&endpoint, feeler_context.excluded_observer)) &&
         !mining_endpoint_is_self(&endpoint, feeler_context.listener, feeler_context.listener_length,
                                 feeler_context.listen_port, feeler_context.external))
         xsl_feeler_enqueue(feelers, session, &endpoint);
+}
+
+static int allow_verified_peer(const char *numeric_host)
+{
+    return !xsl_relay_ip_banned(numeric_host);
 }
 
 static void publish_feeler(void *opaque, uint64_t session, const XslNumericPeer *endpoint)
@@ -1115,8 +1123,15 @@ static void publish_feeler(void *opaque, uint64_t session, const XslNumericPeer 
     if (xsl_store_open(ctx->database, ctx->network, &store) != XSL_STORE_OK) return;
     char advertised[PEER_ADDRESS_MAX + 1];
     endpoint_text(advertised, sizeof advertised, endpoint->host, endpoint->port);
-    if (xsl_relay_feeler(session, advertised))
-        (void)xsl_store_peer_remember(store, advertised);
+    if (xsl_relay_feeler(session, advertised) &&
+        xsl_store_peer_remember(store, advertised) >= 0) {
+        XslFollowPeer peer = {0};
+        (void)snprintf(peer.host, sizeof peer.host, "%s", endpoint->host);
+        (void)snprintf(peer.port, sizeof peer.port, "%s", endpoint->port);
+        pthread_mutex_lock(&follow_manager_mutex);
+        xsl_follow_offer_verified(follow_manager, &peer, clock_ms(), allow_verified_peer);
+        pthread_mutex_unlock(&follow_manager_mutex);
+    }
     xsl_store_close(store);
 }
 
@@ -2518,7 +2533,7 @@ int main(int argc, char **argv)
     int rpc_failed = 0;
     if (inbound_limit && !stopping) {
         feeler_context = (FeelerContext){database, external_addr, service,
-                           (const struct sockaddr *)&local, local_len, net};
+                           (const struct sockaddr *)&local, local_len, net, outbound.mining_observer};
         feelers = xsl_feeler_start(net, publish_feeler, &feeler_context);
         if (!feelers) {
             fputs("Could not start peer reachability worker.\n", stderr);

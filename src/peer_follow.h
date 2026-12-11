@@ -26,6 +26,12 @@ XslFollow *xsl_follow_start(const XslFollowPeer *explicit_peers, size_t explicit
 /* Add a discovered endpoint if it is not already managed and an outbound
  * slot remains. Returns nonzero for an existing or newly scheduled endpoint. */
 int xsl_follow_add(XslFollow *, const XslFollowPeer *);
+/* A current same-network reachability proof, not a gossiped address. Keep
+ * one short-lived replacement when all slots are actively negotiated.
+ * allowed must not call back into the follow manager. */
+typedef int (*XslFollowAllowed)(const char *numeric_host);
+void xsl_follow_offer_verified(XslFollow *, const XslFollowPeer *, int64_t now,
+                               XslFollowAllowed allowed);
 typedef enum {
     XSL_FOLLOW_ADDED, XSL_FOLLOW_FULL, XSL_FOLLOW_SAVE, XSL_FOLLOW_UNAVAILABLE
 } XslFollowAdd;

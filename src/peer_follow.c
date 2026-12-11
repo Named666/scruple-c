@@ -16,7 +16,7 @@
 
 typedef struct XslFollowLink {
     XslFollow *manager;
-    XslFollowPeer address;
+    XslFollowPeer address, replacement;
     pthread_t worker;
     int socket, dns_seed, hello, retire, parked, seed_idle;
     int64_t connected_ms;
@@ -27,7 +27,9 @@ struct XslFollow {
     Connection peers[XSL_FOLLOW_MAX];
     size_t started, seed_count, community_online;
     int defer_seed;
-    int64_t next_retire_ms;
+    int64_t next_retire_ms, verified_until;
+    XslFollowPeer verified;
+    XslFollowAllowed verified_allowed;
     XslFollowPeer seeds[XSL_FOLLOW_SEEDS_MAX];
     pthread_t resolver;
     int resolver_started;
@@ -53,7 +55,10 @@ static int numeric_endpoint(const struct sockaddr *addr, XslFollowPeer *out)
         const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)addr;
         if (IN6_IS_ADDR_UNSPECIFIED(&a->sin6_addr) || IN6_IS_ADDR_MULTICAST(&a->sin6_addr) ||
             a->sin6_scope_id) return 0;
-        bytes = &a->sin6_addr;
+        if (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr)) {
+            family = AF_INET;
+            bytes = a->sin6_addr.s6_addr + 12;
+        } else bytes = &a->sin6_addr;
         port = ntohs(a->sin6_port);
     } else return 0;
     return port && inet_ntop(family, bytes, out->host, sizeof out->host) &&
@@ -87,7 +92,82 @@ static int duplicate_socket(const XslFollow *m, int fd)
 }
 
 enum { SEED_GRACE_SECONDS = 12, SEED_COMMUNITY_MIN = 4,
-       SEED_MIN_AGE_MS = 20000, SEED_RETIRE_PERIOD_MS = 5000 };
+       SEED_MIN_AGE_MS = 20000, SEED_RETIRE_PERIOD_MS = 5000,
+       VERIFIED_FRESH_MS = 60000 };
+
+typedef struct { unsigned char prefix[4]; size_t bytes; } Subnet;
+
+static Subnet subnet(const char *host)
+{
+    struct in_addr v4;
+    struct in6_addr v6;
+    Subnet prefix = {{0}, 0};
+    if (inet_pton(AF_INET, host, &v4) != 1) {
+        if (inet_pton(AF_INET6, host, &v6) != 1) return prefix;
+        if (!IN6_IS_ADDR_V4MAPPED(&v6)) {
+            if (!IN6_IS_ADDR_LOOPBACK(&v6)) {
+                memcpy(prefix.prefix, v6.s6_addr, 4);
+                prefix.bytes = 4;
+            }
+            return prefix;
+        }
+        memcpy(&v4, v6.s6_addr + 12, 4);
+    }
+    if ((ntohl(v4.s_addr) >> 24) != 127) {
+        memcpy(prefix.prefix, &v4.s_addr, 2);
+        prefix.bytes = 2;
+    }
+    return prefix;
+}
+
+static int same_subnet(Subnet a, Subnet b)
+{
+    return a.bytes && a.bytes == b.bytes && !memcmp(a.prefix, b.prefix, a.bytes);
+}
+
+/* Disallow duplicates, even if the slot is still dialing or in backoff.
+ * Native or mapped IPv4 use /16; native IPv6 uses /32. Like Rust, loopback
+ * sessions can coexist for a local multi-node setup. */
+static int verified_eligible_locked(const XslFollow *m, const XslFollowPeer *candidate,
+                                    XslFollowAllowed allowed)
+{
+    if (m->started != XSL_FOLLOW_MAX || !allowed(candidate->host)) return 0;
+    Subnet target = subnet(candidate->host);
+    for (size_t i = 0; i < m->started; ++i) {
+        const Connection *p = &m->peers[i];
+        XslFollowPeer remote;
+        if (!p->hello || p->retire || p->parked || same_peer(&p->address, candidate)) return 0;
+        if (p->socket >= 0 && remote_endpoint(p->socket, &remote)) {
+            if (same_peer(&remote, candidate) ||
+                (!p->dns_seed && same_subnet(target, subnet(remote.host)))) return 0;
+        } else if (!p->dns_seed && same_subnet(target, subnet(p->address.host))) return 0;
+    }
+    return 1;
+}
+
+static int verified_ready_locked(XslFollow *m, int64_t now)
+{
+    if (!m->verified_allowed || now >= m->verified_until ||
+        !verified_eligible_locked(m, &m->verified, m->verified_allowed)) {
+        m->verified_allowed = NULL;
+        return 0;
+    }
+    return 1;
+}
+
+void xsl_follow_offer_verified(XslFollow *m, const XslFollowPeer *candidate, int64_t now,
+                              XslFollowAllowed allowed)
+{
+    if (!m || !candidate || !allowed || now < 0 || now > INT64_MAX - VERIFIED_FRESH_MS) return;
+    pthread_mutex_lock(&m->lock);
+    if (!m->stop && m->community_online < SEED_COMMUNITY_MIN &&
+        !verified_ready_locked(m, now) && verified_eligible_locked(m, candidate, allowed)) {
+        m->verified = *candidate;
+        m->verified_until = now + VERIFIED_FRESH_MS;
+        m->verified_allowed = allowed;
+    }
+    pthread_mutex_unlock(&m->lock);
+}
 
 static int idle_seed(const Connection *p, int64_t now)
 {
@@ -100,7 +180,8 @@ static int retirement_due_locked(XslFollowLink *p, int64_t now)
 {
     XslFollow *m = p->manager;
     if (m->stop || now < m->next_retire_ms ||
-        m->community_online < SEED_COMMUNITY_MIN || !idle_seed(p, now)) return 0;
+        !idle_seed(p, now) ||
+        (m->community_online < SEED_COMMUNITY_MIN && !verified_ready_locked(m, now))) return 0;
     Connection *oldest = NULL;
     for (size_t i = 0; i < m->started; ++i) {
         Connection *other = &m->peers[i];
@@ -129,6 +210,10 @@ int xsl_follow_seed_retire(XslFollowLink *p, int64_t now)
     pthread_mutex_lock(&m->lock);
     int retire = p->dns_seed && retirement_due_locked(p, now);
     if (retire) {
+        if (m->community_online < SEED_COMMUNITY_MIN) {
+            p->replacement = m->verified;
+            m->verified_allowed = NULL;
+        }
         p->retire = 1;
         m->next_retire_ms = now + SEED_RETIRE_PERIOD_MS;
     }
@@ -199,7 +284,13 @@ static void *follow(void *arg)
         if (p->retire) {
             fprintf(stderr, "Released DNS seed %s port %s.\n", host, port);
             p->retire = 0;
-            p->parked = 1;
+            if (p->replacement.host[0]) {
+                p->address = p->replacement;
+                p->replacement = (XslFollowPeer){0};
+                p->dns_seed = 0;
+                fprintf(stderr, "Scheduled verified peer %s port %s after DNS graduation.\n",
+                        p->address.host, p->address.port);
+            } else p->parked = 1;
             failures = 0;
             continue;
         }

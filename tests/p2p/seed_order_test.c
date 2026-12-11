@@ -10,6 +10,61 @@ int xsl_peer_connect(const char *address, const char *port)
     return -1;
 }
 
+static int allowed_now = 1;
+static int allowed(const char *host)
+{
+    return allowed_now && strcmp(host, "198.51.100.200");
+}
+
+static void bounded_candidate(void)
+{
+    XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .started = XSL_FOLLOW_MAX,
+                   .community_online = 3};
+    int64_t now = 24000;
+    for (size_t i = 0; i < m.started; ++i) {
+        Connection *p = &m.peers[i];
+        *p = (Connection){.manager = &m, .dns_seed = i >= 3, .hello = 1,
+                          .seed_idle = 1, .connected_ms = (int64_t)i, .socket = -1};
+        strcpy(p->address.host, i < 3 ? "203.0.113.1" : "127.0.0.1");
+        snprintf(p->address.port, sizeof p->address.port, "%zu", 24000 + i);
+    }
+    XslFollowLink *oldest = &m.peers[3], *second = &m.peers[4];
+    XslFollowPeer same = m.peers[7].address, banned = {"198.51.100.200", "30000"};
+    XslFollowPeer collision = {"203.0.120.5", "30000"}, candidate = {"198.51.100.100", "30000"};
+    assert(same_subnet(subnet("203.0.113.1"), subnet("::ffff:203.0.120.5")));
+    assert(same_subnet(subnet("2001:db8:ab::1"), subnet("2001:db8:cd::2")));
+    assert(!same_subnet(subnet("2001:db8::1"), subnet("2001:db9::2")));
+    assert(!same_subnet(subnet("127.0.0.1"), subnet("127.1.0.1")));
+    assert(!same_subnet(subnet("::1"), subnet("::1")));
+    xsl_follow_offer_verified(&m, &same, now, allowed);
+    xsl_follow_offer_verified(&m, &banned, now, allowed);
+    xsl_follow_offer_verified(&m, &collision, now, allowed);
+    assert(!m.verified_allowed && !xsl_follow_seed_due(oldest, now, 1));
+    m.peers[7].hello = 0;
+    xsl_follow_offer_verified(&m, &candidate, now, allowed);
+    assert(!m.verified_allowed);
+    m.peers[7].hello = 1;
+
+    xsl_follow_offer_verified(&m, &candidate, now, allowed);
+    assert(m.verified_allowed);
+    assert(!xsl_follow_seed_due(oldest, now + VERIFIED_FRESH_MS, 1));
+    now += VERIFIED_FRESH_MS;
+    xsl_follow_offer_verified(&m, &candidate, now, allowed);
+    assert(xsl_follow_seed_due(oldest, now, 1));
+    allowed_now = 0; /* Ban state changes between nomination and retirement. */
+    assert(!xsl_follow_seed_retire(oldest, now));
+    allowed_now = 1;
+    xsl_follow_offer_verified(&m, &candidate, now, allowed);
+    assert(!xsl_follow_seed_due(second, now, 1));
+    assert(!xsl_follow_seed_due(oldest, now, 0)); /* Protect a pending block. */
+    assert(xsl_follow_seed_due(second, now, 1));
+    assert(xsl_follow_seed_retire(second, now));
+    assert(same_peer(&second->replacement, &candidate));
+    assert(!m.verified_allowed);
+    assert(!xsl_follow_seed_retire(oldest, now + SEED_RETIRE_PERIOD_MS));
+    pthread_mutex_destroy(&m.lock);
+}
+
 int main(void)
 {
     XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .started = 5,
@@ -46,6 +101,7 @@ int main(void)
     assert(!xsl_follow_seed_due(newer, t, 1));
 
     pthread_mutex_destroy(&m.lock);
-    puts("Seed graduation prefers the oldest eligible idle seed.");
+    bounded_candidate();
+    puts("Seed graduation selects the oldest idle seed and requires a fresh eligible replacement below four.");
     return 0;
 }
