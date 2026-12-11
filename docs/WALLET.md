@@ -114,6 +114,23 @@ replace a file that appeared after the initial check. New wallet files use mode
 0600, and missing parents are created privately. Publication is atomic.
 
 
+## Fee and change previews (library)
+
+`src/wallet_quote.h` quotes an already selected set of eligible v1 inputs
+without private keys, a node connection, or modifying the wallet. It
+handles an exact amount or Send Max, v1/v2 recipients, a fee rate in
+grains per byte, and an optional fee floor. The preview returns integer
+fee, send amount, change, absorbed excess, exact wire bytes, and input/
+output counts. Divide fee by bytes if you need the effective fee rate.
+
+The byte count includes the actual OutPoint and amount varint widths and
+one SQIsign witness per distinct input owner. It follows pinned Rust's
+change and Send Max sizing, including its refusal to burn non-dust excess
+when an extra output would exceed the transaction size limit. Callers
+must check ownership, maturity and reservations before quoting; this is
+not an authorization, an automatic coin selector, or a CLI send path.
+`./nob wallet-quote-probe` builds the test fixture used for Rust parity.
+
 ## Native transaction builder (library)
 
 `src/wallet_tx.h` exposes a builder for already selected v1 inputs and exact
