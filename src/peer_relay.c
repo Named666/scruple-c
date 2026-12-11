@@ -26,7 +26,7 @@ typedef struct { uint64_t sender, target; } StemSenderRoute;
 
 struct XslRelayPeer {
     uint64_t id, height;
-    int pipefd[2], hello;
+    int pipefd[2], hello, retiring, community;
     XslNumericPeer endpoint;
     XslPeerReport report;
     XslHash queued[XSL_RELAY_QUEUE];
@@ -262,6 +262,10 @@ int xsl_relay_download_tip(XslRelayPeer *p, XslHash tip, uint64_t *height)
 int xsl_relay_claim(XslRelayPeer *p, const XslHash id, int64_t now, int64_t expires)
 {
     pthread_mutex_lock(&lock);
+    if (p->retiring) {
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
     for (size_t i = 0; i < SESSION_MAX; ++i) {
         const XslRelayPeer *other = peers[i];
         if (other && other != p && other->claim_expires > now &&
@@ -282,6 +286,15 @@ int xsl_relay_inflight(const XslRelayPeer *peer, int64_t now)
     int pending = peer->claim_expires > now;
     pthread_mutex_unlock(&lock);
     return pending;
+}
+
+int xsl_relay_retire_idle(XslRelayPeer *p, int64_t now)
+{
+    pthread_mutex_lock(&lock);
+    int idle = !p->retiring && p->hello && p->claim_expires <= now;
+    if (idle) p->retiring = 1;
+    pthread_mutex_unlock(&lock);
+    return idle;
 }
 
 void xsl_relay_release(XslRelayPeer *p)
@@ -607,6 +620,30 @@ void xsl_relay_set_endpoint(XslRelayPeer *peer, const XslNumericPeer *endpoint)
     pthread_mutex_lock(&lock);
     peer->endpoint = *endpoint;
     pthread_mutex_unlock(&lock);
+}
+
+void xsl_relay_mark_community(XslRelayPeer *p)
+{
+    pthread_mutex_lock(&lock);
+    if (p->hello && p->report.outbound && p->endpoint.host[0]) p->community = 1;
+    pthread_mutex_unlock(&lock);
+}
+
+size_t xsl_relay_community(XslNumericPeer rows[XSL_FOLLOW_MAX])
+{
+    size_t count = 0;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < SESSION_MAX && count < XSL_FOLLOW_MAX; ++i) {
+        const XslRelayPeer *p = peers[i];
+        if (!p || !p->community || p->retiring) continue;
+        const XslNumericPeer *ep = &p->endpoint;
+        size_t j = 0;
+        for (; j < count; ++j)
+            if (!strcmp(ep->host, rows[j].host) && !strcmp(ep->port, rows[j].port)) break;
+        if (j == count) rows[count++] = *ep;
+    }
+    pthread_mutex_unlock(&lock);
+    return count;
 }
 
 static XslRelayPeer *find_endpoint(const XslNumericPeer *endpoint)

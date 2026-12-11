@@ -65,7 +65,7 @@ typedef struct {
     char *external_addr;
     char remote_ip[NI_MAXHOST];
     size_t slot, ip_slot;
-    int active, served_peers;
+    int active, served_peers, serving_sync;
     int64_t connected_ms, last_sync_ms;
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay;
@@ -231,15 +231,42 @@ static int numeric_peer_address(const char *address)
     return valid;
 }
 
+#ifdef XSL_FOLLOW_ENABLED
+static void endpoint_text(char *, size_t, const char *, const char *);
+static int gossip_address(const char *, const XslNumericPeer *);
+#endif
+
 static int send_stored_peers(int fd, XslNetwork net, XslStore *store, const char *external_addr)
 {
     char storage[PEERS_MAX][PEER_ADDRESS_MAX + 1];
     const char *peers[PEERS_MAX];
     size_t count = 0, selected = 0;
     if (!xsl_store_peers(store, storage, PEERS_MAX, &count)) return 0;
-    for (size_t i = 0; i < count; ++i) {
+#ifdef XSL_FOLLOW_ENABLED
+    XslNumericPeer remote, community[XSL_FOLLOW_MAX];
+    char endpoints[XSL_FOLLOW_MAX][PEER_ADDRESS_MAX + 1];
+    if (!xsl_peer_remote(fd, &remote)) return 0;
+    if (seed_mode) {
+        size_t live = xsl_relay_community(community);
+        for (size_t i = 0; i < live; ++i) {
+            if (!xsl_peer_gossip_scope(&community[i], &remote)) continue;
+            endpoint_text(endpoints[selected], sizeof endpoints[selected], community[i].host, community[i].port);
+            if (!external_addr || strcmp(external_addr, endpoints[selected])) {
+                peers[selected] = endpoints[selected];
+                ++selected;
+            }
+        }
+    }
+#endif
+    for (size_t i = 0; i < count && selected < PEERS_MAX; ++i) {
         if (!numeric_peer_address(storage[i]) ||
             (external_addr && !strcmp(external_addr, storage[i]))) continue;
+#ifdef XSL_FOLLOW_ENABLED
+        if (!gossip_address(storage[i], &remote)) continue;
+        size_t j = 0;
+        for (; j < selected && strcmp(peers[j], storage[i]); ++j) {}
+        if (j != selected) continue;
+#endif
         peers[selected++] = storage[i];
     }
     return send_peers(fd, net, peers, selected);
@@ -380,7 +407,7 @@ static void uncount_session(PeerTask *task)
 #ifdef XSL_FOLLOW_ENABLED
 static int inbound_syncing(const PeerTask *p, int64_t now)
 {
-    return (p->last_sync_ms >= 0 && now - p->last_sync_ms < 15000) ||
+    return p->serving_sync || (p->last_sync_ms >= 0 && now - p->last_sync_ms < 15000) ||
            (p->relay && xsl_relay_inflight(p->relay, now));
 }
 
@@ -407,6 +434,37 @@ static PeerTask *rotation_victim(int64_t now)
     return best;
 }
 
+/* The accept loop calls this every five seconds. The admission lock pins
+ * the task and descriptor; the relay lock prevents racing new body claims. */
+static void rotate_idle_seed_peers(int64_t now)
+{
+    if (!seed_mode || now < 0) return;
+    XslNumericPeer candidates[XSL_FOLLOW_MAX];
+    size_t community = xsl_relay_community(candidates);
+    if (community < 4) return;
+    pthread_mutex_lock(&admission_mutex);
+    size_t soft = inbound_limit > 1 ? inbound_limit / 2 : 1;
+    for (unsigned n = 0; n < 4 && inbound_sessions > soft; ++n) {
+        PeerTask *oldest = NULL;
+        for (size_t i = 0; i < INBOUND_WORKERS; ++i) {
+            PeerTask *p = inbound_workers[i];
+            if (!p || !p->active || !p->relay || !p->served_peers ||
+                now - p->connected_ms < 45000 || inbound_syncing(p, now) ||
+                (oldest && p->connected_ms >= oldest->connected_ms)) continue;
+            XslNumericPeer remote;
+            if (!xsl_peer_remote(p->fd, &remote)) continue;
+            size_t gossipable = 0;
+            for (size_t j = 0; j < community; ++j)
+                if (xsl_peer_gossip_scope(&candidates[j], &remote)) ++gossipable;
+            if (gossipable >= 4) oldest = p;
+        }
+        if (!oldest || !xsl_relay_retire_idle(oldest->relay, now)) break;
+        (void)shutdown(oldest->fd, SHUT_RDWR);
+        uncount_session(oldest);
+    }
+    pthread_mutex_unlock(&admission_mutex);
+}
+
 /* Called without a relay lock. Admission can inspect an in-flight body
  * safely until the session owner clears this pointer before freeing it. */
 static void identify_inbound_relay(PeerTask *peer, XslRelayPeer *relay)
@@ -417,14 +475,22 @@ static void identify_inbound_relay(PeerTask *peer, XslRelayPeer *relay)
     pthread_mutex_unlock(&admission_mutex);
 }
 
-static void record_peer_service(PeerTask *peer, int discovery)
+static void record_peer_list(PeerTask *peer)
 {
     if (!peer) return;
-    int64_t now = clock_ms();
+    pthread_mutex_lock(&admission_mutex);
+    if (peer->active) peer->served_peers = 1;
+    pthread_mutex_unlock(&admission_mutex);
+}
+
+static void mark_sync_serving(PeerTask *peer, int serving)
+{
+    if (!peer) return;
     pthread_mutex_lock(&admission_mutex);
     if (peer->active) {
-        if (discovery) peer->served_peers = 1;
-        else if (now >= 0) peer->last_sync_ms = now;
+        peer->serving_sync = serving;
+        int64_t now = clock_ms();
+        if (now >= 0) peer->last_sync_ms = now;
     }
     pthread_mutex_unlock(&admission_mutex);
 }
@@ -1190,6 +1256,8 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (!advertised && outbound_host && xsl_peer_gossip_scope(&endpoint, &endpoint))
                 advertised = remote;
             xsl_relay_hello(relay, peer.height, advertised);
+            if (xsl_follow_community(link) && xsl_peer_gossip_scope(&endpoint, &endpoint))
+                xsl_relay_mark_community(relay);
             if (!advertised && inbound && claimed[0])
                 verify_peer_reachability(xsl_relay_id(relay), claimed, &endpoint);
             heartbeat.handshaken = 1;
@@ -1228,10 +1296,14 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (n && xsl_store_header(store, payload + 2, &remote_head))
                 xsl_relay_seen(relay, remote_head.height);
 #endif
-            if (!send_headers(fd, net, store, payload, frame.payload_len)) break;
 #ifdef XSL_FOLLOW_ENABLED
-            record_peer_service(inbound, 0);
+            mark_sync_serving(inbound, 1);
 #endif
+            int headers_sent = send_headers(fd, net, store, payload, frame.payload_len);
+#ifdef XSL_FOLLOW_ENABLED
+            mark_sync_serving(inbound, 0);
+#endif
+            if (!headers_sent) break;
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_BLOCK) {
             if (frame.payload_len != XSL_HASH_SIZE) break;
             if (!take_request(&window, frame.kind)) continue;
@@ -1241,9 +1313,12 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             int found = xsl_store_block(store, payload, block, XSL_MAX_BLOCK_BYTES, &block_len);
             ok = found >= 0;
             if (found == 1) {
+#ifdef XSL_FOLLOW_ENABLED
+                mark_sync_serving(inbound, 1);
+#endif
                 ok = send_frame(fd, net, XSL_P2P_MSG_BLOCK, block, block_len);
 #ifdef XSL_FOLLOW_ENABLED
-                if (ok) record_peer_service(inbound, 0);
+                mark_sync_serving(inbound, 0);
 #endif
             }
             free(block);
@@ -1313,7 +1388,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (!take_request(&window, frame.kind)) continue;
             if (!send_stored_peers(fd, net, store, external_addr)) break;
 #ifdef XSL_FOLLOW_ENABLED
-            record_peer_service(inbound, 1);
+            record_peer_list(inbound);
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_PEERS) {
             if (!take_request(&window, XSL_P2P_MSG_GET_PEERS)) continue;
@@ -2195,7 +2270,17 @@ int main(int argc, char **argv)
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %zu peers (%u per IP); %zu peer hints.\n",
             argv[3], service, inbound_limit, INBOUND_PER_IP_MAX, peer_count);
 #endif
+#ifdef XSL_FOLLOW_ENABLED
+    int64_t next_rotation = clock_ms() + 5000;
+#endif
     while (!stopping) {
+#ifdef XSL_FOLLOW_ENABLED
+        int64_t now = clock_ms();
+        if (seed_mode && now >= next_rotation) {
+            rotate_idle_seed_peers(now);
+            next_rotation = now + 5000;
+        }
+#endif
         struct pollfd p = {listener, POLLIN, 0};
         int ready = poll(&p, 1, 500);
         if (ready < 0 && errno == EINTR) continue;

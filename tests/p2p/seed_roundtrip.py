@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 from seed_retire_roundtrip import main as seed_retire
+from seed_proactive_roundtrip import main as seed_proactive
 from seed_startup_roundtrip import main as seed_startup
 from follow_roundtrip import following, wait_tip, wait_until
 from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wait_peer
@@ -66,6 +67,7 @@ def main(rust, c_node, c_sync):
     print("C and Rust bootstrapped from the same isolated testnet seed names and matched UTXOs.")
     seed_startup(c_node)
     seed_retire(c_node, rust)
+    seed_proactive(c_node, rust)
 
 
 if __name__ == "__main__":

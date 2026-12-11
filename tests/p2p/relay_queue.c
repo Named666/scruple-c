@@ -127,6 +127,22 @@ int main(void)
         assert(relayed[0].kind == XSL_P2P_MSG_TX_STEM);
         xsl_relay_tx_free(&relayed[0]);
     }
+    /* Only live outbound endpoints with a HELLO can be handed to clients. */
+    const XslNumericPeer endpoint = {"127.0.0.1", "20332"};
+    XslNumericPeer healthy[XSL_FOLLOW_MAX];
+    xsl_relay_set_endpoint(ahead, &endpoint);
+    xsl_relay_set_endpoint(not_ready, &endpoint);
+    xsl_relay_mark_community(ahead);
+    xsl_relay_mark_community(not_ready);
+    xsl_relay_mark_community(behind);
+    assert(xsl_relay_community(healthy) == 1 && !strcmp(healthy[0].port, "20332"));
+    /* A retirement cannot race a new body claim or take one in progress. */
+    assert(xsl_relay_claim(ahead, tip.id, 100, 150));
+    assert(!xsl_relay_retire_idle(ahead, 120));
+    xsl_relay_release(ahead);
+    assert(xsl_relay_retire_idle(ahead, 120));
+    assert(!xsl_relay_claim(ahead, tip.id, 121, 151));
+    assert(xsl_relay_community(healthy) == 0);
     xsl_relay_close(source);
     xsl_relay_close(ahead);
     xsl_relay_close(behind);

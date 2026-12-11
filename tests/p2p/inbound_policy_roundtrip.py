@@ -20,14 +20,14 @@ def refused(port):
 
 
 @contextmanager
-def rust_seed(binary, path, *extra, bind="127.0.0.1"):
+def rust_seed(binary, path, *extra, bind="127.0.0.1", limit=2):
     path.mkdir()
     literal = f"[{bind}]" if ":" in bind else bind
     path_log = path / "node.log"
     with path_log.open("w") as log:
         proc = subprocess.Popen([binary, "node", "--network", "devnet", "--data-dir", str(path),
                                  "--p2p", f"{literal}:0", "--rpc", "127.0.0.1:0",
-                                 "--no-dns-seeds", "--seed-mode", "--max-inbound", "2", *extra],
+                                 "--no-dns-seeds", "--seed-mode", "--max-inbound", str(limit), *extra],
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             yield wait_until(lambda: re.search(rf"listening on {re.escape(literal)}:(\d+)", path_log.read_text()), 10).group(1)
