@@ -60,7 +60,10 @@ def exercise(c, rust, root):
         output = succeeds(call(c, "recover", cp, *opts, data=phrase + b"\n"), "C recovery")
         reference = succeeds(call(rust, "recover", rp, *opts, data=phrase + b"\n"), "Rust recovery")
         assert phrase not in output, "recovery output exposes phrase"
-        assert output.replace(os.fsencode(cp), b"PATH") == reference.replace(os.fsencode(rp), b"PATH")
+        # Both point to their own native rescan command after recovery.
+        assert b"`scruple-c-wallet rescan --wallet " in output
+        canonical = output.replace(b"`scruple-c-wallet rescan ", b"`scruple wallet rescan ", 1)
+        assert canonical.replace(os.fsencode(cp), b"PATH") == reference.replace(os.fsencode(rp), b"PATH")
         compare_envelopes(cp, rp)
         assert stat.S_IMODE(cp.stat().st_mode) == 0o600
 
