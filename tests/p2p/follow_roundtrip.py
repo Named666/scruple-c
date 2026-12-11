@@ -24,11 +24,17 @@ def wait_until(value, timeout=45):
 
 
 @contextmanager
-def following(binary, db, ports, log, extra=(), network="devnet", bind="127.0.0.1"):
+def following(binary, db, ports, log, extra=(), network="devnet", bind="127.0.0.1", named=False):
     with log.open("w") as stream:
-        args = [binary, network, str(db), bind, "0"]
+        if named:
+            assert db.name == "chain.sqlite3"
+            endpoint = f"[{bind}]:0" if ":" in bind else f"{bind}:0"
+            args = [binary, "node", "--network", network, "--data-dir", str(db.parent),
+                    "--p2p", endpoint, "--rpc", "127.0.0.1:0"]
+        else:
+            args = [binary, network, str(db), bind, "0"]
         for port in ports:
-            args += ["--sync-peer", f"localhost:{port}"]
+            args += ["--peer" if named else "--sync-peer", f"localhost:{port}"]
         proc = subprocess.Popen([*args, *extra], stdout=stream, stderr=subprocess.STDOUT)
         try:
             def listen():
@@ -223,6 +229,8 @@ def main(rust, binary, sync):
                     binary, rust], check=True, timeout=90)
     subprocess.run([sys.executable, str(Path(__file__).with_name("feeler_roundtrip.py")),
                     binary, rust], check=True, timeout=90)
+    subprocess.run([sys.executable, str(Path(__file__).with_name("named_node_roundtrip.py")),
+                    binary, rust], check=True, timeout=165)
     oracle = Path(rust).with_name("examples") / "c_parity_oracle"
     if oracle.is_file():
         subprocess.run([sys.executable, str(Path(__file__).with_name("scoped_bump_alert_roundtrip.py")),

@@ -151,6 +151,17 @@ metadata. For combined operation use the persistent [node command](#persistent-l
 
 ## Persistent local node
 
+For the named launch, use `build/scruple-c-node node --network devnet|testnet`.
+The same runtime also supports the original positional invocation below.
+`--data-dir DIR` uses `DIR/chain.sqlite3` and `DIR/.cookie`; existing Rust
+chain directories are rejected. `--peer HOST:PORT` is repeatable and uses the
+same bounded outbound slots as `--sync-peer`. Named defaults follow Rust for
+P2P and RPC ports on these two networks; use `--p2p 127.0.0.1:0 --rpc
+127.0.0.1:0 --no-dns-seeds` for isolated tests. Explicit `--no-listen`
+without a P2P override binds an ephemeral loopback socket but refuses incoming
+sessions. Mainnet, static RPC tokens and non-loopback RPC remain unsupported.
+
+
 Build with the same native RandomX, SQIsign and SQLite inputs as the sync
 command. Run one process that both follows configured peers and serves its
 committed chain:

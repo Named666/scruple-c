@@ -16,8 +16,8 @@ def main(rust, binary):
     with tempfile.TemporaryDirectory(prefix="xsl-gated-daemon-") as temp:
         root = Path(temp)
         rdir, odir, wrong = (root / name for name in ("relay", "observer", "wrong"))
-        db, log = root / "native.sqlite3", root / "native.log"
-        for directory in (rdir, odir, wrong):
+        db, log = root / "native" / "chain.sqlite3", root / "native.log"
+        for directory in (rdir, odir, wrong, db.parent):
             directory.mkdir()
 
         def opts(relay, observer):
@@ -62,7 +62,8 @@ def main(rust, binary):
                 reserved.bind(("127.0.0.1", 0))
                 p2p_port = reserved.getsockname()[1]
                 observer = f"127.0.0.1:{p2p_port}"
-            with following(binary, db, [], log, extra=opts(relay, observer), network="testnet") as (proc, _):
+            with following(binary, db, [], log, extra=opts(relay, observer), network="testnet",
+                           named=True) as (proc, _):
                 # Only the configured relay is an outbound session. The
                 # missing observer must prevent hashing or relaying a block.
                 wait_until(waiting, 15)

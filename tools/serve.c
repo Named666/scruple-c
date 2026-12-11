@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -179,7 +180,8 @@ static int send_peers(int fd, XslNetwork net, const char *const *peers, size_t c
     return send_frame(fd, net, XSL_P2P_MSG_PEERS, payload, length);
 }
 
-static int split_address(const char *address, char *host, size_t capacity, char service[6])
+static int split_endpoint(const char *address, char *host, size_t capacity, char service[6],
+                          int allow_zero)
 {
     const char *port;
     size_t host_len;
@@ -203,7 +205,12 @@ static int split_address(const char *address, char *host, size_t capacity, char 
     strcpy(service, port);
     host[host_len] = '\0';
     unsigned long n = strtoul(service, NULL, 10);
-    return n > 0 && n <= 65535;
+    return (allow_zero || n > 0) && n <= 65535;
+}
+
+static int split_address(const char *address, char *host, size_t capacity, char service[6])
+{
+    return split_endpoint(address, host, capacity, service, 0);
 }
 
 static int numeric_peer_address(const char *address)
@@ -1845,16 +1852,122 @@ static int listen_on(const char *host, const char *service)
     return fd;
 }
 
+#ifdef XSL_FOLLOW_ENABLED
+enum { NODE_PATH_MAX = 4096 };
+typedef struct {
+    const char *network, *directory, *bind, *port;
+    char host_storage[NI_MAXHOST], port_storage[6];
+    char database[NODE_PATH_MAX];
+} NamedNode;
+
+/* Skip operands while reading the named form. The common parser below still
+ * owns the validation of every peer, storage, privacy and mining flag. */
+static int node_option_arity(const char *key)
+{
+    static const char *const flags[] = {"--no-listen", "--no-dns-seeds", "--seed-mode", "--txindex"};
+    static const char *const one[] = {"--network", "--data-dir", "--p2p", "--rpc", "--peer",
+        "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune"};
+    for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i)
+        if (!strcmp(key, flags[i])) return 0;
+    for (size_t i = 0; i < sizeof one / sizeof one[0]; ++i)
+        if (!strcmp(key, one[i])) return 1;
+    if (!strcmp(key, "--mine-devnet")) return 2;
+    if (!strcmp(key, "--mine-testnet")) return 4;
+    return -1;
+}
+
+static int parse_named_node(int argc, char **argv, NamedNode *out)
+{
+    const char *p2p = NULL;
+    int no_listen = 0;
+    for (int i = 2; i < argc;) {
+        const char *key = argv[i];
+        int arity = node_option_arity(key);
+        if (arity < 0 || arity >= argc - i) {
+            fprintf(stderr, "Unknown option or missing operand: %s\n", key);
+            return 0;
+        }
+        const char **value = !strcmp(key, "--network") ? &out->network :
+                             !strcmp(key, "--data-dir") ? &out->directory :
+                             !strcmp(key, "--p2p") ? &p2p : NULL;
+        if (value) {
+            if (*value || !argv[i + 1][0] || !strncmp(argv[i + 1], "--", 2)) {
+                fprintf(stderr, "Missing or duplicate value for %s.\n", key);
+                return 0;
+            }
+            *value = argv[i + 1];
+        }
+        if (!strcmp(key, "--no-listen")) no_listen = 1;
+        i += arity + 1;
+    }
+    if (!out->network || (strcmp(out->network, "devnet") && strcmp(out->network, "testnet"))) {
+        fputs("Use node --network devnet or node --network testnet; mainnet is disabled.\n", stderr);
+        return 0;
+    }
+    if (!out->directory) out->directory = "./data";
+    out->bind = no_listen ? "127.0.0.1" : "0.0.0.0";
+    out->port = no_listen ? "0" : !strcmp(out->network, "devnet") ? "18333" : "28333";
+    if (p2p) {
+        if (!split_endpoint(p2p, out->host_storage, sizeof out->host_storage, out->port_storage, 1) ||
+            ((*p2p == '[') != (strchr(out->host_storage, ':') != NULL))) {
+            fputs("--p2p requires HOST:PORT or [IPv6]:PORT.\n", stderr);
+            return 0;
+        }
+        out->bind = out->host_storage;
+        out->port = out->port_storage;
+    }
+    int n = snprintf(out->database, sizeof out->database, "%s/chain.sqlite3", out->directory);
+    if (n < 0 || (size_t)n >= sizeof out->database) {
+        fputs("Data directory path is too long.\n", stderr);
+        return 0;
+    }
+    return 1;
+}
+
+static int ensure_named_directory(const char *directory)
+{
+    char path[NODE_PATH_MAX];
+    int n = snprintf(path, sizeof path, "%s/chain.redb", directory);
+    if (n < 0 || (size_t)n >= sizeof path) return 0;
+    struct stat marker;
+    if (lstat(path, &marker) == 0) {
+        fputs("Choose a separate C node data directory; this directory holds a Rust chain.\n", stderr);
+        return 0;
+    }
+    if (errno != ENOENT) return 0;
+    size_t length = strlen(directory);
+    memcpy(path, directory, length + 1);
+    for (char *p = path + 1;; ++p) {
+        if (*p != '/' && *p) continue;
+        char end = *p;
+        *p = 0;
+        int ok = mkdir(path, 0777) == 0 ||
+                 (errno == EEXIST && stat(path, &marker) == 0 && S_ISDIR(marker.st_mode));
+        *p = end;
+        if (!ok) return 0;
+        if (!end) break;
+    }
+    return 1;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+    const char *network_name, *database, *bind, *bind_port;
+    int first_option = 5;
 #ifdef XSL_FOLLOW_ENABLED
-    if (argc < 5 || !strcmp(argv[1], "mainnet")) {
+    int named = argc > 1 && !strcmp(argv[1], "node");
+    NamedNode launch = {0};
+    if (named ? !parse_named_node(argc, argv, &launch) :
+                argc < 5 || !strcmp(argv[1], "mainnet")) {
         fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
                         " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
                         " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
                         " [--max-inbound COUNT] [--no-listen] [--seed-mode] [--prune COUNT]"
                         " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS]"
-                        " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]\n", argv[0]);
+                        " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]\n"
+                        "       %s node --network devnet|testnet [--data-dir DIR] [--p2p HOST:PORT]"
+                        " [--rpc LOOPBACK:PORT] [--peer HOST:PORT ...] [node options]\n", argv[0], argv[0]);
         return 2;
     }
     XslFollowPeer upstream[XSL_FOLLOW_MAX], seeds[XSL_FOLLOW_SEEDS_MAX];
@@ -1873,10 +1986,25 @@ int main(int argc, char **argv)
         return 2;
     }
 #endif
+#ifdef XSL_FOLLOW_ENABLED
+    if (named) {
+        network_name = launch.network;
+        database = launch.database;
+        bind = launch.bind;
+        bind_port = launch.port;
+        first_option = 2;
+    } else
+#endif
+    {
+        network_name = argv[1];
+        database = argv[2];
+        bind = argv[3];
+        bind_port = argv[4];
+    }
     XslNetwork net;
-    if (!strcmp(argv[1], "mainnet")) net = XSL_MAINNET;
-    else if (!strcmp(argv[1], "testnet")) net = XSL_TESTNET;
-    else if (!strcmp(argv[1], "devnet")) net = XSL_DEVNET;
+    if (!strcmp(network_name, "mainnet")) net = XSL_MAINNET;
+    else if (!strcmp(network_name, "testnet")) net = XSL_TESTNET;
+    else if (!strcmp(network_name, "devnet")) net = XSL_DEVNET;
     else return 2;
     const char *external_addr = NULL;
     int txindex = 0;
@@ -1884,12 +2012,17 @@ int main(int argc, char **argv)
     size_t peer_count = 0;
     const char *peers[PEERS_MAX];
 #endif
-    for (int i = 5; i < argc; ++i) {
+    for (int i = first_option; i < argc; ++i) {
         if (!strcmp(argv[i], "--txindex") && !txindex) {
             txindex = 1;
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
+        if (named && (!strcmp(argv[i], "--network") || !strcmp(argv[i], "--data-dir") ||
+                      !strcmp(argv[i], "--p2p"))) {
+            ++i; /* Already checked by parse_named_node(). */
+            continue;
+        }
         if (!strcmp(argv[i], "--no-listen")) {
             no_listen = 1;
             continue;
@@ -1976,7 +2109,8 @@ int main(int argc, char **argv)
             seeds[seed_count++] = seed;
             continue;
         }
-        if (!strcmp(argv[i], "--sync-peer") && i + 1 < argc && upstream_count < XSL_FOLLOW_MAX) {
+        if ((!strcmp(argv[i], "--sync-peer") || !strcmp(argv[i], "--peer")) &&
+            i + 1 < argc && upstream_count < XSL_FOLLOW_MAX) {
             XslFollowPeer peer;
             if (!split_address(argv[++i], peer.host, sizeof peer.host, peer.port)) {
                 fputs("Sync peers must use HOST:PORT or [IPv6]:PORT with a nonzero port.\n", stderr);
@@ -2027,6 +2161,10 @@ int main(int argc, char **argv)
     }
 
 #ifdef XSL_FOLLOW_ENABLED
+    if (named && !rpc_host) {
+        rpc_host = "127.0.0.1";
+        rpc_port = net == XSL_DEVNET ? "18332" : "28332";
+    }
     if (prune && txindex) {
         fputs("--txindex cannot be combined with --prune (pruned nodes discard historical block bodies "
               "needed by get_tx)\n", stderr);
@@ -2074,7 +2212,13 @@ int main(int argc, char **argv)
     signal(SIGINT, stop_server);
     signal(SIGTERM, stop_server);
     XslStore *setup_store = NULL;
-    if (xsl_store_open(argv[2], net, &setup_store) != XSL_STORE_OK) {
+#ifdef XSL_FOLLOW_ENABLED
+    if (named && !ensure_named_directory(launch.directory)) {
+        fputs("Could not prepare the C node data directory.\n", stderr);
+        return 1;
+    }
+#endif
+    if (xsl_store_open(database, net, &setup_store) != XSL_STORE_OK) {
         fputs("Could not open chain store.\n", stderr);
         return 1;
     }
@@ -2151,7 +2295,7 @@ int main(int argc, char **argv)
     }
 #endif
     xsl_store_close(setup_store);
-    int listener = listen_on(argv[3], argv[4]);
+    int listener = listen_on(bind, bind_port);
     if (listener < 0) {
         fputs("Could not bind P2P listener.\n", stderr);
         return 1;
@@ -2201,7 +2345,7 @@ int main(int argc, char **argv)
         xsl_mempool_free(mempool);
         return 2;
     }
-    inbox = xsl_peer_inbox_start(net, argv[2], block_events, xsl_relay_progress);
+    inbox = xsl_peer_inbox_start(net, database, block_events, xsl_relay_progress);
     if (!inbox) {
         fputs("Could not start inbound block validation.\n", stderr);
         close(listener);
@@ -2209,7 +2353,7 @@ int main(int argc, char **argv)
         mempool = NULL;
         return 1;
     }
-    OutboundContext outbound = {net, argv[2], external_addr, service,
+    OutboundContext outbound = {net, database, external_addr, service,
                                 advertised,
                                 testnet_mining ? &mining_peers.observer : NULL,
                                 (const struct sockaddr *)&local, local_len};
@@ -2225,7 +2369,7 @@ int main(int argc, char **argv)
     follow_manager = manager;
     pthread_mutex_unlock(&follow_manager_mutex);
     XslNodeMiner *miner = mining_blocks ?
-        xsl_node_miner_start(net, argv[2], mining_payout, mining_blocks,
+        xsl_node_miner_start(net, database, mining_payout, mining_blocks,
                              testnet_mining ? &mining_peers : NULL, xsl_relay_has_hello,
                              prepare_mining_template, relay_mined, prune_after_tip) :
         NULL;
@@ -2237,7 +2381,7 @@ int main(int argc, char **argv)
     XslRpc *rpc = NULL;
     int rpc_failed = 0;
     if (inbound_limit && !stopping) {
-        feeler_context = (FeelerContext){argv[2], external_addr, service,
+        feeler_context = (FeelerContext){database, external_addr, service,
                            (const struct sockaddr *)&local, local_len, net};
         feelers = xsl_feeler_start(net, publish_feeler, &feeler_context);
         if (!feelers) {
@@ -2248,7 +2392,7 @@ int main(int argc, char **argv)
     }
     if (rpc_host && !stopping) {
         char bound[6];
-        rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
+        rpc = xsl_rpc_start(net, database, rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
                             rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history,
                             rpc_add_peer, &outbound, bound);
         if (!rpc) {
@@ -2265,10 +2409,10 @@ int main(int argc, char **argv)
 #ifdef XSL_FOLLOW_ENABLED
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %zu peers (%u per IP);"
                     " %zu explicit outbound endpoints, %zu seed names.\n",
-            argv[3], service, inbound_limit, INBOUND_PER_IP_MAX, upstream_count, seed_count);
+            bind, service, inbound_limit, INBOUND_PER_IP_MAX, upstream_count, seed_count);
 #else
     fprintf(stderr, "Serving stored headers and blocks on %s:%s; up to %zu peers (%u per IP); %zu peer hints.\n",
-            argv[3], service, inbound_limit, INBOUND_PER_IP_MAX, peer_count);
+            bind, service, inbound_limit, INBOUND_PER_IP_MAX, peer_count);
 #endif
 #ifdef XSL_FOLLOW_ENABLED
     int64_t next_rotation = clock_ms() + 5000;
@@ -2308,7 +2452,7 @@ int main(int argc, char **argv)
         }
         task->fd = peer;
         task->network = net;
-        task->database = strdup(argv[2]);
+        task->database = strdup(database);
         task->external_addr = advertised ? strdup(advertised) : NULL;
         if (!task->database || (advertised && !task->external_addr) || !claim_session(task)) {
             free(task->database);
