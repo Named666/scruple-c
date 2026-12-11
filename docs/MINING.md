@@ -124,8 +124,10 @@ not a claim that a block has been accepted on the public testnet.
    rechecks both peers before committing a solution. A numeric tip
    probe has a three-second total dial-and-handshake budget.
 4. Record the height and hash from `Mined testnet block`. Neither that log
-   nor `Observer reported active testnet block` alone proves independent
-   acceptance. On the observer host, confirm the exact hash **by height**
+   nor a matching observer tip or linked header reply proves independent
+   acceptance. If the observer is already ahead, the miner checks up to
+   512 headers from the mined block to the exact hash and height in the
+   observer's HELLO. It does not treat unrelated best headers as adoption. On the observer host, confirm the exact hash **by height**
    using the observer's own loopback RPC. Build the native client with
    `./nob rpc-client`, then run:
 
@@ -143,9 +145,7 @@ not a claim that a block has been accepted on the public testnet.
 If the relay is unreachable, the observer is behind, or their tips differ,
 do not bypass the checks. If a block is locally committed but the worker
 cannot confirm it, the daemon remains online and does not roll it back;
-check the independent active chain before reporting success. An observer
-ahead of the block may fail the miner's exact-tip check but still accept it
-at the original height. Stop the daemon after recording the result.
+check the independent active chain before reporting success. A failed or incomplete header reply is not a rejection. Stop the daemon after recording the result.
 
 To rehearse the guarded workflow without any public peers, run
 `python3 tests/p2p/daemon_testnet_roundtrip.py /path/to/scruple build/scruple-c-node`.

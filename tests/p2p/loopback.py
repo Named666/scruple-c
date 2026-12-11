@@ -41,7 +41,7 @@ def get_block(port, cookie, height):
         conn.close()
 
 
-def main(binary):
+def main(binary, observer_probe=None):
     binary = str(Path(binary).resolve(strict=True))
     env = os.environ.copy()
     env.pop("SCRUPLE_RPC_TOKEN", None)
@@ -68,6 +68,15 @@ def main(binary):
                 tip = get_block(rpc_port, cookie, 1)
                 subprocess.run([str(probe), str(p2p_port), genesis["hash"], tip["hash"],
                                 tip["raw_hex"][:170]], check=True, timeout=15)
+                if observer_probe:
+                    subprocess.run([binary, "mine", "--network", "devnet", "--blocks", "2",
+                                    "--rpc", f"127.0.0.1:{rpc_port}", "--data-dir", str(data),
+                                    "--to", "xsl1:" + "11" * 32], check=True, env=env,
+                                   timeout=25, capture_output=True)
+                    assert get_block(rpc_port, cookie, 3)["hash"] != tip["hash"]
+                    assert get_block(rpc_port, cookie, 1)["hash"] == tip["hash"]
+                    subprocess.run([observer_probe, str(p2p_port), tip["hash"]],
+                                   check=True, timeout=10)
             finally:
                 if daemon.poll() is None:
                     daemon.send_signal(signal.SIGINT)
@@ -79,6 +88,6 @@ def main(binary):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python3 tests/p2p/loopback.py /path/to/pinned-rust/scruple")
-    main(sys.argv[1])
+    if len(sys.argv) not in (2, 3):
+        sys.exit("Usage: python3 tests/p2p/loopback.py RUST_NODE [OBSERVER_PROBE]")
+    main(*sys.argv[1:])

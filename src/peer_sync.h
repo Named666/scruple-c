@@ -59,6 +59,13 @@ int xsl_peer_reachable(const XslNumericPeer *, XslNetwork);
 XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *, XslNetwork, XslStore *, XslSyncProgress *);
 int xsl_peer_matches_tip(const XslIndexedHeader *, const XslSyncProgress *);
 
+typedef enum { XSL_OBSERVED_UNKNOWN, XSL_OBSERVED_TIP, XSL_OBSERVED_ANCESTOR } XslObservedBlock;
+/* Match an advertised active tip, or link a bounded batch of headers from
+ * the local block to that exact advertised hash/height. No store writes and
+ * no independent active-chain proof; the same 3-second I/O budget applies. */
+XslObservedBlock xsl_peer_probe_block(const XslNumericPeer *, XslNetwork, XslStore *,
+                                     const XslIndexedHeader *);
+
 /* Send a locally validated, committed full block on the negotiated session.
  * A successful TCP write is not a peer acceptance acknowledgement. */
 int xsl_peer_announce_block(int fd, XslNetwork, const uint8_t *, size_t);
