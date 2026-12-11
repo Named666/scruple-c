@@ -1005,7 +1005,7 @@ static void requeue_detached(XslNetwork net, XslStore *store, const XslDisconnec
 
 static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer,
                        HeaderRequest *ancestry, BodyRequest *download, Heartbeat *heartbeat,
-                       uint8_t *payload)
+                       uint8_t *payload, XslFollowLink *link)
 {
     for (;;) {
         struct pollfd events[] = {{fd, POLLIN, 0}, {xsl_relay_wake_fd(peer), POLLIN, 0}};
@@ -1021,6 +1021,15 @@ static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *pe
         if (download->expires && now >= download->expires &&
             !download_body(fd, net, store, peer, download, now)) return 0;
         if (!repair_tick(fd, net, store, peer, ancestry, download, now)) return 0;
+        if (!download->expires && !ancestry->expires && !ancestry->validating &&
+            !ancestry->continuation && xsl_follow_seed_due(link, now) &&
+            xsl_store_read_begin(store)) {
+            XslIndexedHeader active, best;
+            int caught_up = xsl_store_tip(store, &active) && xsl_store_best_header(store, &best, NULL) &&
+                            !memcmp(active.id, best.id, XSL_HASH_SIZE);
+            caught_up = xsl_store_read_end(store) && caught_up;
+            if (caught_up && xsl_follow_seed_retire(link, now)) return 0;
+        }
         int64_t deadline = heartbeat->ping_expires ? heartbeat->ping_expires :
                            heartbeat->last_read +
                                (heartbeat->handshaken ? PING_INTERVAL_MS : IO_TIMEOUT_MS);
@@ -1108,7 +1117,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
     while (ok) {
 #ifdef XSL_FOLLOW_ENABLED
         if (heartbeat.last_read < 0 ||
-            !relay_ready(fd, net, store, relay, &ancestry, &download, &heartbeat, payload)) break;
+            !relay_ready(fd, net, store, relay, &ancestry, &download, &heartbeat, payload, link)) break;
 #endif
         XslP2pFrameHeader frame;
         if (!transfer(fd, header, sizeof header, 0) ||

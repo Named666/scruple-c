@@ -54,5 +54,8 @@ minutes of RandomX work.
 `seed_roundtrip.py` compares C and pinned Rust bootstrap from isolated testnet
 seed names. Its `seed_startup_roundtrip.py` case checks the 12-second startup
 grace for four configured/saved peers: four validated HELLOs suppress seed
-dialing; four open TCP connections without HELLO do not. It does not exercise
-retiring established DNS seeds or reclaiming their slots.
+dialing; four open TCP connections without HELLO do not. Its
+`seed_retire_roundtrip.py` case fills all eight outbound slots and holds back
+a requested Rust-mined block past the normal seed retirement age. The daemon
+must finish that catch-up, reclaim one seed slot, and negotiate a session
+with a new operator-supplied peer without a restart.
