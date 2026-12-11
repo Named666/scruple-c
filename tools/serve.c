@@ -1345,9 +1345,11 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (!remember_peer_message(fd, store, payload, frame.payload_len, external_addr,
                                        outbound_host, outbound_port)) break;
         } else if (handshaken) {
+#ifdef XSL_FOLLOW_ENABLED
             char reason[96];
             (void)snprintf(reason, sizeof reason, "unknown P2P message kind %u", frame.kind);
             (void)xsl_relay_penalize_ip(endpoint.host, 50, reason);
+#endif
         }
     }
 done:
