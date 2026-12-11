@@ -344,17 +344,21 @@ static int remember_peer_message(int fd, XslStore *store, const uint8_t *payload
 #else
         if (numeric_peer_address(address)) {
 #endif
-            if (xsl_store_peer_remember(store, address) < 0) return 0;
+            /* A peer may gossip our own HELLO address back to us. Do not
+             * retain it as a candidate, especially for a port-zero bind. */
+            if (!external_addr || strcmp(address, external_addr)) {
+                if (xsl_store_peer_remember(store, address) < 0) return 0;
 #ifdef XSL_FOLLOW_ENABLED
-            int self = external_addr && !strcmp(address, external_addr);
-            if (outbound_host && outbound_port) {
-                char peer_host[INET6_ADDRSTRLEN], peer_port[6];
-                self = self || (split_address(address, peer_host, sizeof peer_host, peer_port) &&
+                int same_dial = 0;
+                if (outbound_host && outbound_port) {
+                    char peer_host[INET6_ADDRSTRLEN], peer_port[6];
+                    same_dial = split_address(address, peer_host, sizeof peer_host, peer_port) &&
                                 !strcmp(peer_host, outbound_host) &&
-                                !strcmp(peer_port, outbound_port));
-            }
-            if (!self) follow_discovered_peer(address);
+                                !strcmp(peer_port, outbound_port);
+                }
+                if (!same_dial) follow_discovered_peer(address);
 #endif
+            }
         }
         offset += n;
     }
@@ -2053,7 +2057,24 @@ int main(int argc, char **argv)
         close(listener);
         return 1;
     }
+    const char *advertised = external_addr;
 #ifdef XSL_FOLLOW_ENABLED
+    char listen_address[PEER_ADDRESS_MAX + 1], bound_host[NI_MAXHOST];
+    if (!inbound_limit) advertised = NULL;
+    else if (!advertised) {
+        if (getnameinfo((struct sockaddr *)&local, local_len, bound_host, sizeof bound_host,
+                        NULL, 0, NI_NUMERICHOST) != 0 ||
+            strlen(bound_host) + strlen(service) + 3 > PEER_ADDRESS_MAX) {
+            fputs("Could not format the bound P2P endpoint.\n", stderr);
+            close(listener);
+            xsl_mempool_free(mempool);
+            return 1;
+        }
+        /* Rust advertises the effective bind address by default, including
+         * the kernel-selected port and a wildcard when that is the bind. */
+        endpoint_text(listen_address, sizeof listen_address, bound_host, service);
+        advertised = listen_address;
+    }
     if (testnet_mining &&
         (mining_endpoint_is_self(&mining_peers.relay, (struct sockaddr *)&local, local_len,
                                  service, external_addr) ||
@@ -2073,7 +2094,7 @@ int main(int argc, char **argv)
         return 1;
     }
     OutboundContext outbound = {net, argv[2], external_addr, service,
-                                inbound_limit ? external_addr : NULL,
+                                advertised,
                                 testnet_mining ? &mining_peers.observer : NULL,
                                 (const struct sockaddr *)&local, local_len};
     XslFollow *manager = xsl_follow_start(upstream, upstream_count, seeds, seed_count,
@@ -2152,8 +2173,8 @@ int main(int argc, char **argv)
         task->fd = peer;
         task->network = net;
         task->database = strdup(argv[2]);
-        task->external_addr = external_addr ? strdup(external_addr) : NULL;
-        if (!task->database || (external_addr && !task->external_addr) || !claim_session(task)) {
+        task->external_addr = advertised ? strdup(advertised) : NULL;
+        if (!task->database || (advertised && !task->external_addr) || !claim_session(task)) {
             free(task->database);
             free(task->external_addr);
             free(task);

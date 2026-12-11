@@ -14,14 +14,18 @@ from sync_roundtrip import node, rpc, wait_peer
 
 
 def main(rust, binary):
-    with tempfile.TemporaryDirectory(prefix="xsl-peer-rpc-") as directory:
+    with tempfile.TemporaryDirectory(prefix="xsl-peer-rpc-") as directory, socket.socket() as nonlistening:
         work = Path(directory)
         observer = work / "rust"
         observer.mkdir()
         db, log = work / "chain.sqlite3", work / "node.log"
         with node(rust, observer, p2p=True) as (rp, rt):
             rust_peer = wait_peer(observer)
-            options = ("--rpc", "127.0.0.1:0")
+            # Keep our advertised address stable across restarts while testing
+            # persistent operator peers, independently of port-zero gossip.
+            nonlistening.bind(("127.0.0.1", 0))
+            own_advertised = f"127.0.0.1:{nonlistening.getsockname()[1]}"
+            options = ("--rpc", "127.0.0.1:0", "--external-addr", own_advertised)
             with following(binary, db, [], log, options) as (_, peer_port):
                 port, token = rpc_address(log), (work / ".cookie").read_text().strip()
                 tip = rpc(port, token, "info")["tip_hash"]

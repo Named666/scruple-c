@@ -24,16 +24,16 @@ def wait_until(value, timeout=45):
 
 
 @contextmanager
-def following(binary, db, ports, log, extra=(), network="devnet"):
+def following(binary, db, ports, log, extra=(), network="devnet", bind="127.0.0.1"):
     with log.open("w") as stream:
-        args = [binary, network, str(db), "127.0.0.1", "0"]
+        args = [binary, network, str(db), bind, "0"]
         for port in ports:
             args += ["--sync-peer", f"localhost:{port}"]
         proc = subprocess.Popen([*args, *extra], stdout=stream, stderr=subprocess.STDOUT)
         try:
             def listen():
                 assert proc.poll() is None, log.read_text()
-                return re.search(r"on 127\.0\.0\.1:(\d+);", log.read_text())
+                return re.search(rf"on {re.escape(bind)}:(\d+);", log.read_text())
             yield proc, wait_until(listen, 10).group(1)
         except Exception:
             print(log.read_text(), file=sys.stderr)
