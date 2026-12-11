@@ -105,18 +105,16 @@ static int publish(XslNodeMiner *miner, const XslIndexedHeader *block)
         return 0;
     }
     for (unsigned i = 0; i < 8 && !should_stop(miner); ++i) {
-        XslSyncProgress observed;
-        if (xsl_peer_probe_tip(&miner->testnet.observer, miner->net, miner->store, &observed)
-            == XSL_SYNC_AT_PEER_END) {
-            if (xsl_peer_matches_tip(block, &observed)) {
-                log_block("Observer reported active testnet block", block);
-                return 1;
-            }
-            if (observed.peer_height >= block->height) break;
+        XslObservedBlock observed = xsl_peer_probe_block(&miner->testnet.observer,
+                                                          miner->net, miner->store, block);
+        if (observed != XSL_OBSERVED_UNKNOWN && !should_stop(miner)) {
+            log_block(observed == XSL_OBSERVED_TIP ? "Observer reported active testnet block" :
+                      "Observer's reported testnet tip descends from block", block);
+            return 1;
         }
         pause_worker(miner, 5);
     }
-    fputs("Testnet miner stopped: observer did not report the exact committed tip.\n", stderr);
+    fputs("Testnet miner stopped: observer did not link its reported tip to the committed block.\n", stderr);
     return 0;
 }
 

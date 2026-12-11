@@ -404,26 +404,80 @@ XslSyncStatus xsl_peer_read_tip(int fd, XslNetwork net, XslStore *store, XslSync
     return start < 0 ? XSL_SYNC_IO : exchange_hello(fd, net, store, start + WAIT_MS, progress);
 }
 
-XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *peer, XslNetwork net, XslStore *store,
-                                XslSyncProgress *progress)
+static int probe_connect(const XslNumericPeer *peer, int64_t *deadline)
 {
     enum { PROBE_MS = 3000 };
-    *progress = (XslSyncProgress){0};
     int64_t start = now_ms();
-    if (start < 0) return XSL_SYNC_IO;
-    int64_t deadline = start + PROBE_MS;
+    if (start < 0) return -1;
+    *deadline = start + PROBE_MS;
     struct addrinfo hints = {0}, *result = NULL;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
-    if (getaddrinfo(peer->host, peer->port, &hints, &result) != 0) return XSL_SYNC_IO;
+    if (getaddrinfo(peer->host, peer->port, &hints, &result) != 0) return -1;
     int64_t now = now_ms();
-    int fd = !result || now < 0 || now >= deadline ? -1
-        : connect_address(result, (int)(deadline - now));
+    int fd = !result || now < 0 || now >= *deadline ? -1
+        : connect_address(result, (int)(*deadline - now));
     freeaddrinfo(result);
+    return fd;
+}
+
+XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *peer, XslNetwork net, XslStore *store,
+                                XslSyncProgress *progress)
+{
+    *progress = (XslSyncProgress){0};
+    int64_t deadline;
+    int fd = probe_connect(peer, &deadline);
     if (fd < 0) return XSL_SYNC_IO;
     XslSyncStatus status = exchange_hello(fd, net, store, deadline, progress);
     close(fd);
     return status;
+}
+
+static int tip_descends_from(int fd, XslNetwork net, const XslIndexedHeader *block,
+                             const XslSyncProgress *peer, int64_t deadline)
+{
+    if (peer->peer_height <= block->height) return 0;
+    uint64_t distance = peer->peer_height - block->height;
+    if (distance > XSL_HEADERS_MAX) return 0;
+    /* Use only the mined block. Rust serves its best header chain, not
+     * necessarily its active chain, and falls back to genesis on a miss. */
+    uint8_t locator[2 + XSL_HASH_SIZE] = {1, 0}, reply[XSL_HEADERS_BYTES];
+    size_t len;
+    memcpy(locator + 2, block->id, XSL_HASH_SIZE);
+    if (!send_frame(fd, net, XSL_P2P_MSG_GET_HEADERS, locator, sizeof locator, deadline) ||
+        receive_kind(fd, net, XSL_P2P_MSG_HEADERS, reply, sizeof reply, &len, deadline, NULL)
+            != XSL_SYNC_AT_PEER_END ||
+        !xsl_peer_header_reply(reply, len, locator, sizeof locator))
+        return 0;
+    size_t count = (size_t)reply[0] | ((size_t)reply[1] << 8);
+    if (distance > count) return 0;
+    XslHash previous;
+    memcpy(previous, block->id, XSL_HASH_SIZE);
+    for (size_t i = 0; i < (size_t)distance; ++i) {
+        XslHeader header;
+        if (xsl_header_decode(reply + 2 + i * XSL_HEADER_SIZE, XSL_HEADER_SIZE, &header)
+                != XSL_WIRE_OK || memcmp(header.prev_hash, previous, XSL_HASH_SIZE))
+            return 0;
+        xsl_header_id(&header, previous);
+    }
+    return !memcmp(previous, peer->peer_tip, XSL_HASH_SIZE);
+}
+
+XslObservedBlock xsl_peer_probe_block(const XslNumericPeer *peer, XslNetwork net, XslStore *store,
+                                     const XslIndexedHeader *block)
+{
+    int64_t deadline;
+    int fd = probe_connect(peer, &deadline);
+    if (fd < 0) return XSL_OBSERVED_UNKNOWN;
+    XslSyncProgress progress = {0};
+    XslObservedBlock result = XSL_OBSERVED_UNKNOWN;
+    if (exchange_hello(fd, net, store, deadline, &progress) == XSL_SYNC_AT_PEER_END) {
+        if (xsl_peer_matches_tip(block, &progress)) result = XSL_OBSERVED_TIP;
+        else if (tip_descends_from(fd, net, block, &progress, deadline))
+            result = XSL_OBSERVED_ANCESTOR;
+    }
+    close(fd);
+    return result;
 }
 
 int xsl_peer_matches_tip(const XslIndexedHeader *tip, const XslSyncProgress *peer)

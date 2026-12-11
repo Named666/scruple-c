@@ -14,6 +14,7 @@ jobs:
       - run: ./nob build && ./nob test && ./nob sanitize
       - run: ./nob wallet-lock-test && ./nob wallet-file-test
       - run: cc -std=c99 -pedantic -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -pthread -Isrc tests/p2p/node_miner_gate.c -Wl,--gc-sections -o build/node-miner-gate && build/node-miner-gate
+      - run: cc -std=c99 -pedantic -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -pthread -Isrc tests/p2p/observer_ancestry.c src/peer_sync.c build/libscruple.a -Wl,--gc-sections -o build/observer-ancestry && build/observer-ancestry
       - run: cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/wallet_durable_probe.c src/wallet_file.c -Wl,--wrap=fsync -o build/wallet-durable-probe && build/wallet-durable-probe
       - run: cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc src/wallet_scan.c tests/wallet_rescan/scan_indices.c -o build/wallet-scan-test && build/wallet-scan-test
   parity:
@@ -99,7 +100,8 @@ jobs:
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" ./nob serve
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob sync
           python3 tests/devnet/mine_roundtrip.py upstream/target/release/scruple build/scruple-c-mine build/header-probe build/body-probe upstream/target/release/examples/c_parity_oracle build/solo-probe build/body-native-probe build/store-probe
-          python3 tests/p2p/loopback.py upstream/target/release/scruple
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -pthread -Isrc tests/p2p/observer_ancestry.c src/peer_sync.c build/libscruple.a -Wl,--gc-sections -o build/observer-ancestry
+          python3 tests/p2p/loopback.py upstream/target/release/scruple build/observer-ancestry
           python3 tests/p2p/sync_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
           python3 tests/p2p/testnet_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
           python3 tests/p2p/testnet_observer_roundtrip.py upstream/target/release/scruple build/scruple-c-sync
