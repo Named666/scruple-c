@@ -9,60 +9,6 @@
 #include <string.h>
 
 typedef struct {
-    XslJsonView target, value;
-} Edit;
-
-static XslJsonView bytes(const void *ptr, size_t n)
-{
-    const unsigned char *start = ptr;
-    return (XslJsonView){start, start + n};
-}
-
-static int apply_edits(XslJsonView source, Edit *edits, size_t count, XslWalletBytes *out)
-{
-    /* A handful of disjoint value replacements; unchanged bytes are copied once. */
-    for (size_t i = 1; i < count; ++i) {
-        Edit key = edits[i];
-        size_t j = i;
-        while (j && edits[j-1].target.start > key.target.start) {
-            edits[j] = edits[j-1];
-            --j;
-        }
-        edits[j] = key;
-    }
-
-    size_t size = (size_t)(source.end - source.start);
-    const unsigned char *from = source.start;
-    for (size_t i = 0; i < count; ++i) {
-        Edit e = edits[i];
-        if (e.target.start < from || e.target.end < e.target.start ||
-            e.target.end > source.end) return 0;
-        from = e.target.end;
-        size -= (size_t)(e.target.end - e.target.start);
-        size_t n = (size_t)(e.value.end - e.value.start);
-        if (size > XSL_WALLET_FILE_MAX || n > XSL_WALLET_FILE_MAX - size) return 0;
-        size += n;
-    }
-    out->data = malloc(size ? size : 1);
-    if (!out->data) return 0;
-    out->size = size;
-    unsigned char *to = out->data;
-    from = source.start;
-    for (size_t i = 0; i < count; ++i) {
-        Edit e = edits[i];
-        size_t n = (size_t)(e.target.start - from);
-        memcpy(to, from, n);
-        to += n;
-        n = (size_t)(e.value.end - e.value.start);
-        memcpy(to, e.value.start, n);
-        to += n;
-        from = e.target.end;
-    }
-    memcpy(to, from, (size_t)(source.end - from));
-    return 1;
-}
-
-typedef struct {
     uint32_t hi, receive, change;
     uint32_t max_even, max_odd;
     int has_even, has_odd;
@@ -162,7 +108,7 @@ static int updated_payload(XslJsonView payload, XslWalletBytes *out, XslWalletRe
     int ok = 0;
     if (!xsl_wallet_read_hd(f[0], f[1], seed)) goto done;
     receive->index = hd ? i.receive : i.count;
-    Edit edits[5];
+    XslWalletEdit edits[5];
     size_t count = 0;
     if (!hd || !reuse_key(f[2], i.receive, receive->address)) {
         size_t skip = i.count != 0;
@@ -170,7 +116,7 @@ static int updated_payload(XslJsonView payload, XslWalletBytes *out, XslWalletRe
         size_t n = xsl_wallet_make_record(hd ? seed : NULL, i.receive, record + skip,
                                            sizeof record - skip, receive->address);
         if (!n) goto done;
-        edits[count++] = (Edit){bytes(f[2].end - 1, 0), bytes(record, n + skip)};
+        edits[count++] = (XslWalletEdit){xsl_wallet_span(f[2].end - 1, 0), xsl_wallet_span(record, n + skip)};
     }
     if (hd) {
         i.receive += 2;
@@ -182,7 +128,7 @@ static int updated_payload(XslJsonView payload, XslWalletBytes *out, XslWalletRe
         int n = snprintf(numbers[j], sizeof numbers[j], "%" PRIu32, counters[j]);
         if (n < 0 || (size_t)n >= sizeof numbers[j]) goto done;
         if (f[j + 3].start)
-            edits[count++] = (Edit){f[j + 3], bytes(numbers[j], (size_t)n)};
+            edits[count++] = (XslWalletEdit){f[j + 3], xsl_wallet_span(numbers[j], (size_t)n)};
         else {
             int m = snprintf(missing + n_missing, sizeof missing - n_missing,
                              ",\"%s\":%s", names[j + 3], numbers[j]);
@@ -191,36 +137,11 @@ static int updated_payload(XslJsonView payload, XslWalletBytes *out, XslWalletRe
         }
     }
     if (n_missing)
-        edits[count++] = (Edit){bytes(payload.end - 1, 0), bytes(missing, n_missing)};
-    ok = apply_edits(payload, edits, count, out);
+        edits[count++] = (XslWalletEdit){xsl_wallet_span(payload.end - 1, 0), xsl_wallet_span(missing, n_missing)};
+    ok = xsl_wallet_edit(payload, edits, count, out);
 done:
     xsl_wallet_crypto_wipe(seed, sizeof seed);
     xsl_wallet_crypto_wipe(record, sizeof record);
-    return ok;
-}
-
-static int updated_envelope(const XslWalletDocument *doc, XslWalletBytes payload,
-                            XslWalletBytes *out)
-{
-    XslJsonView inner = bytes(payload.data, payload.size);
-    if (!doc->wrapped) return xsl_wallet_make_envelope(inner, NULL, out);
-    XslJsonView source = bytes(doc->file.data, doc->file.size);
-    if (!doc->encrypted) {
-        Edit edit = {doc->payload, inner};
-        return apply_edits(source, &edit, 1, out);
-    }
-    XslWalletBytes fresh = {0};
-    if (!xsl_wallet_make_envelope(inner, doc->passphrase, &fresh)) return 0;
-    XslJsonView envelope, f[XSL_WALLET_FIELDS];
-    int ok = xsl_json_object(fresh.data, fresh.size, &envelope) && xsl_wallet_envelope_fields(envelope, f);
-    Edit edits[6];
-    for (size_t i = 0; ok && i < 6; ++i) {
-        size_t j = XSL_WALLET_FIELD_COST_M + i;
-        if (!f[j].start || !doc->fields[j].start) ok = 0;
-        else edits[i] = (Edit){doc->fields[j], f[j]};
-    }
-    if (ok) ok = apply_edits(source, edits, 6, out);
-    xsl_wallet_bytes_wipe(fresh);
     return ok;
 }
 
@@ -240,7 +161,7 @@ XslWalletAppendResult xsl_wallet_append_receive(const char *path, XslWalletPassp
     else if (read == XSL_WALLET_VIEW_INVALID) result = XSL_WALLET_APPEND_INVALID;
     else if (read == XSL_WALLET_VIEW_OK) {
         if (!updated_payload(doc.payload, &payload, &next)) result = XSL_WALLET_APPEND_INVALID;
-        else if (updated_envelope(&doc, payload, &file) &&
+        else if (xsl_wallet_edit_envelope(&doc, payload, &file) &&
                  xsl_wallet_file_replace_private_0600(path, file.data, file.size, &doc.identity) ==
                      XSL_WALLET_FILE_OK) {
             *out = next;

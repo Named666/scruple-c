@@ -5,6 +5,8 @@
 #ifdef XSL_WALLET_ENABLE_WRITE
 #include "wallet_create.h"
 #include "wallet_append.h"
+#include "wallet_rescan.h"
+#include "wallet_scan.h"
 #include "wallet_entropy.h"
 #include <openssl/rand.h>
 #include <sys/stat.h>
@@ -280,7 +282,7 @@ static int mutate(int argc, char **argv, int recovery)
         printf("Recovered SQIsign HD wallet to %s (%s, %" PRIu32 " initial addresses derived).\n",
                path, format, gap);
         if (gap) printf("  [0] %s\n", address);
-        printf("Next: run `scruple wallet rescan --wallet %s` against a synced node to discover all UTXOs.\n",
+        printf("Next: run `scruple-c-wallet rescan --wallet %s` against a synced node to discover all UTXOs.\n",
                path);
     } else {
         printf("Created new SQIsign Level 1 HD wallet in %s (%s):\n", path, format);
@@ -310,11 +312,14 @@ static void print_balance_row(const char *label, uint64_t grains)
            label, grains / 100000000, grains % 100000000, grains);
 }
 
-static int balance(int argc, char **argv)
+static int query_wallet(int argc, char **argv, int rescan)
 {
     Passphrase pass = {.path = "./wallet.json"};
     const char *rpc = NULL, *cookie = NULL, *data_dir = "./data";
     int testnet = 0;
+#ifdef XSL_WALLET_ENABLE_WRITE
+    uint32_t gap = XSL_WALLET_DEFAULT_GAP;
+#endif
     unsigned seen = 0;
     for (int i = 2; i < argc;) {
         const char *opt = argv[i++];
@@ -326,6 +331,9 @@ static int balance(int argc, char **argv)
         else if (!strcmp(opt, "--rpc")) { flag = 4; rpc = v; }
         else if (!strcmp(opt, "--cookie") || !strcmp(opt, "--rpc-cookie")) { flag = 8; cookie = v; }
         else if (!strcmp(opt, "--data-dir")) { flag = 16; data_dir = v; }
+#ifdef XSL_WALLET_ENABLE_WRITE
+        else if (rescan && !strcmp(opt, "--gap-limit") && get_index(v, &gap)) flag = 64;
+#endif
         else if (!strcmp(opt, "--network")) {
             flag = 32;
             testnet = !strcmp(v, "testnet");
@@ -347,6 +355,34 @@ static int balance(int argc, char **argv)
         cookie = auto_cookie;
     }
     const XslRpcClient client = {rpc, cookie, 10000};
+#ifdef XSL_WALLET_ENABLE_WRITE
+    if (rescan) {
+        XslRescanSummary summary;
+        XslRescanResult result = xsl_wallet_rescan(pass.path, read_passphrase, &pass, &client, gap, &summary);
+        free(auto_cookie);
+        xsl_wallet_crypto_wipe(pass.line, sizeof pass.line);
+        switch (result) {
+        case XSL_RESCAN_OK:
+            printf("Rescan complete for %s:\n", pass.path);
+            printf("  total_addresses:    %zu\n", summary.addresses);
+            printf("  newly_derived:      %zu\n", summary.derived);
+            printf("  matched_utxos:      %zu\n", summary.utxos);
+            print_balance_row("  total_balance:      ", summary.balance);
+            puts(")");
+            if (summary.highest_used >= 0) printf("  highest_used_index: %d\n", summary.highest_used);
+            return fflush(stdout) ? 1 : 0;
+        case XSL_RESCAN_INVALID: fputs("error: invalid wallet, RPC response, or HD scan range\n", stderr); break;
+        case XSL_RESCAN_BUSY: fputs("error: wallet lock is busy\n", stderr); break;
+        case XSL_RESCAN_IO: fputs("error: cannot read or update wallet safely\n", stderr); break;
+        case XSL_RESCAN_AUTH: fputs("error: wallet decryption failed\n", stderr); break;
+        case XSL_RESCAN_RPC: fprintf(stderr, "error: %s\n", xsl_rpc_call_error(summary.rpc_error)); break;
+        case XSL_RESCAN_LIMIT: fputs("error: rescan resource limit exceeded\n", stderr); break;
+        }
+        return 1;
+    }
+#else
+    (void)rescan;
+#endif
     XslWalletBalance b;
     XslWalletBalanceResult result = xsl_wallet_balance(pass.path, read_passphrase, &pass, &client, &b);
     free(auto_cookie);
@@ -378,8 +414,9 @@ static int balance(int argc, char **argv)
     }
     return 1;
 usage:
-    fputs("usage: scruple-c-wallet balance [--wallet FILE] [--rpc LOOPBACK:PORT]\n"
-          "       [--network NETWORK] [--data-dir DIR] [--cookie FILE]\n", stderr);
+    fprintf(stderr, "usage: scruple-c-wallet %s [--wallet FILE] [--rpc LOOPBACK:PORT]\n"
+                    "       [--network NETWORK] [--data-dir DIR] [--cookie FILE]%s\n",
+            rescan ? "rescan" : "balance", rescan ? " [--gap-limit N]" : "");
     return 2;
 }
 
@@ -389,10 +426,11 @@ int main(int argc, char **argv)
     uint32_t idx = 0;
     int list, network = -1;
     if (argc < 2) goto usage;
-    if (!strcmp(argv[1], "balance")) return balance(argc, argv);
+    if (!strcmp(argv[1], "balance")) return query_wallet(argc, argv, 0);
 #ifdef XSL_WALLET_ENABLE_WRITE
     if (!strcmp(argv[1], "new")) return mutate(argc, argv, 0);
     if (!strcmp(argv[1], "recover")) return mutate(argc, argv, 1);
+    if (!strcmp(argv[1], "rescan")) return query_wallet(argc, argv, 1);
 #endif
     if (!strcmp(argv[1], "list")) list = 1;
     else if (!strcmp(argv[1], "pubkey")) list = 0;
