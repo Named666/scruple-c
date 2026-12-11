@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "node_rpc.h"
+#include "peer_relay.h"
 #include "mining.h"
 #include "address.h"
 #include "network_internal.h"
@@ -45,6 +46,8 @@ struct XslRpc {
     int listener, wake[2];
     pthread_t thread;
     XslRpcPeerCount peer_count;
+    XslRpcAddPeer add_peer;
+    void *peer_context;
     XslRpcReadPool read_pool;
     XslRpcReadTx read_tx;
     XslRpcReadProofs read_proofs;
@@ -1723,6 +1726,79 @@ static void get_mempool(Exchange *x)
     free(result);
 }
 
+static int peer_space(unsigned char c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+static void add_peer(Exchange *x, const XslRpcParams *params)
+{
+    const XslRpcText *text = params->peer_present ? &params->peer : &params->address;
+    if (!text->start) {
+        error_reply(x, "200 OK", "", "missing 'peer' address");
+        return;
+    }
+    size_t length, wire = (size_t)(text->end - text->start);
+    char *value = malloc(wire + 1);
+    if (!value) { error_reply(x, "200 OK", "", "Could not read peer address"); return; }
+    const char *error = "invalid peer address";
+    char detail[256];
+    if (xsl_rpc_json_text(text, value, wire + 1, &length) && !memchr(value, 0, length)) {
+        char *start = value;
+        while (length && peer_space((unsigned char)*start)) { ++start; --length; }
+        while (length && peer_space((unsigned char)start[length - 1])) --length;
+        start[length] = 0;
+        XslRpc *rpc = x->server;
+        if (length && length <= XSL_P2P_MAX_ADVERTISED_ADDR && rpc->add_peer) {
+            error = rpc->add_peer(rpc->peer_context, rpc->store, start, detail);
+            if (!error) {
+                char result[1024];
+                Output out = {.p = result, .left = sizeof result, .ok = 1};
+                print(&out, "{\"ok\":true,\"result\":{\"peer\":");
+                quoted(&out, start);
+                print(&out, ",\"added\":true}}");
+                if (out.ok) reply(x, "200 OK", "", result);
+                else error = "Could not render peer address";
+            }
+        }
+    }
+    if (error) error_reply(x, "200 OK", "", error);
+    free(value);
+}
+
+static void get_peers(Exchange *x)
+{
+    XslPeerReport *rows = malloc(PEER_MAX * sizeof *rows);
+    size_t count = rows ? xsl_relay_report(rows, PEER_MAX) : 0;
+    char *buffer = malloc(RESPONSE_MAX);
+    int64_t now = millis();
+    Output out = {.p = buffer, .left = RESPONSE_MAX,
+                  .ok = rows && buffer && count <= PEER_MAX && now >= 0};
+    print(&out, "{\"ok\":true,\"result\":[");
+    for (size_t i = 0; out.ok && i < count; ++i) {
+        const XslPeerReport *p = &rows[i];
+        print(&out, "%s{\"id\":%" PRIu64 ",\"addr\":", i ? "," : "", p->id);
+        quoted(&out, *p->advertised ? p->advertised : p->address);
+        print(&out, ",\"advertised_addr\":");
+        if (*p->advertised) quoted(&out, p->advertised);
+        else print(&out, "null");
+        print(&out, ",\"direction\":\"%s\",\"best_height\":%" PRIu64
+              ",\"misbehavior_score\":0,\"connected_secs\":%" PRId64
+              ",\"last_seen_secs\":%" PRId64 ",\"rtt_ms\":",
+              p->outbound ? "outbound" : "inbound", p->height,
+              now > p->connected_ms ? (now - p->connected_ms) / 1000 : 0,
+              now > p->last_seen_ms ? (now - p->last_seen_ms) / 1000 : 0);
+        if (p->rtt_ms >= 0) print(&out, "%" PRId64, p->rtt_ms);
+        else print(&out, "null");
+        print(&out, "}");
+    }
+    print(&out, "]}");
+    if (out.ok) reply(x, "200 OK", "", buffer);
+    else error_reply(x, "200 OK", "", "Could not read connected peers");
+    free(buffer);
+    free(rows);
+}
+
 static void get_dsproofs(Exchange *x)
 {
     XslDsProofSummary *rows = malloc(XSL_MAX_DSPROOFS * sizeof *rows);
@@ -1780,13 +1856,14 @@ static void handle(XslRpc *rpc, int fd)
         method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE ||
         method == XSL_RPC_JSON_SEEN_ADDRESSES || method == XSL_RPC_JSON_UTXOS ||
         method == XSL_RPC_JSON_ADDRESS_HISTORY || method == XSL_RPC_JSON_MINE ||
-        method == XSL_RPC_JSON_BUMP_TX) {
+        method == XSL_RPC_JSON_BUMP_TX || method == XSL_RPC_JSON_ADD_PEER) {
         if (method == XSL_RPC_JSON_SUBMIT_TX) submit_tx(&x, &params);
         else if (method == XSL_RPC_JSON_SUBMIT_BLOCK) submit_block(&x, &params);
         else if (method == XSL_RPC_JSON_GET_BLOCK_TEMPLATE) get_block_template(&x, &params);
         else if (method == XSL_RPC_JSON_ADDRESS_HISTORY) address_history(&x, &params);
         else if (method == XSL_RPC_JSON_MINE) start_mine_request(&x, &params);
         else if (method == XSL_RPC_JSON_BUMP_TX) bump_tx(&x, &params);
+        else if (method == XSL_RPC_JSON_ADD_PEER) add_peer(&x, &params);
         else wallet_addresses(&x, &params, method == XSL_RPC_JSON_SEEN_ADDRESSES);
         free(body);
         return;
@@ -1801,6 +1878,8 @@ static void handle(XslRpc *rpc, int fd)
         get_headers(&x, &params);
     } else if (method == XSL_RPC_JSON_MEMPOOL) {
         get_mempool(&x);
+    } else if (method == XSL_RPC_JSON_PEERS) {
+        get_peers(&x);
     } else if (method == XSL_RPC_JSON_DSPROOFS) {
         get_dsproofs(&x);
     } else if (method == XSL_RPC_JSON_INFO) {
@@ -1962,7 +2041,8 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
                       XslRpcReadProofs read_proofs,
                       XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block, XslRpcSubmitBump submit_bump,
                       XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool,
-                      XslRpcPoolHistory pool_history, char bound[6])
+                      XslRpcPoolHistory pool_history, XslRpcAddPeer add_peer_callback,
+                      void *peer_context, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -1977,6 +2057,8 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->listener = bind_rpc(host, port, bound);
     rpc->net = net;
     rpc->peer_count = peer_count;
+    rpc->add_peer = add_peer_callback;
+    rpc->peer_context = peer_context;
     rpc->read_pool = read_pool;
     rpc->read_tx = read_tx;
     rpc->read_proofs = read_proofs;

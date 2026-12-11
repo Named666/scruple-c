@@ -2,6 +2,7 @@
 #define SCRUPLE_PEER_RELAY_H
 
 #include "peer_sync.h"
+#include "p2p_wire.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,7 +14,19 @@ XslRelayPeer *xsl_relay_open(void);
 void xsl_relay_close(XslRelayPeer *);
 uint64_t xsl_relay_id(const XslRelayPeer *);
 int xsl_relay_wake_fd(const XslRelayPeer *);
-void xsl_relay_hello(XslRelayPeer *, uint64_t height);
+typedef struct {
+    uint64_t id, height;
+    int outbound;
+    int64_t connected_ms, last_seen_ms, rtt_ms;
+    char address[262]; /* Hostname plus port, or bracketed IPv6. */
+    char advertised[XSL_P2P_MAX_ADVERTISED_ADDR + 1];
+} XslPeerReport;
+
+/* Timestamp and copy session metadata while the relay registry owns it. */
+void xsl_relay_identify(XslRelayPeer *, const char *address, int outbound, int64_t now);
+void xsl_relay_traffic(XslRelayPeer *, int64_t now, int64_t rtt_or_negative);
+void xsl_relay_hello(XslRelayPeer *, uint64_t height, const char *advertised);
+size_t xsl_relay_report(XslPeerReport *, size_t cap);
 /* Only actual outbound connections are named. A targeted queue insertion
  * does not write the socket or prove the peer adopted the block. */
 void xsl_relay_set_endpoint(XslRelayPeer *, const XslNumericPeer *);

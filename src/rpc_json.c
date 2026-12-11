@@ -239,6 +239,9 @@ static int params_object(Json *j, XslRpcParams *params)
             params->addr_hashes_type = type == NULL_VALUE ? XSL_RPC_ABSENT :
                                        type == ARRAY ? XSL_RPC_VALID : XSL_RPC_WRONG_TYPE;
             params->addr_hashes = (XslRpcText){start, j->p};
+        } else if (!strcmp(key, "peer")) {
+            params->peer_present = 1;
+            params->peer = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
         } else if (!strcmp(key, "address")) {
             params->address = type == STRING ? (XslRpcText){start, j->p} : (XslRpcText){0};
         } else if (!strcmp(key, "block_hex")) {
@@ -333,6 +336,8 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "address_history")) return XSL_RPC_JSON_ADDRESS_HISTORY;
     if (!strcmp(method, "mine")) return XSL_RPC_JSON_MINE;
     if (!strcmp(method, "bump_tx")) return XSL_RPC_JSON_BUMP_TX;
+    if (!strcmp(method, "add_peer")) return XSL_RPC_JSON_ADD_PEER;
+    if (!strcmp(method, "peers")) return XSL_RPC_JSON_PEERS;
     if (!strcmp(method, "dsproofs")) return XSL_RPC_JSON_DSPROOFS;
     return XSL_RPC_JSON_UNKNOWN;
 }

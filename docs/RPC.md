@@ -56,6 +56,28 @@ by replacing `--to '<devnet payout address>'` with `--wallet ./wallet.json`
 in the mining command below. The client rotates payouts to unused wallet
 addresses. Its `balance` command also works against the C RPC.
 
+### Inspect connected peers
+
+Send `{"method":"peers"}` to list current inbound and outbound TCP sessions
+in session ID order. The result includes the effective peer address, a
+permitted advertised address when available, best known height, time
+connected, time since a frame was last received, and the last measured
+ping round-trip time. RTT is null until this node receives a matching
+pong. The Rust-shaped `misbehavior_score` field is zero until scoring is
+ported; it is not a peer safety assessment.
+
+### Add a peer without restarting
+
+Send `{"method":"add_peer","params":{"peer":"<host>:<port>"}}` over the
+authenticated RPC. The `address` alias is accepted; if both keys appear,
+`peer` wins. IPv6 literals use brackets. An accepted call schedules an
+outbound connection and saves the resolved numeric endpoint for restart.
+It does not assert that a handshake or sync has finished; check `peers`
+or `info` for that. Duplicate endpoints are idempotent, and the daemon
+rejects self-connections and enforces its eight managed outbound slots.
+Private addresses may be specified by the authenticated operator, but a
+non-loopback peer cannot introduce them through gossip.
+
 ### Raise a pending transaction’s fee
 
 Send `{"method":"bump_tx","params":{"bump_hex":"<canonical TxBump hex>"}}`

@@ -50,6 +50,9 @@ typedef struct { char host[46], port[6]; } XslNumericPeer;
 int xsl_peer_numeric(const char *host, const char *port, XslNumericPeer *);
 int xsl_peer_same(const XslNumericPeer *, const XslNumericPeer *);
 int xsl_peer_remote(int fd, XslNumericPeer *);
+/* Rust gossip scope: unprivileged numeric addresses; only a loopback
+ * session may announce private or loopback addresses. */
+int xsl_peer_gossip_scope(const XslNumericPeer *target, const XslNumericPeer *source);
 XslSyncStatus xsl_peer_probe_tip(const XslNumericPeer *, XslNetwork, XslStore *, XslSyncProgress *);
 int xsl_peer_matches_tip(const XslIndexedHeader *, const XslSyncProgress *);
 

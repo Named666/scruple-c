@@ -270,6 +270,14 @@ static int take_request(RequestWindow *window, uint8_t kind)
 }
 
 #ifdef XSL_FOLLOW_ENABLED
+static int gossip_address(const char *text, const XslNumericPeer *source)
+{
+    char host[INET6_ADDRSTRLEN], port[6];
+    XslNumericPeer candidate;
+    return split_address(text, host, sizeof host, port) &&
+           (*text != '[' || strchr(host, ':')) && xsl_peer_numeric(host, port, &candidate) && xsl_peer_gossip_scope(&candidate, source);
+}
+
 static void follow_discovered_peer(const char *address)
 {
     XslFollowPeer peer;
@@ -280,11 +288,15 @@ static void follow_discovered_peer(const char *address)
 }
 #endif
 
-static int remember_peer_message(XslStore *store, const uint8_t *payload, size_t length,
+static int remember_peer_message(int fd, XslStore *store, const uint8_t *payload, size_t length,
                                  const char *external_addr, const char *outbound_host,
                                  const char *outbound_port)
 {
-#ifndef XSL_FOLLOW_ENABLED
+#ifdef XSL_FOLLOW_ENABLED
+    XslNumericPeer source = {0};
+    if (!xsl_peer_remote(fd, &source)) return 0;
+#else
+    (void)fd;
     (void)external_addr;
     (void)outbound_host;
     (void)outbound_port;
@@ -302,7 +314,11 @@ static int remember_peer_message(XslStore *store, const uint8_t *payload, size_t
         char address[PEER_ADDRESS_MAX + 1];
         memcpy(address, payload + offset, n);
         address[n] = '\0';
+#ifdef XSL_FOLLOW_ENABLED
+        if (gossip_address(address, &source)) {
+#else
         if (numeric_peer_address(address)) {
+#endif
             if (xsl_store_peer_remember(store, address) < 0) return 0;
 #ifdef XSL_FOLLOW_ENABLED
             int self = external_addr && !strcmp(address, external_addr);
@@ -401,6 +417,12 @@ typedef struct {
     uint8_t token[8];
     int handshaken;
 } Heartbeat;
+
+static void endpoint_text(char *out, size_t capacity, const char *host, const char *port)
+{
+    (void)snprintf(out, capacity, strchr(host, ':') ? "[%s]:%s" : "%s:%s",
+                   host, port);
+}
 
 static int keepalive(int fd, XslNetwork net, XslRelayPeer *peer, Heartbeat *hb, int64_t now)
 {
@@ -933,9 +955,14 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #ifdef XSL_FOLLOW_ENABLED
     XslRelayPeer *relay = xsl_relay_open();
     if (!relay) return 0;
-    XslNumericPeer endpoint;
-    if (outbound_host && xsl_peer_remote(fd, &endpoint))
-        xsl_relay_set_endpoint(relay, &endpoint);
+    XslNumericPeer endpoint = {0};
+    char remote[PEER_ADDRESS_MAX + 1] = {0}, dial[sizeof ((XslPeerReport *)0)->address] = {0};
+    if (xsl_peer_remote(fd, &endpoint)) {
+        endpoint_text(remote, sizeof remote, endpoint.host, endpoint.port);
+        if (outbound_host) xsl_relay_set_endpoint(relay, &endpoint);
+    }
+    if (outbound_host) endpoint_text(dial, sizeof dial, outbound_host, outbound_port);
+    xsl_relay_identify(relay, outbound_host ? dial : remote, outbound_host != NULL, clock_ms());
     HeaderRequest ancestry = {.outbound = outbound_host != NULL};
     BodyRequest download = {0};
     Heartbeat heartbeat = {0};
@@ -964,28 +991,39 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
 #ifdef XSL_FOLLOW_ENABLED
         heartbeat.last_read = clock_ms();
         if (heartbeat.last_read < 0) break;
+        int matched_pong = frame.kind == XSL_P2P_MSG_PONG && heartbeat.ping_expires &&
+                           frame.payload_len == sizeof heartbeat.token &&
+                           !memcmp(payload, heartbeat.token, sizeof heartbeat.token);
+        xsl_relay_traffic(relay, heartbeat.last_read,
+                matched_pong ? heartbeat.last_read - (heartbeat.ping_expires - PING_TIMEOUT_MS) : -1);
 #endif
         if (frame.kind == XSL_P2P_MSG_HELLO) {
             XslP2pHello peer;
             if (xsl_p2p_hello_decode(payload, frame.payload_len, &peer) != XSL_P2P_OK) break;
 #ifdef XSL_FOLLOW_ENABLED
-            xsl_relay_hello(relay, peer.height);
+            if (handshaken) continue; /* Rust accepts one HELLO per session. */
+            char advertised[PEER_ADDRESS_MAX + 1] = {0};
+            if (peer.address_len && !memchr(peer.address, 0, peer.address_len)) {
+                memcpy(advertised, peer.address, peer.address_len);
+                if (!gossip_address(advertised, &endpoint)) advertised[0] = '\0';
+            }
+            if (!advertised[0] && outbound_host && xsl_peer_gossip_scope(&endpoint, &endpoint))
+                memcpy(advertised, remote, sizeof advertised);
+            xsl_relay_hello(relay, peer.height, advertised);
             heartbeat.handshaken = 1;
-            if (!handshaken) {
-                heartbeat.next_peer_poll = heartbeat.last_read + 30000;
-                if (!send_frame(fd, net, XSL_P2P_MSG_GET_PEERS, NULL, 0)) break;
-                ancestry.next_poll = heartbeat.last_read + SYNC_TICK_MS;
-                /* A resumed body fetch may get an empty HEADERS reply. Use
-                 * HELLO only to identify a locally verified header. */
-                XslIndexedHeader known;
-                if (peer.height && xsl_store_header(store, peer.tip, &known) &&
-                    known.height == peer.height)
-                    xsl_relay_download_from(relay, &known);
-                if (outbound_host) {
-                    fprintf(stderr, "Sync peer %s port %s connected.\n", outbound_host, outbound_port);
-                    if (!send_header_request(fd, net, store, &ancestry, heartbeat.last_read, NULL))
-                        break;
-                }
+            heartbeat.next_peer_poll = heartbeat.last_read + 30000;
+            if (!send_frame(fd, net, XSL_P2P_MSG_GET_PEERS, NULL, 0)) break;
+            ancestry.next_poll = heartbeat.last_read + SYNC_TICK_MS;
+            /* A resumed body fetch may get an empty HEADERS reply. Use
+             * HELLO only to identify a locally verified header. */
+            XslIndexedHeader known;
+            if (peer.height && xsl_store_header(store, peer.tip, &known) &&
+                known.height == peer.height)
+                xsl_relay_download_from(relay, &known);
+            if (outbound_host) {
+                fprintf(stderr, "Sync peer %s port %s connected.\n", outbound_host, outbound_port);
+                if (!send_header_request(fd, net, store, &ancestry, heartbeat.last_read, NULL))
+                    break;
             }
 #endif
             handshaken = 1;
@@ -993,9 +1031,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (frame.payload_len != 8 || !send_frame(fd, net, XSL_P2P_MSG_PONG, payload, 8)) break;
 #ifdef XSL_FOLLOW_ENABLED
         } else if (frame.kind == XSL_P2P_MSG_PONG) {
-            if (frame.payload_len == sizeof heartbeat.token &&
-                !memcmp(payload, heartbeat.token, sizeof heartbeat.token))
-                heartbeat.ping_expires = 0;
+            if (matched_pong) heartbeat.ping_expires = 0;
 #endif
         } else if (handshaken && frame.kind == XSL_P2P_MSG_GET_HEADERS) {
             if (frame.payload_len < 2) break;
@@ -1085,7 +1121,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (!send_stored_peers(fd, net, store, external_addr)) break;
         } else if (handshaken && frame.kind == XSL_P2P_MSG_PEERS) {
             if (!take_request(&window, XSL_P2P_MSG_GET_PEERS)) continue;
-            if (!remember_peer_message(store, payload, frame.payload_len, external_addr,
+            if (!remember_peer_message(fd, store, payload, frame.payload_len, external_addr,
                                        outbound_host, outbound_port)) break;
         }
     }
@@ -1102,6 +1138,8 @@ typedef struct {
     XslNetwork network;
     const char *database, *external_addr, *listen_port;
     const XslNumericPeer *mining_observer;
+    const struct sockaddr *listener_address;
+    socklen_t listener_length;
 } OutboundContext;
 
 static int read_mining_hash(const char *text, XslHash out)
@@ -1407,6 +1445,59 @@ static int mining_endpoint_is_self(const XslNumericPeer *peer, const struct sock
     }
     freeifaddrs(interfaces);
     return self;
+}
+
+typedef struct { XslStore *store; const char *endpoint; } SaveRpcPeer;
+
+static int save_rpc_peer(void *opaque)
+{
+    const SaveRpcPeer *save = opaque;
+    return xsl_store_peer_remember(save->store, save->endpoint) >= 0;
+}
+
+static const char *rpc_add_peer(void *opaque, XslStore *store, const char *text, char error[256])
+{
+    const OutboundContext *ctx = opaque;
+    char host[XSL_FOLLOW_HOST_MAX], port[6];
+    if (!split_address(text, host, sizeof host, port) ||
+        strspn(host, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-._:") != strlen(host))
+        return "invalid peer address";
+
+    XslNumericPeer endpoint;
+    if (!xsl_peer_numeric(host, port, &endpoint)) {
+        struct addrinfo hints = {0}, *answers = NULL;
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_flags = AI_NUMERICSERV;
+        int result = getaddrinfo(host, port, &hints, &answers);
+        if (result) {
+            (void)snprintf(error, 256, "failed to resolve peer %s: %s", text, gai_strerror(result));
+            return error;
+        }
+        char numeric[INET6_ADDRSTRLEN];
+        int ok = answers && getnameinfo(answers->ai_addr, answers->ai_addrlen, numeric, sizeof numeric,
+                                       NULL, 0, NI_NUMERICHOST) == 0 &&
+                 xsl_peer_numeric(numeric, port, &endpoint);
+        freeaddrinfo(answers);
+        if (!ok) return "invalid peer address";
+    }
+    if (mining_endpoint_is_self(&endpoint, ctx->listener_address, ctx->listener_length,
+                                 ctx->listen_port, ctx->external_addr)) return "cannot connect to self";
+    if (ctx->mining_observer && xsl_peer_same(&endpoint, ctx->mining_observer))
+        return "testnet mining observer cannot be an outbound peer";
+    char canonical[PEER_ADDRESS_MAX + 1];
+    endpoint_text(canonical, sizeof canonical, endpoint.host, endpoint.port);
+    XslFollowPeer follow = {{0}, {0}};
+    memcpy(follow.host, endpoint.host, sizeof endpoint.host);
+    memcpy(follow.port, endpoint.port, sizeof endpoint.port);
+    SaveRpcPeer save = {store, canonical};
+    pthread_mutex_lock(&follow_manager_mutex);
+    XslFollowAdd status = xsl_follow_add_saved(follow_manager, &follow, save_rpc_peer, &save);
+    pthread_mutex_unlock(&follow_manager_mutex);
+    if (status == XSL_FOLLOW_ADDED) return NULL;
+    if (status == XSL_FOLLOW_FULL) return "outbound peer slot limit reached";
+    if (status == XSL_FOLLOW_SAVE) return "Could not save peer";
+    return "Could not schedule outbound peer";
 }
 
 static void relay_mined(const XslIndexedHeader *block)
@@ -1757,7 +1848,8 @@ int main(int argc, char **argv)
         return 1;
     }
     OutboundContext outbound = {net, argv[2], external_addr, service,
-                                testnet_mining ? &mining_peers.observer : NULL};
+                                testnet_mining ? &mining_peers.observer : NULL,
+                                (const struct sockaddr *)&local, local_len};
     XslFollow *manager = xsl_follow_start(upstream, upstream_count, seeds, seed_count,
                                            outbound_session, &outbound);
     if (!manager) {
@@ -1784,7 +1876,8 @@ int main(int argc, char **argv)
     if (rpc_host && !stopping) {
         char bound[6];
         rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
-                            rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history, bound);
+                            rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history,
+                            rpc_add_peer, &outbound, bound);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;

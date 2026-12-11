@@ -235,18 +235,32 @@ fail:
     return NULL;
 }
 
-int xsl_follow_add(XslFollow *m, const XslFollowPeer *address)
+XslFollowAdd xsl_follow_add_saved(XslFollow *m, const XslFollowPeer *address,
+                                   XslFollowSave save, void *context)
 {
-    if (!m || !address || !address->host[0] || !address->port[0]) return 0;
+    if (!m || !address || !address->host[0] || !address->port[0]) return XSL_FOLLOW_UNAVAILABLE;
     pthread_mutex_lock(&m->lock);
-    int added = 0;
+    XslFollowAdd result = XSL_FOLLOW_UNAVAILABLE;
     if (!m->stop) {
         size_t i = 0;
-        while (i < m->started && !same_peer(&m->peers[i].address, address)) ++i;
-        added = i < m->started || (m->started < XSL_FOLLOW_MAX && spawn_peer(m, address));
+        for (; i < m->started; ++i) {
+            Connection *p = &m->peers[i];
+            if (same_peer(&p->address, address)) break;
+            XslFollowPeer remote;
+            if (save && p->socket >= 0 && remote_endpoint(p->socket, &remote) &&
+                same_peer(&remote, address)) break;
+        }
+        if (i == XSL_FOLLOW_MAX) result = XSL_FOLLOW_FULL;
+        else if (save && !save(context)) result = XSL_FOLLOW_SAVE;
+        else if (i < m->started || spawn_peer(m, address)) result = XSL_FOLLOW_ADDED;
     }
     pthread_mutex_unlock(&m->lock);
-    return added;
+    return result;
+}
+
+int xsl_follow_add(XslFollow *m, const XslFollowPeer *address)
+{
+    return xsl_follow_add_saved(m, address, NULL, NULL) == XSL_FOLLOW_ADDED;
 }
 
 void xsl_follow_stop(XslFollow *m)
