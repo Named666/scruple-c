@@ -70,7 +70,7 @@ def signed_worker_spend(rust, c_node, sync, root):
     print("Native daemon included the signed P2P spend; Rust confirmed the exact block and fee.")
 
 
-def main(rust, c_node, sync=None, mining_opts=()):
+def main(rust, c_node, sync=None, mining_opts=(), continuous=False):
     with tempfile.TemporaryDirectory(prefix="xsl-daemon-mining-") as tmp:
         root = Path(tmp)
         db, log, rust_data = (root / f for f in ("chain.sqlite3", "c.log", "rust"))
@@ -91,8 +91,9 @@ def main(rust, c_node, sync=None, mining_opts=()):
                                      "--p2p", "127.0.0.1:0", "--rpc", "127.0.0.1:0", *mode_args],
                                     capture_output=True, timeout=5)
             assert result.returncode == 2 and not db.exists(), result
-        with following(c_node, db, [], log, extra=("--mine-devnet", PAYOUT, "2", *mining_opts),
-                       named=bool(mining_opts)) as (proc, port):
+        limit = "continuous" if continuous else "2"
+        with following(c_node, db, [], log, extra=("--mine-devnet", PAYOUT, limit, *mining_opts),
+                       named=bool(mining_opts) or continuous) as (proc, port):
             assert not disk_utxos(db) and "Mined devnet" not in log.read_text()
             # A handshaken witness forces deterministic observation of live
             # announcements even if Rust connects after the first block.
@@ -104,36 +105,53 @@ def main(rust, c_node, sync=None, mining_opts=()):
                 with node(rust, rust_data, p2p=True, peer=f"127.0.0.1:{port}") as (r_port, cookie):
                     def mined():
                         found = re.findall(r"Mined devnet block (\d+) ([a-f0-9]{64})\.", log.read_text())
-                        return found if len(found) >= 2 else None
+                        count = 3 if continuous else 2
+                        return found[:count] if len(found) >= count else None
 
                     block_ids = wait_until(mined, 120 if "--mining-full-memory" in mining_opts else 30)
                     if mining_opts:
                         threads = mining_opts[mining_opts.index("--mining-threads") + 1]
                         mode = "full-memory" if "--mining-full-memory" in mining_opts else "light"
                         assert f"Standalone miner: {threads} RandomX worker(s), {mode} mode." in log.read_text()
-                    assert [height for height, _ in block_ids] == ["1", "2"], block_ids
-                    wait_until(lambda: rpc(r_port, cookie, "info")["tip_hash"] == block_ids[-1][1])
+                    if continuous:
+                        assert "Standalone miner: continuous mode" in log.read_text()
+                    assert [int(h) for h, _ in block_ids] == list(range(1, len(block_ids) + 1))
+                    wait_until(lambda: rpc(r_port, cookie, "info")["height"] >= len(block_ids))
                     blocks = [rpc(r_port, cookie, "get_block", height=int(h), verbose=True)
                               for h, _ in block_ids]
                     assert [block["hash"] for block in blocks] == [block_id for _, block_id in block_ids]
                     observed = []
-                    while len(observed) < 2:
+                    while len(observed) < len(blocks):
                         kind, body = receive(witness)
                         if kind == 5:
                             observed.append(body.hex())
                     assert observed == [block["raw_hex"] for block in blocks]
-                    wait_tip(db, blocks[-1])
-                    assert disk_utxos(db) == rust_utxo_set(r_port, cookie, blocks)
-                    assert rpc(r_port, cookie, "info")["height"] == 2
-                    assert proc.poll() is None
-            proc.terminate()
-            assert proc.wait(timeout=8) == 0
+                    if continuous:
+                        proc.terminate()
+                        assert proc.wait(timeout=8) == 0
+                        # A fast miner may already be ahead when stopped.
+                        # No spends exist, so original-height UTXOs compare directly.
+                        height = len(blocks)
+                        native = {coin for coin in disk_utxos(db) if coin[0] <= height}
+                        reference = {coin for coin in rust_utxo_set(r_port, cookie, blocks) if coin[0] <= height}
+                        assert native == reference and len(native) == height
+                    else:
+                        wait_tip(db, blocks[-1])
+                        assert disk_utxos(db) == rust_utxo_set(r_port, cookie, blocks)
+                        assert rpc(r_port, cookie, "info")["height"] == len(blocks)
+                        assert proc.poll() is None
+            if not continuous:
+                proc.terminate()
+                assert proc.wait(timeout=8) == 0
         with following(c_node, db, [], root / "reopen.log"):
-            wait_tip(db, blocks[-1])
-            assert disk_utxos(db)
+            if continuous:
+                assert {coin for coin in disk_utxos(db) if coin[0] <= len(blocks)} == native
+            else:
+                wait_tip(db, blocks[-1])
+                assert disk_utxos(db)
         if sync:
             signed_worker_spend(rust, c_node, sync, root)
-        print("Daemon devnet mining: Rust and C adopted the same two blocks and UTXO set; live relay verified.")
+        print(f"Daemon devnet mining: Rust and C adopted the same {len(blocks)} blocks and UTXO set; live relay verified.")
 
 
 if __name__ == "__main__":
@@ -144,6 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("sync", nargs="?")
     parser.add_argument("--workers", type=int)
     parser.add_argument("--full-memory", action="store_true")
+    parser.add_argument("--continuous", action="store_true")
     args = parser.parse_args()
     if args.full_memory and not args.workers:
         parser.error("--full-memory requires --workers")
@@ -151,4 +170,4 @@ if __name__ == "__main__":
     opts = ("--mining-threads", str(args.workers)) if args.workers else ()
     if args.full_memory:
         opts += ("--mining-full-memory",)
-    main(*paths, mining_opts=opts)
+    main(*paths, mining_opts=opts, continuous=args.continuous)

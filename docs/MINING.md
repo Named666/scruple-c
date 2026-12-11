@@ -129,6 +129,12 @@ not a claim that a block has been accepted on the public testnet.
    overhead. These options also work with `--mine-devnet`. With neither
    option the daemon keeps its single-worker light mode. Both modes
    use the same official RandomX backend and validate blocks before relay.
+   Replace the block count `1` with the literal `continuous` for an
+   unlimited run. The worker starts the next search only after the
+   previous block is observed and both peers agree with the validated
+   parent. Stop the daemon with Ctrl-C or SIGTERM. If a committed block
+   cannot be linked to the observer’s reported tip, mining stops even
+   in continuous mode; the node keeps serving.
 4. Record the height and hash from `Mined testnet block`. Neither that log
    nor a matching observer tip or linked header reply proves independent
    acceptance. If the observer is already ahead, the miner checks up to
@@ -156,4 +162,5 @@ check the independent active chain before reporting success. A failed or incompl
 To rehearse the guarded workflow without any public peers, run
 `python3 tests/p2p/daemon_testnet_roundtrip.py /path/to/scruple build/scruple-c-node`.
 It compares the exact native-mined block and UTXOs across two loopback-only
-official Rust testnet nodes.
+official Rust testnet nodes. Add `--continuous` to verify two successive
+blocks and stop the miner with SIGTERM.

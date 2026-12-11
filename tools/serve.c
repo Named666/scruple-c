@@ -2083,8 +2083,8 @@ int main(int argc, char **argv)
                         " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
                         " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
                         " [--max-inbound COUNT] [--no-listen] [--seed-mode] [--prune COUNT]"
-                        " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS]"
-                        " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]"
+                        " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS|continuous]"
+                        " [--mine-testnet PAYOUT_HASH BLOCKS|continuous RELAY_IP:PORT OBSERVER_IP:PORT]"
                         " [--mining-threads COUNT] [--mining-full-memory]\n"
                         "       %s node --network devnet|testnet [--data-dir DIR] [--p2p HOST:PORT]"
                         " [--rpc LOOPBACK:PORT] [--peer HOST:PORT ...] [node options]\n", argv[0], argv[0]);
@@ -2095,7 +2095,7 @@ int main(int argc, char **argv)
     int no_dns_seeds = 0, no_listen = 0, configured_inbound = 0;
     XslHash mining_payout;
     unsigned mining_blocks = 0, mining_threads = 0;
-    int mining_full_memory = 0;
+    int mining_full_memory = 0, mining_requested = 0;
     const char *rpc_host = NULL, *rpc_port = NULL, *rpc_token_arg = NULL;
     char rpc_token[XSL_RPC_TOKEN_MAX + 1] = {0};
     const char *rpc_cookie_mirror = NULL;
@@ -2227,7 +2227,7 @@ int main(int argc, char **argv)
         int testnet_flag = !strcmp(argv[i], "--mine-testnet");
         if (devnet_flag || testnet_flag) {
             int args = testnet_flag ? 4 : 2;
-            if (mining_blocks || i + args >= argc ||
+            if (mining_requested || i + args >= argc ||
                 net != (testnet_flag ? XSL_TESTNET : XSL_DEVNET)) {
                 fputs("Use one mining mode on its matching network, with all required arguments.\n",
                       stderr);
@@ -2235,10 +2235,13 @@ int main(int argc, char **argv)
             }
             const char *count = argv[i + 2];
             errno = 0;
-            unsigned long n = strtoul(count, NULL, 10);
-            if (!read_mining_hash(argv[i + 1], mining_payout) || !*count ||
-                strspn(count, "0123456789") != strlen(count) || errno || n == 0 || n > 100) {
-                fputs("Mining requires a 64-digit payout hash and 1 to 100 blocks.\n", stderr);
+            int continuous = !strcmp(count, "continuous");
+            unsigned long n = continuous ? 0 : strtoul(count, NULL, 10);
+            if (!read_mining_hash(argv[i + 1], mining_payout) ||
+                (!continuous && (!*count || strspn(count, "0123456789") != strlen(count) ||
+                                 errno || n == 0 || n > 100))) {
+                fputs("Mining requires a 64-digit payout hash and 1–100 blocks or 'continuous'.\n",
+                      stderr);
                 return 2;
             }
             if (testnet_flag &&
@@ -2248,6 +2251,7 @@ int main(int argc, char **argv)
                 fputs("Testnet mining needs two distinct numeric relay and observer endpoints.\n", stderr);
                 return 2;
             }
+            mining_requested = 1;
             testnet_mining = testnet_flag;
             mining_blocks = (unsigned)n;
             i += args;
@@ -2318,7 +2322,7 @@ int main(int argc, char **argv)
     }
 
 #ifdef XSL_FOLLOW_ENABLED
-    if ((mining_threads || mining_full_memory) && !mining_blocks) {
+    if ((mining_threads || mining_full_memory) && !mining_requested) {
         fputs("Mining options require --mine-devnet or --mine-testnet.\n", stderr);
         return 2;
     }
@@ -2544,7 +2548,7 @@ int main(int argc, char **argv)
     pthread_mutex_lock(&follow_manager_mutex);
     follow_manager = manager;
     pthread_mutex_unlock(&follow_manager_mutex);
-    XslNodeMiner *miner = mining_blocks ?
+    XslNodeMiner *miner = mining_requested ?
         xsl_node_miner_start(net, database, mining_payout, mining_blocks,
                              mining_threads, mining_full_memory,
                              testnet_mining ? &mining_peers : NULL, xsl_relay_has_hello,
@@ -2553,7 +2557,9 @@ int main(int argc, char **argv)
     if (miner && (mining_threads || mining_full_memory))
         fprintf(stderr, "Standalone miner: %u RandomX worker(s), %s mode.\n",
                 mining_threads ? mining_threads : 1, mining_full_memory ? "full-memory" : "light");
-    int mining_failed = mining_blocks && !miner;
+    if (miner && !mining_blocks)
+        fputs("Standalone miner: continuous mode (no block limit).\n", stderr);
+    int mining_failed = mining_requested && !miner;
     if (mining_failed) {
         fputs("Could not start the mining worker.\n", stderr);
         stopping = 1;
@@ -2662,11 +2668,15 @@ int main(int argc, char **argv)
         }
     }
     close(listener);
+#ifdef XSL_FOLLOW_ENABLED
+    /* Cancel mining before other workers can delay shutdown. Keep the
+     * peer manager alive until any already committed block is queued. */
+    xsl_node_miner_stop(miner);
+#endif
     stop_inbound();
 #ifdef XSL_FOLLOW_ENABLED
     xsl_feeler_stop(feelers);
     xsl_rpc_stop(rpc);
-    xsl_node_miner_stop(miner);
     pthread_mutex_lock(&sessions_mutex);
     XslPeerInbox *closing = inbox;
     inbox = NULL;
