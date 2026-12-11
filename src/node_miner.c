@@ -20,6 +20,7 @@ struct XslNodeMiner {
     XslTestnetMiningPeers testnet;
     XslStore *store;
     XslProof *proof;
+    XslRpcPow *parallel;
     XslHash payout;
     unsigned remaining;
     XslMinerReady ready;
@@ -36,6 +37,8 @@ typedef struct {
     XslIndexedHeader parent;
     int64_t next_observer;
     unsigned polls;
+    pthread_mutex_t gate;
+    int cancelled;
 } Work;
 
 static int should_stop(XslNodeMiner *miner)
@@ -152,6 +155,38 @@ static int cancel_work(void *opaque)
     return 0;
 }
 
+/* Only one lane may poll chain/observer state. If a probe is in flight all
+ * lanes wait, and once stale no lane may resume this batch. */
+static int cancel_parallel(void *opaque)
+{
+    Work *work = opaque;
+    pthread_mutex_lock(&work->gate);
+    if (!work->cancelled) work->cancelled = cancel_work(work);
+    int cancelled = work->cancelled;
+    pthread_mutex_unlock(&work->gate);
+    return cancelled;
+}
+
+static XslMineStatus search_batch(XslNodeMiner *miner, const XslHeaderContext *context,
+                                 uint8_t *bytes, size_t length, unsigned budget,
+                                 XslHash id, Work *work)
+{
+    if (!miner->parallel)
+        return xsl_mine_block_cancellable(miner->proof, context->seed, bytes, length,
+                                          budget, id, cancel_work, work);
+    XslHeader candidate = context->entry.header;
+    if (pthread_mutex_init(&work->gate, NULL) != 0) return XSL_MINE_RESOURCE;
+    uint64_t hashes;
+    XslMineStatus result = xsl_rpc_pow_search_bounded(miner->parallel, context->seed, &candidate,
+                                                     budget, &hashes, cancel_parallel, work);
+    pthread_mutex_destroy(&work->gate);
+    if (result == XSL_MINE_FOUND) {
+        xsl_header_encode(&candidate, bytes);
+        xsl_header_id(&candidate, id);
+    }
+    return result;
+}
+
 static void *mine(void *opaque)
 {
     XslNodeMiner *miner = opaque;
@@ -193,8 +228,7 @@ static void *mine(void *opaque)
                 work.next_observer = started + OBSERVER_POLL_MS;
             }
             XslHash id;
-            XslMineStatus outcome = xsl_mine_block_cancellable(
-                miner->proof, context.seed, bytes, length, budget, id, cancel_work, &work);
+            XslMineStatus outcome = search_batch(miner, &context, bytes, length, budget, id, &work);
             if (outcome == XSL_MINE_FOUND) {
                 XslHeader header;
                 now = time(NULL);
@@ -217,15 +251,19 @@ static void *mine(void *opaque)
         pause_worker(miner, miner->net == XSL_TESTNET ? 15 : 1);
     }
     free(bytes);
+    /* The daemon keeps serving after this bounded mining job ends. */
+    xsl_rpc_pow_destroy(miner->parallel);
+    miner->parallel = NULL;
     return NULL;
 }
 
 XslNodeMiner *xsl_node_miner_start(XslNetwork net, const char *database, const XslHash payout,
-                                   unsigned blocks, const XslTestnetMiningPeers *testnet,
+                                   unsigned blocks, unsigned threads, int full_memory,
+                                   const XslTestnetMiningPeers *testnet,
                                    XslMinerReady ready, XslMinerTemplate prepare,
                                    XslMinerCommitted committed, XslActiveChanged active_changed)
 {
-    if (!blocks || !ready || !prepare || !committed ||
+    if (!blocks || threads > XSL_RPC_POW_MAX_THREADS || !ready || !prepare || !committed ||
         ((net == XSL_TESTNET) != (testnet != NULL)) ||
         (net != XSL_TESTNET && net != XSL_DEVNET) ||
         (testnet && (!testnet->relay.host[0] || !testnet->observer.host[0] ||
@@ -242,11 +280,15 @@ XslNodeMiner *xsl_node_miner_start(XslNetwork net, const char *database, const X
     miner->committed = committed;
     miner->active_changed = active_changed;
     miner->proof = xsl_proof_create();
-    if (miner->proof && xsl_store_open(database, net, &miner->store) == XSL_STORE_OK &&
+    int configured_pow = threads || full_memory;
+    if (configured_pow) miner->parallel = xsl_rpc_pow_create(threads ? threads : 1, full_memory);
+    if (miner->proof && (!configured_pow || miner->parallel) &&
+        xsl_store_open(database, net, &miner->store) == XSL_STORE_OK &&
         pthread_create(&miner->thread, NULL, mine, miner) == 0)
         return miner;
     xsl_store_close(miner->store);
     xsl_proof_destroy(miner->proof);
+    xsl_rpc_pow_destroy(miner->parallel);
     pthread_mutex_destroy(&miner->lock);
     free(miner);
     return NULL;
@@ -261,6 +303,7 @@ void xsl_node_miner_stop(XslNodeMiner *miner)
     pthread_join(miner->thread, NULL);
     xsl_store_close(miner->store);
     xsl_proof_destroy(miner->proof);
+    xsl_rpc_pow_destroy(miner->parallel);
     pthread_mutex_destroy(&miner->lock);
     free(miner);
 }

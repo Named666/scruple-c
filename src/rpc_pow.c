@@ -21,7 +21,7 @@ typedef struct {
     XslHeader start;
     XslHash target;
     pthread_mutex_t lock;
-    uint64_t nonce;
+    uint64_t nonce, attempts;
     int solved, failed;
 } Search;
 
@@ -86,6 +86,8 @@ static void *mine_nonce(void *opaque)
     Worker *w = opaque;
     Search *s = w->search;
     XslRpcPow *pow = s->pow;
+    uint64_t offset = w->index;
+    if (s->attempts && offset >= s->attempts) return NULL;
     randomx_flags flags = pow->flags;
     if (pow->full_memory) flags = (randomx_flags)(flags | RANDOMX_FLAG_FULL_MEM);
     randomx_vm *vm = randomx_create_vm(flags, pow->cache, pow->dataset);
@@ -113,6 +115,8 @@ static void *mine_nonce(void *opaque)
             pthread_mutex_unlock(&s->lock);
             break;
         }
+        if (s->attempts && s->attempts - offset <= pow->threads) break;
+        offset += pow->threads;
         h.nonce += pow->threads;
     } while (1);
     randomx_destroy_vm(vm);
@@ -166,10 +170,11 @@ static XslMineStatus prepare_epoch(Search *s, const XslHash seed)
     return XSL_MINE_FOUND;
 }
 
-XslMineStatus xsl_rpc_pow_search(XslRpcPow *pow, const XslHash seed, XslHeader *header,
-                                 uint64_t *hashes, XslMiningCancel cancel, void *context)
+XslMineStatus xsl_rpc_pow_search_bounded(XslRpcPow *pow, const XslHash seed, XslHeader *header,
+                                         uint64_t attempts, uint64_t *hashes,
+                                         XslMiningCancel cancel, void *context)
 {
-    Search s = {.pow = pow, .cancel = cancel, .context = context, .start = *header};
+    Search s = {.pow = pow, .cancel = cancel, .context = context, .start = *header, .attempts = attempts};
     *hashes = 0;
     if (!xsl_target_from_bits(header->target_bits, s.target)) return XSL_MINE_BAD_TEMPLATE;
     if (pthread_mutex_init(&s.lock, NULL) != 0) return XSL_MINE_RESOURCE;
@@ -179,9 +184,19 @@ XslMineStatus xsl_rpc_pow_search(XslRpcPow *pow, const XslHash seed, XslHeader *
         int ok = run_workers(&s, workers, mine_nonce);
         for (unsigned i = 0; i < pow->threads; ++i) *hashes += workers[i].hashes;
         if (cancelled(&s)) result = XSL_MINE_CANCELLED;
-        else if (!ok || s.failed || !s.solved) result = XSL_MINE_RESOURCE;
+        else if (!ok || s.failed) result = XSL_MINE_RESOURCE;
+        else if (!s.solved) result = attempts ? XSL_MINE_EXHAUSTED : XSL_MINE_RESOURCE;
         else header->nonce = s.nonce;
+    } else if (!pow->initialized) {
+        /* Cancelled dataset initialization can leave a large partial epoch. */
+        clear_epoch(pow);
     }
     pthread_mutex_destroy(&s.lock);
     return result;
+}
+
+XslMineStatus xsl_rpc_pow_search(XslRpcPow *pow, const XslHash seed, XslHeader *header,
+                                uint64_t *hashes, XslMiningCancel cancel, void *context)
+{
+    return xsl_rpc_pow_search_bounded(pow, seed, header, 0, hashes, cancel, context);
 }

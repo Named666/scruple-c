@@ -3,6 +3,7 @@
 
 #include "mining.h"
 #include "peer_sync.h"
+#include "rpc_pow.h"
 
 typedef struct XslNodeMiner XslNodeMiner;
 typedef int (*XslMinerReady)(void);
@@ -12,11 +13,15 @@ typedef void (*XslMinerCommitted)(const XslIndexedHeader *);
 
 typedef struct { XslNumericPeer relay, observer; } XslTestnetMiningPeers;
 
-/* One bounded worker. An explicit peer pair is required for testnet. The callbacks run on the worker thread.
+/* One coordinator with optional parallel RandomX lanes. Zero threads selects
+ * the legacy cached light VM unless full_memory is set. Testnet requires an
+ * explicit peer pair. Ready, Prepare and Committed run on the coordinator
+ * except Ready may also run under the cancellation lock on a hashing lane.
  * Ready authorizes starting work. Prepare reads within a store snapshot and
  * owns any mempool locking. Committed sees only durable blocks. */
 XslNodeMiner *xsl_node_miner_start(XslNetwork, const char *database, const XslHash payout,
-                                   unsigned blocks, const XslTestnetMiningPeers *,
+                                   unsigned blocks, unsigned threads, int full_memory,
+                                   const XslTestnetMiningPeers *,
                                    XslMinerReady, XslMinerTemplate, XslMinerCommitted,
                                    XslActiveChanged);
 void xsl_node_miner_stop(XslNodeMiner *);

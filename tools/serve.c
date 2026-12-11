@@ -1981,9 +1981,11 @@ typedef struct {
  * owns the validation of every peer, storage, privacy and mining flag. */
 static int node_option_arity(const char *key)
 {
-    static const char *const flags[] = {"--no-listen", "--no-dns-seeds", "--seed-mode", "--txindex"};
+    static const char *const flags[] = {"--no-listen", "--no-dns-seeds", "--seed-mode", "--txindex",
+        "--mining-full-memory"};
     static const char *const one[] = {"--network", "--data-dir", "--p2p", "--rpc", "--peer",
-        "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune", "--rpc-token", "--rpc-cookie"};
+        "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune", "--rpc-token", "--rpc-cookie",
+        "--mining-threads"};
     for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i)
         if (!strcmp(key, flags[i])) return 0;
     for (size_t i = 0; i < sizeof one / sizeof one[0]; ++i)
@@ -2082,7 +2084,8 @@ int main(int argc, char **argv)
                         " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
                         " [--max-inbound COUNT] [--no-listen] [--seed-mode] [--prune COUNT]"
                         " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS]"
-                        " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]\n"
+                        " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]"
+                        " [--mining-threads COUNT] [--mining-full-memory]\n"
                         "       %s node --network devnet|testnet [--data-dir DIR] [--p2p HOST:PORT]"
                         " [--rpc LOOPBACK:PORT] [--peer HOST:PORT ...] [node options]\n", argv[0], argv[0]);
         return 2;
@@ -2091,7 +2094,8 @@ int main(int argc, char **argv)
     size_t upstream_count = 0, seed_count = 0;
     int no_dns_seeds = 0, no_listen = 0, configured_inbound = 0;
     XslHash mining_payout;
-    unsigned mining_blocks = 0;
+    unsigned mining_blocks = 0, mining_threads = 0;
+    int mining_full_memory = 0;
     const char *rpc_host = NULL, *rpc_port = NULL, *rpc_token_arg = NULL;
     char rpc_token[XSL_RPC_TOKEN_MAX + 1] = {0};
     const char *rpc_cookie_mirror = NULL;
@@ -2202,6 +2206,23 @@ int main(int argc, char **argv)
             }
             continue;
         }
+        if (!strcmp(argv[i], "--mining-full-memory") && !mining_full_memory) {
+            mining_full_memory = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--mining-threads")) {
+            const char *text = i + 1 < argc ? argv[++i] : "";
+            errno = 0;
+            unsigned long n = strtoul(text, NULL, 10);
+            if (mining_threads || !*text || strspn(text, "0123456789") != strlen(text) ||
+                errno || !n || n > XSL_RPC_POW_MAX_THREADS) {
+                fprintf(stderr, "--mining-threads requires one count from 1 to %d.\n",
+                        XSL_RPC_POW_MAX_THREADS);
+                return 2;
+            }
+            mining_threads = (unsigned)n;
+            continue;
+        }
         int devnet_flag = !strcmp(argv[i], "--mine-devnet");
         int testnet_flag = !strcmp(argv[i], "--mine-testnet");
         if (devnet_flag || testnet_flag) {
@@ -2297,6 +2318,10 @@ int main(int argc, char **argv)
     }
 
 #ifdef XSL_FOLLOW_ENABLED
+    if ((mining_threads || mining_full_memory) && !mining_blocks) {
+        fputs("Mining options require --mine-devnet or --mine-testnet.\n", stderr);
+        return 2;
+    }
     if (named && !rpc_host) {
         rpc_host = "127.0.0.1";
         rpc_port = net == XSL_DEVNET ? "18332" : "28332";
@@ -2521,9 +2546,13 @@ int main(int argc, char **argv)
     pthread_mutex_unlock(&follow_manager_mutex);
     XslNodeMiner *miner = mining_blocks ?
         xsl_node_miner_start(net, database, mining_payout, mining_blocks,
+                             mining_threads, mining_full_memory,
                              testnet_mining ? &mining_peers : NULL, xsl_relay_has_hello,
                              prepare_mining_template, relay_mined, prune_after_tip) :
         NULL;
+    if (miner && (mining_threads || mining_full_memory))
+        fprintf(stderr, "Standalone miner: %u RandomX worker(s), %s mode.\n",
+                mining_threads ? mining_threads : 1, mining_full_memory ? "full-memory" : "light");
     int mining_failed = mining_blocks && !miner;
     if (mining_failed) {
         fputs("Could not start the mining worker.\n", stderr);
