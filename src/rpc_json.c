@@ -1,4 +1,5 @@
 #include "rpc_json.h"
+#include "json_view.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -341,4 +342,89 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "ban_list")) return XSL_RPC_JSON_BAN_LIST;
     if (!strcmp(method, "dsproofs")) return XSL_RPC_JSON_DSPROOFS;
     return XSL_RPC_JSON_UNKNOWN;
+}
+
+int xsl_json_object(const unsigned char *bytes, size_t size, XslJsonView *out)
+{
+    Json j = {bytes, bytes + size};
+    ws(&j);
+    const unsigned char *start = j.p;
+    enum Type type;
+    if (!value(&j, DEPTH_MAX, &type) || type != OBJECT) return 0;
+    *out = (XslJsonView){start, j.p};
+    ws(&j);
+    return j.p == j.end;
+}
+
+int xsl_json_fields(XslJsonView object, const char *const names[],
+                    XslJsonView fields[], size_t count)
+{
+    memset(fields, 0, count * sizeof *fields);
+    if (!object.start) return 0;
+    Json j = {object.start, object.end};
+    if (!take(&j, '{')) return 0;
+    ws(&j);
+    if (take(&j, '}')) return j.p == j.end;
+    do {
+        char key[96];
+        size_t n;
+        ws(&j);
+        if (!string_with_size(&j, key, sizeof key, &n)) return 0;
+        ws(&j);
+        if (!take(&j, ':')) return 0;
+        ws(&j);
+        const unsigned char *start = j.p;
+        enum Type type;
+        if (!value(&j, DEPTH_MAX, &type)) return 0;
+        if (n < sizeof key) {
+            for (size_t i = 0; i < count; ++i) {
+                if (strlen(names[i]) != n || memcmp(key, names[i], n)) continue;
+                if (fields[i].start) return 0;
+                fields[i] = (XslJsonView){start, j.p};
+            }
+        }
+        ws(&j);
+    } while (take(&j, ','));
+    return take(&j, '}') && j.p == j.end;
+}
+
+int xsl_json_array(XslJsonView v, XslJsonArray *out)
+{
+    if (!v.start || *v.start != '[' || v.end[-1] != ']') return 0;
+    *out = (XslJsonArray){v.start + 1, v.end - 1};
+    return 1;
+}
+
+int xsl_json_next(XslJsonArray *a, XslJsonView *out)
+{
+    Json j = {a->p, a->end};
+    ws(&j);
+    if (j.p == j.end) return 0;
+    const unsigned char *start = j.p;
+    enum Type type;
+    if (!value(&j, DEPTH_MAX, &type)) return -1;
+    *out = (XslJsonView){start, j.p};
+    ws(&j);
+    if (j.p != j.end && !take(&j, ',')) return -1;
+    a->p = j.p;
+    return 1;
+}
+
+int xsl_json_uint(XslJsonView v, uint64_t *out)
+{
+    return v.start && uint64_value(v.start, v.end, out);
+}
+
+int xsl_json_bool(XslJsonView v, int *out)
+{
+    if (!v.start) return 0;
+    if (v.end - v.start == 4 && !memcmp(v.start, "true", 4)) *out = 1;
+    else if (v.end - v.start == 5 && !memcmp(v.start, "false", 5)) *out = 0;
+    else return 0;
+    return 1;
+}
+
+int xsl_json_null(XslJsonView v)
+{
+    return !v.start || (v.end - v.start == 4 && !memcmp(v.start, "null", 4));
 }
