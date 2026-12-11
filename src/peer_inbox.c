@@ -120,9 +120,9 @@ static int validate(XslPeerInbox *inbox, Candidate candidate)
     if (xsl_header_decode(candidate.bytes, XSL_HEADER_SIZE, &raw) != XSL_WIRE_OK) return 0;
     XslHash id;
     xsl_header_id(&raw, id);
-    if (xsl_store_has_block(inbox->store, id) != 0 ||
+    if (xsl_store_block_validated(inbox->store, id) != 0 ||
         xsl_store_invalid_header(inbox->store, id) != 0) return 0;
-    int parent = xsl_store_has_block(inbox->store, raw.prev_hash);
+    int parent = xsl_store_block_validated(inbox->store, raw.prev_hash);
     if (parent < 0) return 0;
     XslIndexedHeader checked;
     int known = xsl_store_header(inbox->store, id, &checked);
@@ -144,12 +144,12 @@ static void drain(XslPeerInbox *inbox)
      * also have changed due to the separate outbound sync worker. */
     for (size_t i = 0; i < inbox->pending_count;) {
         Pending *item = &inbox->pending[i];
-        int present = xsl_store_has_block(inbox->store, item->header.id);
+        int present = xsl_store_block_validated(inbox->store, item->header.id);
         int invalid = xsl_store_invalid_header(inbox->store, item->header.id);
         if (present == 1 || invalid == 1) {
             remove_pending(inbox, i);
         } else if (present == 0 && invalid == 0 &&
-                   xsl_store_has_block(inbox->store, item->header.header.prev_hash) == 1) {
+                   xsl_store_block_validated(inbox->store, item->header.header.prev_hash) == 1) {
             submit(inbox, item->candidate, &item->header);
             remove_pending(inbox, i);
         } else {

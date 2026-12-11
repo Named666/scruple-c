@@ -606,7 +606,7 @@ static int request_ancestry(int fd, XslNetwork net, XslStore *store, HeaderReque
     XslIndexedHeader known;
     XslHash id;
     if (xsl_header_decode(body, XSL_HEADER_SIZE, &raw) != XSL_WIRE_OK ||
-        xsl_store_has_block(store, raw.prev_hash) != 0) return 1;
+        xsl_store_block_validated(store, raw.prev_hash) != 0) return 1;
     xsl_header_id(&raw, id);
     if (xsl_store_header(store, id, &known) || xsl_store_invalid_header(store, id) != 0) return 1;
     memcpy(pending->target, id, XSL_HASH_SIZE);
@@ -631,7 +631,7 @@ static int download_body(int fd, XslNetwork net, XslStore *store, XslRelayPeer *
     uint64_t height;
     if (!xsl_relay_download_tip(peer, peer_tip, &height)) return 1;
     if (pending->expires) {
-        int present = xsl_store_has_block(store, pending->requested);
+        int present = xsl_store_block_validated(store, pending->requested);
         if (present < 0) return 0;
         if (!present && now < pending->expires) return 1;
         pending->expires = 0;
@@ -1431,8 +1431,8 @@ static const char *rpc_submit_block(XslNetwork net, XslStore *store, XslProof **
     const char *failure = unavailable;
     int invalid = xsl_store_invalid_header(store, id);
     int prior = xsl_store_invalid_header(store, block->header.prev_hash);
-    int duplicate = xsl_store_has_block(store, id);
-    int parent = xsl_store_has_block(store, block->header.prev_hash);
+    int duplicate = xsl_store_block_validated(store, id);
+    int parent = xsl_store_block_validated(store, block->header.prev_hash);
     XslHeaderContext context;
     int known = 0;
     if (invalid < 0 || prior < 0 || duplicate < 0 || parent < 0) goto lookup_done;
@@ -1470,6 +1470,7 @@ lookup_done:
     if (result == XSL_STORE_DUPLICATE) return "block already known";
     if (result == XSL_STORE_STALE) return "unknown parent block";
     if (result == XSL_STORE_INVALID_HEADER) return "invalid block: invalidated header or ancestor";
+    if (result == XSL_STORE_PRUNED) return "cannot reorg below the pruned height";
     if (result != XSL_STORE_BODY) return "Could not commit block";
     if (body == XSL_BLOCK_MERKLE) return "merkle root mismatch";
     if (body == XSL_BLOCK_COINBASE && !block->tx_count) return "invalid coinbase: block has no transactions";
@@ -1707,7 +1708,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Usage: %s testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
                         " [--external-addr IP:PORT] [--sync-peer HOST:PORT ...]"
                         " [--seed HOST:PORT ...] [--no-dns-seeds] [--txindex]"
-                        " [--max-inbound COUNT] [--no-listen] [--seed-mode]"
+                        " [--max-inbound COUNT] [--no-listen] [--seed-mode] [--prune COUNT]"
                         " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS]"
                         " [--mine-testnet PAYOUT_HASH BLOCKS RELAY_IP:PORT OBSERVER_IP:PORT]\n", argv[0]);
         return 2;
@@ -1720,6 +1721,7 @@ int main(int argc, char **argv)
     const char *rpc_host = NULL, *rpc_port = NULL;
     XslTestnetMiningPeers mining_peers;
     int testnet_mining = 0;
+    uint64_t prune = 0;
 #else
     if (argc < 5) {
         fprintf(stderr, "Usage: %s mainnet|testnet|devnet CHAIN_DB BIND_ADDRESS PORT"
@@ -1750,6 +1752,22 @@ int main(int argc, char **argv)
         }
         if (!strcmp(argv[i], "--seed-mode")) {
             seed_mode = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--prune")) {
+            const char *text = i + 1 < argc ? argv[++i] : "";
+            errno = 0;
+            uintmax_t n = strtoumax(text, NULL, 10);
+            if (!*text || strspn(text, "0123456789") != strlen(text) || errno || n > UINT64_MAX) {
+                fputs("--prune requires a block count.\n", stderr);
+                return 2;
+            }
+            if (n < 288) {
+                fprintf(stderr, "--prune %" PRIuMAX " is too small: must be >= 288 blocks "
+                                "(deeper reorgs would be impossible)\n", n);
+                return 2;
+            }
+            prune = (uint64_t)n;
             continue;
         }
         if (!strcmp(argv[i], "--max-inbound")) {
@@ -1865,6 +1883,11 @@ int main(int argc, char **argv)
     }
 
 #ifdef XSL_FOLLOW_ENABLED
+    if (prune && txindex) {
+        fputs("--txindex cannot be combined with --prune (pruned nodes discard historical block bodies "
+              "needed by get_tx)\n", stderr);
+        return 2;
+    }
     if (!configured_inbound && seed_mode) inbound_limit = 256;
     if (no_listen) { inbound_limit = 0; seed_mode = 0; }
     if (testnet_mining) {
@@ -1957,11 +1980,32 @@ int main(int argc, char **argv)
         }
     }
 #endif
+#ifdef XSL_FOLLOW_ENABLED
+    uint64_t below;
+    if (!xsl_store_pruned_below(setup_store, &below) ||
+        (txindex && below)) {
+        fputs("Cannot enable --txindex on a pruned database.\n", stderr);
+        xsl_store_close(setup_store);
+        return 1;
+    }
+    if (!prune && xsl_store_prune_configure(setup_store, 0) != XSL_STORE_OK) {
+        fputs("Could not disable block pruning.\n", stderr);
+        xsl_store_close(setup_store);
+        return 1;
+    }
+#endif
     if (!xsl_store_txindex_enable(setup_store, txindex)) {
         fputs("Could not configure transaction index.\n", stderr);
         xsl_store_close(setup_store);
         return 1;
     }
+#ifdef XSL_FOLLOW_ENABLED
+    if (prune && xsl_store_prune_configure(setup_store, prune) != XSL_STORE_OK) {
+        fputs("Could not configure block pruning.\n", stderr);
+        xsl_store_close(setup_store);
+        return 1;
+    }
+#endif
     xsl_store_close(setup_store);
     int listener = listen_on(argv[3], argv[4]);
     if (listener < 0) {

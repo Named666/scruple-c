@@ -50,17 +50,15 @@ unimplemented. Schema v7 adds `addr_utxo`, keyed by
 `address_hash || encoded_outpoint`; it is backfilled from the live UTXO set and
 maintained on block connect and disconnect. `xsl_store_address_utxos` exposes
 bounded address queries. These match the core roles of Rust's
-`SEEN_ADDRS_TABLE` and `ADDR_UTXOS_TABLE`. A future pruning implementation
-must preserve both indexes.
+`SEEN_ADDRS_TABLE` and `ADDR_UTXOS_TABLE`. Pruning preserves both indexes.
 
 Schema v8 adds an optional persistent `tx_index` keyed by transaction ID. The
 `./nob serve` command accepts `--txindex`; enabling it rebuilds the index from
 all active block bodies in the same database transaction, and block connect
 and disconnect update it atomically. Omitting `--txindex` disables and clears
 the index. `xsl_store_tx_location` returns the active-chain height and
-transaction position. Pruning is not implemented yet, so the Rust restriction
-that txindex and pruning cannot be combined is not applicable until pruning is
-added.
+transaction position. Transaction indexing cannot be combined with pruning
+or enabled on an already-pruned database.
 
 Heights and amounts are encoded as blobs, not restricted to the SQLite signed integer range.
 
@@ -104,7 +102,33 @@ selection keeps its separate tie rules.
 
 The unit fixture tests a committed invalid body and a healthy competing path
 through reopen. Devnet interop tests that a verifier outage leaves the signed
-block eligible for retry. This slice does not implement peer bans, pruning,
-transaction indexing, address-to-UTXO queries, seen-address wallet recovery,
-or the legacy Rust `blocks.dat` migration. This is a store and
+block eligible for retry. Peer bans and legacy Rust `blocks.dat` migration remain separate work. This is a store and
 integration probe, not a standalone node daemon.
+### Pruned storage
+
+Start the node with `--prune N` to retain the most recent N active block
+bodies and matching undo rows (minimum 288). This permanently discards
+older body and undo data from this database; keep an archival copy if you
+need it. The chain header, work, genesis, UTXOs and historical seen-address
+index are retained. Disk pages may be reused by SQLite without immediately
+shrinking the database file. Losing fork experiments do not move the
+pruning boundary, and reorgs needing discarded undo are refused.
+
+Restarting without `--prune` stops future pruning, not past pruning. The
+durable boundary is visible as `info.pruned_below_height`; `get_headers`
+serves old headers with null body metadata and `get_block` by height
+identifies pruned bodies. `address_history` scans retained blocks;
+`seen_addresses` and `utxos` still include the durable indexes. To regain
+full history or enable `--txindex`, sync into a fresh archival database.
+
+A small storage probe is part of the regular devnet suite. The longer
+threshold check generates genuine proof-bearing devnet blocks with pinned
+Rust, exercises an injected pruning write failure, and compares both RPC
+implementations at the CLI's real 288-block boundary:
+
+```sh
+cp tests/p2p/rust_prune_fixture.rs upstream/examples/c_prune_fixture.rs
+cargo build --manifest-path upstream/Cargo.toml --locked --release -p scruple --example c_prune_fixture
+python3 tests/p2p/prune_rpc_roundtrip.py upstream/target/release/scruple \
+  build/scruple-c-node build/scruple-c-sync upstream/target/release/examples/c_prune_fixture
+```
