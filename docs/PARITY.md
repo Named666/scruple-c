@@ -4,8 +4,9 @@
 
 **Release parity target:** Scruple Rust `v0.0.6`, commit
 `153f59f5d04aca57f52b8c549892c8d08be22210` (2026-12-09). Use this immutable
-revision for reproducible parity fixtures and release gates. At audit start, upstream `master` was observed at
-`7129a6406dcb6ca9a7a28adaac98c83ef7188ac6`, newer than the release target.
+revision for reproducible parity fixtures and release gates. On 2026-12-11,
+upstream `master` was checked at `7129a6406dcb6ca9a7a28adaac98c83ef7188ac6`,
+newer than the release target.
 That moving branch is a forward-port watch, not the parity gate. Recheck it
 when starting a new audit and record the exact observed SHA; do not silently
 move release fixtures. The protocol spec remains the source for intended
