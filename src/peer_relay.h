@@ -32,6 +32,8 @@ size_t xsl_relay_report(XslPeerReport *, size_t cap);
 /* Only actual outbound connections are named. A targeted queue insertion
  * does not write the socket or prove the peer adopted the block. */
 void xsl_relay_set_endpoint(XslRelayPeer *, const XslNumericPeer *);
+void xsl_relay_mark_community(XslRelayPeer *);
+size_t xsl_relay_community(XslNumericPeer rows[XSL_FOLLOW_MAX]);
 int xsl_relay_endpoint_ready(const XslNumericPeer *);
 int xsl_relay_tip_to(const XslNumericPeer *, const XslIndexedHeader *);
 int xsl_relay_has_hello(void);
@@ -51,6 +53,8 @@ void xsl_relay_download_from(XslRelayPeer *, const XslIndexedHeader *);
 int xsl_relay_claim(XslRelayPeer *, const XslHash, int64_t now, int64_t expires);
 void xsl_relay_release(XslRelayPeer *);
 int xsl_relay_inflight(const XslRelayPeer *, int64_t now);
+/* Prevent new body claims if the current session has no live claim. */
+int xsl_relay_retire_idle(XslRelayPeer *, int64_t now);
 /* Drains the wake indicator and takes up to the requested number of IDs. */
 size_t xsl_relay_take(XslRelayPeer *, XslHash *, size_t capacity);
 /* Callback after durable commit. A peer is eligible only after HELLO and

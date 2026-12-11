@@ -119,6 +119,12 @@ int xsl_follow_seed_retire(XslFollowLink *p, int64_t now)
     return retire;
 }
 
+int xsl_follow_community(const XslFollowLink *p)
+{
+    /* The session owner pins its assignment until it closes its socket. */
+    return p && !p->dns_seed;
+}
+
 void xsl_follow_hello(XslFollowLink *p)
 {
     if (!p) return;
