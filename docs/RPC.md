@@ -17,6 +17,17 @@ creates or rotates `.cookie` beside the chain database, with 0600 permissions.
 The server rejects unsafe existing cookie files instead of replacing them.
 As in Rust, the cookie is private and not printed or returned in RPC output.
 
+A node can keep a stable loopback credential across restarts: set
+`SCRUPLE_RPC_TOKEN` or pass `--rpc-token` (which takes precedence). Both
+accept 32–512 printable, non-whitespace ASCII characters or a token file.
+Prefer a token file to an inline argument, which may appear in shell history
+or process listings. C only reads a regular, non-symlink token file owned by
+the effective user with mode 0600. Keep it separate from the chain directory
+if desired. The active credential is atomically published in the standard
+`.cookie` for stock Rust RPC clients. Omit the option and unset the
+environment variable to return to a fresh token on every startup.
+Non-loopback RPC and extra cookie output paths are not supported yet.
+
 Send a JSON request such as `{"method":"info"}` in an HTTP POST, using either
 `X-Scruple-Cookie: <token>` or HTTP Basic auth with `__cookie__:<token>`.
 `params` is optional and may be a JSON object or null. The wire format follows

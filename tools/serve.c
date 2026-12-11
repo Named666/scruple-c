@@ -1967,7 +1967,7 @@ static int node_option_arity(const char *key)
 {
     static const char *const flags[] = {"--no-listen", "--no-dns-seeds", "--seed-mode", "--txindex"};
     static const char *const one[] = {"--network", "--data-dir", "--p2p", "--rpc", "--peer",
-        "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune"};
+        "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune", "--rpc-token"};
     for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i)
         if (!strcmp(key, flags[i])) return 0;
     for (size_t i = 0; i < sizeof one / sizeof one[0]; ++i)
@@ -2076,7 +2076,8 @@ int main(int argc, char **argv)
     int no_dns_seeds = 0, no_listen = 0, configured_inbound = 0;
     XslHash mining_payout;
     unsigned mining_blocks = 0;
-    const char *rpc_host = NULL, *rpc_port = NULL;
+    const char *rpc_host = NULL, *rpc_port = NULL, *rpc_token_arg = NULL;
+    char rpc_token[XSL_RPC_TOKEN_MAX + 1] = {0};
     XslTestnetMiningPeers mining_peers;
     int testnet_mining = 0;
     uint64_t prune = 0;
@@ -2158,6 +2159,14 @@ int main(int argc, char **argv)
             }
             inbound_limit = n > INBOUND_MAX ? INBOUND_MAX : (size_t)n;
             configured_inbound = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--rpc-token")) {
+            if (rpc_token_arg || i + 1 == argc || !strncmp(argv[i + 1], "--", 2)) {
+                fputs("--rpc-token requires a single token or private token file.\n", stderr);
+                return 2;
+            }
+            rpc_token_arg = argv[++i];
             continue;
         }
         if (!strcmp(argv[i], "--rpc")) {
@@ -2266,6 +2275,17 @@ int main(int argc, char **argv)
         rpc_host = "127.0.0.1";
         rpc_port = net == XSL_DEVNET ? "18332" : "28332";
     }
+    int inline_rpc_token = 0;
+    if ((rpc_token_arg && !rpc_host) ||
+        (rpc_host && !xsl_rpc_resolve_token(rpc_token_arg, getenv("SCRUPLE_RPC_TOKEN"),
+                                           rpc_token, &inline_rpc_token))) {
+        fputs("Invalid static RPC credential: provide 32–512 printable non-whitespace ASCII characters, "
+              "or a private mode-0600 token file owned by this user.\n", stderr);
+        return 2;
+    }
+    if (inline_rpc_token)
+        fputs("[warn] Inline --rpc-token may be visible in process listings or shell history; "
+              "prefer a private token file or SCRUPLE_RPC_TOKEN.\n", stderr);
     if (prune && txindex) {
         fputs("--txindex cannot be combined with --prune (pruned nodes discard historical block bodies "
               "needed by get_tx)\n", stderr);
@@ -2495,7 +2515,8 @@ int main(int argc, char **argv)
         char bound[6];
         rpc = xsl_rpc_start(net, database, rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
                             rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history,
-                            rpc_add_peer, &outbound, bound);
+                            rpc_add_peer, &outbound, rpc_token, bound);
+        xsl_rpc_clear_token(rpc_token);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
             rpc_failed = 1;
