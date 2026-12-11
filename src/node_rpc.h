@@ -30,13 +30,20 @@ typedef size_t (*XslRpcTemplate)(XslNetwork, XslStore *, const XslIndexedHeader 
                                  uint64_t, uint8_t, const XslHash, uint8_t *,
                                  XslHeaderContext *, uint64_t *future_min);
 
-/* Bind only literal loopback. Port zero is supported. A fresh private cookie
+enum { XSL_RPC_TOKEN_MAX = 512 };
+/* Resolve CLI first, then env. Empty env means no static token. A file
+ * must be a private regular file owned by this process's effective user. */
+int xsl_rpc_resolve_token(const char *cli, const char *env,
+                          char token[XSL_RPC_TOKEN_MAX + 1], int *inline_cli);
+void xsl_rpc_clear_token(char token[XSL_RPC_TOKEN_MAX + 1]);
+
+/* Bind only literal loopback. Port zero is supported. A private cookie
  * is atomically published before accepting requests. The worker owns its
  * SQLite handle and invokes read_pool within a committed read snapshot. */
 XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const char *port,
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcReadProofs, XslRpcSubmitTx,
                       XslRpcSubmitBlock, XslRpcSubmitBump, XslRpcTemplate, XslRpcSeenPool, XslRpcPoolHistory,
-                      XslRpcAddPeer, void *peer_context, char bound_port[6]);
+                      XslRpcAddPeer, void *peer_context, const char *static_token, char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 
 #endif

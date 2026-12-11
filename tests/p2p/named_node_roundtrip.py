@@ -14,9 +14,9 @@ from sync_roundtrip import node, rpc, wait_peer
 
 
 @contextmanager
-def launched(binary, args, log):
+def launched(binary, args, log, env=None):
     with log.open("w") as dst:
-        proc = subprocess.Popen([binary, "node", *args], stdout=dst, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen([binary, "node", *args], stdout=dst, stderr=subprocess.STDOUT, env=env)
         try:
             port = rpc_address(log)
             assert proc.poll() is None, log.read_text()

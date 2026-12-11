@@ -159,7 +159,8 @@ same bounded outbound slots as `--sync-peer`. Named defaults follow Rust for
 P2P and RPC ports on these two networks; use `--p2p 127.0.0.1:0 --rpc
 127.0.0.1:0 --no-dns-seeds` for isolated tests. Explicit `--no-listen`
 without a P2P override binds an ephemeral loopback socket but refuses incoming
-sessions. Mainnet, static RPC tokens and non-loopback RPC remain unsupported.
+sessions. See [RPC authentication](RPC.md) for optional static credentials.
+Mainnet and non-loopback RPC remain unsupported.
 
 
 Build with the same native RandomX, SQIsign and SQLite inputs as the sync

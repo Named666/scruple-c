@@ -64,7 +64,7 @@ struct XslRpc {
     pthread_cond_t mine_ready;
     RpcMineJob mine_job;
     int mine_stopping, mine_started;
-    char token[TOKEN_LEN + 1];
+    char token[XSL_RPC_TOKEN_MAX + 1];
 };
 
 typedef struct {
@@ -211,9 +211,9 @@ static char *trim(char *s)
 
 static int auth_equal(const char *s, size_t n, const char *token)
 {
-    if (n != TOKEN_LEN) return 0;
+    if (n != strlen(token)) return 0;
     unsigned different = 0;
-    for (size_t i = 0; i < TOKEN_LEN; ++i)
+    for (size_t i = 0; i < n; ++i)
         different |= (unsigned char)s[i] ^ (unsigned char)token[i];
     return !different;
 }
@@ -1964,57 +1964,179 @@ static void *serve(void *opaque)
     return NULL;
 }
 
+static int token_space(unsigned char c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+static int valid_token(const char *token, size_t n)
+{
+    if (n < 32 || n > XSL_RPC_TOKEN_MAX) return 0;
+    for (size_t i = 0; i < n; ++i)
+        if ((unsigned char)token[i] < 0x21 || (unsigned char)token[i] > 0x7e) return 0;
+    return 1;
+}
+
+static void clear_bytes(void *data, size_t n)
+{
+    volatile unsigned char *p = data;
+    while (n--) *p++ = 0;
+}
+
+void xsl_rpc_clear_token(char token[XSL_RPC_TOKEN_MAX + 1])
+{
+    clear_bytes(token, XSL_RPC_TOKEN_MAX + 1);
+}
+
+static int path_like(const char *text)
+{
+    size_t n = strlen(text);
+    if (!strncmp(text, "./", 2) || !strncmp(text, "../", 3) ||
+        !strncmp(text, "~/", 2) || !strcmp(text, "~") || strchr(text, '\\') ||
+        (n && text[n - 1] == '/')) return 1;
+    if (!strchr(text, '/')) return 0;
+    static const char base64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+    return n < 32 || strspn(text, base64) != n;
+}
+
+static int private_file(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    if (fd >= 0 && (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+                   st.st_uid != geteuid() || (st.st_mode & 0777) != 0600)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int read_bounded(int fd, char *data, size_t capacity, size_t *length)
+{
+    size_t n = 0;
+    while (n < capacity) {
+        ssize_t got = read(fd, data + n, capacity - n);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) return 0;
+        if (!got) { *length = n; return 1; }
+        n += (size_t)got;
+    }
+    return 0;
+}
+
+int xsl_rpc_resolve_token(const char *cli, const char *env,
+                          char token[XSL_RPC_TOKEN_MAX + 1], int *inline_cli)
+{
+    token[0] = 0;
+    *inline_cli = 0;
+    const char *raw = cli ? cli : env;
+    if (!raw) return 1;
+    while (token_space((unsigned char)*raw)) ++raw;
+    size_t len = strlen(raw);
+    while (len && token_space((unsigned char)raw[len - 1])) --len;
+    if (!len) return !cli;
+    char candidate[4096];
+    if (len >= sizeof candidate) return 0;
+    memcpy(candidate, raw, len);
+    candidate[len] = 0;
+    struct stat st;
+    int seen = lstat(candidate, &st) == 0;
+    int ok = 0;
+    if (seen) {
+        int fd = private_file(candidate);
+        if (fd >= 0) {
+            char buffer[4096];
+            size_t n = 0;
+            ok = read_bounded(fd, buffer, sizeof buffer, &n);
+            if (close(fd) != 0) ok = 0;
+            size_t first = 0;
+            while (first < n && token_space((unsigned char)buffer[first])) ++first;
+            while (n > first && token_space((unsigned char)buffer[n - 1])) --n;
+            ok = ok && valid_token(buffer + first, n - first);
+            if (ok) {
+                memcpy(token, buffer + first, n - first);
+                token[n - first] = 0;
+            }
+            clear_bytes(buffer, sizeof buffer);
+        }
+    } else if ((errno == ENOENT || errno == ENAMETOOLONG) &&
+               !path_like(candidate) && valid_token(candidate, len)) {
+        /* Inline printable tokens may be longer than NAME_MAX. */
+        memcpy(token, candidate, len + 1);
+        *inline_cli = cli != NULL;
+        ok = 1;
+    }
+    clear_bytes(candidate, sizeof candidate);
+    return ok;
+}
+
 static int existing_cookie(const char *path)
 {
     struct stat st;
     if (lstat(path, &st) != 0) return errno == ENOENT;
-    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_size != TOKEN_LEN + 1 ||
-        (st.st_mode & 0777) != 0600) return 0;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = private_file(path);
     if (fd < 0) return 0;
-    char buf[TOKEN_LEN + 1];
-    ssize_t n = read(fd, buf, sizeof buf);
-    close(fd);
-    return n == (ssize_t)sizeof buf && buf[TOKEN_LEN] == '\n' &&
-           strspn(buf, "0123456789abcdef") == TOKEN_LEN;
+    char buf[XSL_RPC_TOKEN_MAX + 2];
+    size_t n = 0;
+    int ok = read_bounded(fd, buf, sizeof buf, &n);
+    if (close(fd) != 0) ok = 0;
+    ok = ok && n > 0 && buf[n - 1] == '\n' && valid_token(buf, n - 1);
+    clear_bytes(buf, sizeof buf);
+    return ok;
 }
 
-static int cookie(XslRpc *rpc, const char *path)
+static int cookie(XslRpc *rpc, const char *path, const char *static_token)
 {
     if (!existing_cookie(path)) return 0;
-    uint8_t entropy[32];
-    FILE *source = fopen("/dev/urandom", "rb");
-    if (!source) return 0;
-    int ok = fread(entropy, 1, sizeof entropy, source) == sizeof entropy;
-    fclose(source);
-    if (!ok) return 0;
-    hexstr(entropy, sizeof entropy, rpc->token);
-    char wire[TOKEN_LEN + 1];
-    memcpy(wire, rpc->token, TOKEN_LEN);
-    wire[TOKEN_LEN] = '\n';
+    int ok;
+    if (static_token && *static_token) {
+        size_t len = strlen(static_token);
+        if (!valid_token(static_token, len)) return 0;
+        memcpy(rpc->token, static_token, len + 1);
+    } else {
+        uint8_t entropy[32];
+        FILE *source = fopen("/dev/urandom", "rb");
+        if (!source) return 0;
+        ok = fread(entropy, 1, sizeof entropy, source) == sizeof entropy;
+        fclose(source);
+        if (ok) hexstr(entropy, sizeof entropy, rpc->token);
+        clear_bytes(entropy, sizeof entropy);
+        if (!ok) return 0;
+    }
+    char wire[XSL_RPC_TOKEN_MAX + 1];
+    size_t wire_len = strlen(rpc->token) + 1;
+    memcpy(wire, rpc->token, wire_len - 1);
+    wire[wire_len - 1] = '\n';
     const char suffix[] = ".tmp.XXXXXX";
     size_t n = strlen(path);
-    if (n > SIZE_MAX - sizeof suffix) return 0;
+    if (n > SIZE_MAX - sizeof suffix) {
+        clear_bytes(wire, sizeof wire);
+        return 0;
+    }
     char *temp = malloc(n + sizeof suffix);
-    if (!temp) return 0;
+    if (!temp) {
+        clear_bytes(wire, sizeof wire);
+        return 0;
+    }
     memcpy(temp, path, n);
     memcpy(temp + n, suffix, sizeof suffix);
     int fd = mkstemp(temp);
     ok = 0;
     if (fd >= 0) {
         size_t done = 0;
-        while (done < sizeof wire) {
-            ssize_t wrote = write(fd, wire + done, sizeof wire - done);
+        while (done < wire_len) {
+            ssize_t wrote = write(fd, wire + done, wire_len - done);
             if (wrote < 0 && errno == EINTR) continue;
             if (wrote <= 0) break;
             done += (size_t)wrote;
         }
-        ok = done == sizeof wire && fchmod(fd, S_IRUSR | S_IWUSR) == 0 && fsync(fd) == 0;
+        ok = done == wire_len && fchmod(fd, S_IRUSR | S_IWUSR) == 0 && fsync(fd) == 0;
         if (close(fd) != 0) ok = 0;
         if (ok) ok = rename(temp, path) == 0;
         if (!ok) (void)unlink(temp);
     }
     free(temp);
+    clear_bytes(wire, sizeof wire);
     return ok;
 }
 
@@ -2061,6 +2183,7 @@ static void dispose(XslRpc *rpc)
     pthread_cond_destroy(&rpc->mine_ready);
     pthread_mutex_destroy(&rpc->mine_lock);
     xsl_proof_destroy(rpc->block_proof);
+    xsl_rpc_clear_token(rpc->token);
     free(rpc);
 }
 
@@ -2083,7 +2206,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
                       XslRpcSubmitTx submit_tx, XslRpcSubmitBlock submit_block, XslRpcSubmitBump submit_bump,
                       XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool,
                       XslRpcPoolHistory pool_history, XslRpcAddPeer add_peer_callback,
-                      void *peer_context, char bound[6])
+                      void *peer_context, const char *static_token, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -2114,7 +2237,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
         nonblock(rpc->wake[0]) && nonblock(rpc->wake[1]) &&
         xsl_store_open(database, net, &rpc->store) == XSL_STORE_OK &&
         xsl_store_open(database, net, &rpc->mine_store) == XSL_STORE_OK &&
-        cookie(rpc, path) && pthread_create(&rpc->mine_thread, NULL, serve_mining, rpc) == 0;
+        cookie(rpc, path, static_token) && pthread_create(&rpc->mine_thread, NULL, serve_mining, rpc) == 0;
     free(path);
     if (started) {
         rpc->mine_started = 1;
