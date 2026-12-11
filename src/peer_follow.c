@@ -18,8 +18,9 @@ typedef struct XslFollowLink {
     XslFollow *manager;
     XslFollowPeer address;
     pthread_t worker;
-    int socket, dns_seed, hello, retire, parked;
+    int socket, dns_seed, hello, retire, parked, seed_idle;
     int64_t connected_ms;
+    long connected_subms_ns;
 } Connection;
 
 struct XslFollow {
@@ -88,19 +89,35 @@ static int duplicate_socket(const XslFollow *m, int fd)
 enum { SEED_GRACE_SECONDS = 12, SEED_COMMUNITY_MIN = 4,
        SEED_MIN_AGE_MS = 20000, SEED_RETIRE_PERIOD_MS = 5000 };
 
+static int idle_seed(const Connection *p, int64_t now)
+{
+    return p->dns_seed && p->hello && p->seed_idle && !p->retire &&
+           p->connected_ms >= 0 && now >= p->connected_ms &&
+           now - p->connected_ms >= SEED_MIN_AGE_MS;
+}
+
 static int retirement_due_locked(XslFollowLink *p, int64_t now)
 {
     XslFollow *m = p->manager;
-    return !m->stop && p->hello && !p->retire && p->connected_ms >= 0 &&
-           now - p->connected_ms >= SEED_MIN_AGE_MS && now >= m->next_retire_ms &&
-           m->community_online >= SEED_COMMUNITY_MIN;
+    if (m->stop || now < m->next_retire_ms ||
+        m->community_online < SEED_COMMUNITY_MIN || !idle_seed(p, now)) return 0;
+    Connection *oldest = NULL;
+    for (size_t i = 0; i < m->started; ++i) {
+        Connection *other = &m->peers[i];
+        if (!idle_seed(other, now)) continue;
+        if (!oldest || other->connected_ms < oldest->connected_ms ||
+            (other->connected_ms == oldest->connected_ms &&
+             other->connected_subms_ns < oldest->connected_subms_ns)) oldest = other;
+    }
+    return oldest == p;
 }
 
-int xsl_follow_seed_due(XslFollowLink *p, int64_t now)
+int xsl_follow_seed_due(XslFollowLink *p, int64_t now, int idle)
 {
     if (!p || !p->dns_seed) return 0;
     XslFollow *m = p->manager;
     pthread_mutex_lock(&m->lock);
+    p->seed_idle = idle;
     int due = retirement_due_locked(p, now);
     pthread_mutex_unlock(&m->lock);
     return due;
@@ -165,6 +182,7 @@ static void *follow(void *arg)
         struct timespec connected;
         p->connected_ms = clock_gettime(CLOCK_MONOTONIC, &connected) == 0 ?
             (int64_t)connected.tv_sec * 1000 + connected.tv_nsec / 1000000 : -1;
+        p->connected_subms_ns = p->connected_ms >= 0 ? connected.tv_nsec % 1000000 : 0;
         p->socket = fd;
         pthread_mutex_unlock(&m->lock);
         int negotiated = fd >= 0 && m->session(fd, host, port, p, m->context);
@@ -173,6 +191,7 @@ static void *follow(void *arg)
             --m->community_online == SEED_COMMUNITY_MIN - 1)
             pthread_cond_broadcast(&m->changed);
         p->hello = 0;
+        p->seed_idle = 0;
         p->socket = -1;
         if (fd >= 0) close(fd);
         if (m->stop) break;

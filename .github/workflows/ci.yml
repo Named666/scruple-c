@@ -93,6 +93,8 @@ jobs:
           SQLITE_INCLUDE_DIR="$PWD/sqlite-amalgamation-3530200" SQLITE_LIBRARY="$PWD/libsqlite3.a" RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob node
           python3 tests/p2p/follow_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
           python3 tests/p2p/repair_roundtrip.py upstream/target/release/scruple build/scruple-c-node
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -pthread tests/p2p/seed_order_test.c -o build/seed-order-test
+          build/seed-order-test
           python3 tests/p2p/seed_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-sync
           cc -std=c99 -pedantic -Wall -Wextra -Werror -pthread -Isrc tests/p2p/relay_queue.c src/peer_relay.c build/libscruple.a -o build/relay-queue-test
           build/relay-queue-test
