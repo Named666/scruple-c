@@ -1,4 +1,5 @@
 """Run the gated C daemon miner on an isolated two-peer Rust testnet."""
+import json
 from pathlib import Path
 import re
 import socket
@@ -80,6 +81,17 @@ def main(rust, binary):
                         block = rpc(port, cookie, "get_block", height=1, verbose=True)
                         assert block["hash"] == block_id and block["tx_count"] == 1
                         assert disk_utxos(db) == rust_utxo_set(port, cookie, [block])
+                    verifier = Path(__file__).resolve().parents[2] / "tools/verify_testnet_block.py"
+                    verification = [
+                        sys.executable, str(verifier), "--port", str(oport),
+                        "--cookie-file", str(odir / ".cookie"), "--height", "1", "--hash",
+                    ]
+                    proof = subprocess.check_output([*verification, block_id], text=True)
+                    assert json.loads(proof) == {"network": "testnet", "height": 1,
+                                                 "active_hash": block_id}
+                    wrong_hash = "00" * 32
+                    rejected = subprocess.run([*verification, wrong_hash], text=True, capture_output=True)
+                    assert rejected.returncode == 1 and not rejected.stdout
                     assert log.read_text().count("Mined testnet block ") == 1
                     assert f"port {p2p_port} connected." not in log.read_text()
                     assert proc.poll() is None

@@ -19,7 +19,9 @@ The base C build requires a C compiler and `ar`, not Cargo. The optional proof a
 Implemented: strict wire decoding of headers, transactions, authorization structures, and blocks; canonical header/varint encoding; transaction IDs, witness IDs, header IDs, and dual Merkle commitments; UTXO-bound spend sighashes; deterministic genesis blocks and epoch-zero seeds for all three networks; compact targets, work, LWMA, and RandomX epoch selection. The optional RandomX adapter also verifies headers against an explicit header index, including the branch's expected target and epoch seed.
 
 A [devnet mining walkthrough](docs/MINING.md) runs the C99 nonce miner against
-a local Rust node and verifies accepted blocks and a confirmed spend.
+a local Rust node and verifies accepted blocks and a confirmed spend. The
+[standalone testnet runbook](docs/MINING.md#operate-a-standalone-c-miner-on-testnet)
+uses the C daemon miner and independently checks the active block by height.
 
 The C block-body validator stages reversible UTXO changes against a supplied
 parent snapshot. It fails closed on spends without a verifier. The [optional native backend](docs/CRYPTO.md)
