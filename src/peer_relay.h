@@ -1,7 +1,7 @@
 #ifndef SCRUPLE_PEER_RELAY_H
 #define SCRUPLE_PEER_RELAY_H
 
-#include "peer_sync.h"
+#include "peer_follow.h"
 #include "p2p_wire.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -48,13 +48,17 @@ void xsl_relay_download_from(XslRelayPeer *, const XslIndexedHeader *);
 /* One live claim per hash across all active sessions. */
 int xsl_relay_claim(XslRelayPeer *, const XslHash, int64_t now, int64_t expires);
 void xsl_relay_release(XslRelayPeer *);
+int xsl_relay_inflight(const XslRelayPeer *, int64_t now);
 /* Drains the wake indicator and takes up to the requested number of IDs. */
 size_t xsl_relay_take(XslRelayPeer *, XslHash *, size_t capacity);
 /* Callback after durable commit. A peer is eligible only after HELLO and
  * when the tip is at most 16 blocks ahead, as in the Rust reference. */
 void xsl_relay_tip(uint64_t origin, const XslIndexedHeader *);
 
-enum { XSL_RELAY_INBOUND_MAX = 128, XSL_RELAY_QUEUE = 8, XSL_RELAY_TX_QUEUE = 8 };
+enum { XSL_INBOUND_DEFAULT = 128, XSL_RELAY_INBOUND_MAX = 1024,
+       XSL_RELAY_DRAIN_MAX = 8,
+       XSL_RELAY_SESSION_MAX = XSL_RELAY_INBOUND_MAX + XSL_RELAY_DRAIN_MAX + XSL_FOLLOW_MAX,
+       XSL_RELAY_QUEUE = 8, XSL_RELAY_TX_QUEUE = 8 };
 typedef struct { uint8_t kind; uint8_t *bytes; size_t len; } XslRelayTx;
 size_t xsl_relay_take_txs(XslRelayPeer *, XslRelayTx *, size_t capacity);
 void xsl_relay_tx_free(XslRelayTx *);

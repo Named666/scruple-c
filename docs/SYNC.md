@@ -182,6 +182,16 @@ serving limits apply. Header replies use one SQLite read snapshot, and block
 lookup searches active and side storage in one query, so a concurrent chain
 change cannot mix parts of two committed views within a reply.
 
+The daemon accepts `--max-inbound COUNT` (default 128, clamped to 1024;
+non-loopback addresses are capped at four sessions each). `--no-listen`
+or a zero limit rejects inbound sessions and suppresses the outbound
+HELLO advertisement, even if an external address is configured. With
+`--seed-mode`, the default is 256. At capacity, it makes space for newcomers
+by favoring eviction of peers neither syncing nor served a recent sync response, then peers
+that already received a peer list, then peers sharing an IP, then older
+sessions. The ordinary policy never rotates at limits below sixteen.
+Proactive idle rotation and seed-slot graduation are not yet implemented.
+
 Each active outbound endpoint has one persistent session; it negotiates
 HELLO, requests headers, and downloads missing bodies on that same socket.
 After catch-up it stays connected and receives live block and transaction
