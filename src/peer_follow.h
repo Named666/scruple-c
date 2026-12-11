@@ -15,6 +15,9 @@ typedef int (*XslFollowSession)(int fd, const char *host, const char *port,
                                 XslFollowLink *, void *context);
 /* A callback marks a validated HELLO once, before entering the session loop. */
 void xsl_follow_hello(XslFollowLink *);
+/* Only the session owner may ask to retire, and only with no pending sync. */
+int xsl_follow_seed_due(XslFollowLink *, int64_t now);
+int xsl_follow_seed_retire(XslFollowLink *, int64_t now);
 XslFollow *xsl_follow_start(const XslFollowPeer *explicit_peers, size_t explicit_count,
                            const XslFollowPeer *seeds, size_t seed_count,
                            XslFollowSession, void *context);
