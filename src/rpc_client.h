@@ -35,6 +35,17 @@ XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *, XslRpcReadMethod, uin
 XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *, const char *hex,
                                          const char *expected_txid, uint64_t expected_fee,
                                          int fast_fluff);
+/* One caller-owned, fixed credential across the lookup/submit sequence.
+ * A replacement node cannot silently inherit a new cookie from disk. The
+ * caller still trusts this local endpoint, and must not share its cookie
+ * with nodes on other networks. The client configuration is borrowed. */
+typedef struct XslRpcPin XslRpcPin;
+XslRpcCallResult xsl_rpc_pin(const XslRpcClient *, XslRpcPin **);
+void xsl_rpc_unpin(XslRpcPin *);
+XslRpcCallResult xsl_rpc_pinned_read(const XslRpcPin *, XslRpcReadMethod, uint64_t,
+                                   const char *const [], size_t, XslRpcAnswer *);
+XslRpcCallResult xsl_rpc_pinned_submit(const XslRpcPin *, const char *, const char *,
+                                     uint64_t, int);
 void xsl_rpc_answer_free(XslRpcAnswer *);
 const char *xsl_rpc_call_error(XslRpcCallResult);
 int xsl_rpc_client_hash(const char *);

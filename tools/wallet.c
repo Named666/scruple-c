@@ -6,6 +6,8 @@
 #include "wallet_create.h"
 #include "wallet_append.h"
 #include "wallet_rescan.h"
+#include "wallet_send_devnet.h"
+#include "wallet_document.h"
 #include "wallet_scan.h"
 #include "wallet_entropy.h"
 #include <openssl/rand.h>
@@ -420,6 +422,95 @@ usage:
     return 2;
 }
 
+#ifdef XSL_WALLET_ENABLE_WRITE
+static int natural(const char *text, size_t n, uint64_t *out)
+{
+    uint64_t v = 0;
+    if (!n) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned d = (unsigned char)text[i] - '0';
+        if (d > 9 || v > (UINT64_MAX - d) / 10) return 0;
+        v = v * 10 + d;
+    }
+    *out = v;
+    return 1;
+}
+
+static int outpoint(const char *s, XslOutPoint *out)
+{
+    const char *a = strchr(s, ':');
+    const char *b = a ? strchr(a + 1, ':') : NULL;
+    uint64_t h, t, o;
+    if (!a || !b || !natural(s, (size_t)(a - s), &h) ||
+        !natural(a + 1, (size_t)(b - a - 1), &t) || !natural(b + 1, strlen(b + 1), &o) ||
+        t > UINT32_MAX || o > UINT32_MAX) return 0;
+    *out = (XslOutPoint){h, (uint32_t)t, (uint32_t)o};
+    return 1;
+}
+
+static int send_devnet(int argc, char **argv)
+{
+    Passphrase pass = {.path = "./wallet.json"};
+    XslRpcClient client = {NULL, NULL, 10000};
+    XslDevnetSpend order = {0};
+    unsigned fields = 0;
+    for (int i = 2; i < argc;) {
+        const char *opt = argv[i++];
+        if (i == argc || !argv[i][0]) goto usage;
+        const char *value = argv[i++];
+        unsigned field;
+        if (!strcmp(opt, "--wallet")) { field = 1; pass.path = value; }
+        else if (!strcmp(opt, "--rpc")) { field = 2; client.loopback = value; }
+        else if (!strcmp(opt, "--cookie")) { field = 4; client.cookie_path = value; }
+        else if (!strcmp(opt, "--coin") && outpoint(value, &order.point)) field = 8;
+        else if (!strcmp(opt, "--coin-txid") && strlen(value) == 64 &&
+                 xsl_wallet_unhex(value, 64, order.creating_txid)) field = 16;
+        else if (!strcmp(opt, "--from")) { field = 32; order.from = value; }
+        else if (!strcmp(opt, "--to")) { field = 64; order.to = value; }
+        else if (!strcmp(opt, "--amount-grains") && natural(value, strlen(value), &order.amount)) field = 128;
+        else if (!strcmp(opt, "--fee-grains") && natural(value, strlen(value), &order.fee)) field = 256;
+        else goto usage;
+        if (fields & field) goto usage;
+        fields |= field;
+    }
+    if ((fields & 510) != 510) goto usage;
+    XslDevnetSendReceipt receipt;
+    XslDevnetSendStatus status = xsl_wallet_send_devnet(pass.path, read_passphrase, &pass,
+                                                      &client, &order, &receipt);
+    xsl_wallet_crypto_wipe(pass.line, sizeof pass.line);
+    switch (status) {
+    case XSL_DEVNET_SEND_OK:
+        printf("Broadcast devnet transaction: %s (amount=%" PRIu64 " grains, fee=%" PRIu64 " grains)\n",
+               receipt.txid, order.amount, order.fee);
+        return fflush(stdout) ? 1 : 0;
+    case XSL_DEVNET_SEND_INVALID: fputs("error: invalid amount, fee, coin or devnet address\n", stderr); break;
+    case XSL_DEVNET_SEND_AUTH: fputs("error: wallet decryption failed\n", stderr); break;
+    case XSL_DEVNET_SEND_BUSY: fputs("error: wallet lock is busy\n", stderr); break;
+    case XSL_DEVNET_SEND_WALLET: fputs("error: unable to safely read or reserve the wallet\n", stderr); break;
+    case XSL_DEVNET_SEND_OWNER: fputs("error: no unique matching signing key in the wallet\n", stderr); break;
+    case XSL_DEVNET_SEND_RPC: fprintf(stderr, "error: %s\n", xsl_rpc_call_error(receipt.rpc)); break;
+    case XSL_DEVNET_SEND_CHAIN: fputs("error: not devnet, invalid tip, or chain changed during preparation\n", stderr); break;
+    case XSL_DEVNET_SEND_COIN: fputs("error: no matching mature coin with that txid and exact amount plus fee\n", stderr); break;
+    case XSL_DEVNET_SEND_SIGN: fputs("error: transaction signing or policy check failed\n", stderr); break;
+    case XSL_DEVNET_SEND_FROZEN: fputs("error: coin is frozen\n", stderr); break;
+    case XSL_DEVNET_SEND_RESERVED: fputs("error: coin is already reserved\n", stderr); break;
+    case XSL_DEVNET_SEND_SYNC:
+        fprintf(stderr, "error: wallet sync not confirmed; did not submit %s\n", receipt.txid);
+        break;
+    case XSL_DEVNET_SEND_RETAINED:
+        fprintf(stderr, "error: %s; reservation retained for %s\n",
+                xsl_rpc_call_error(receipt.rpc), receipt.txid);
+        break;
+    }
+    return 1;
+usage:
+    fputs("usage: scruple-c-wallet send-devnet [--wallet FILE] --rpc LOOPBACK:PORT --cookie FILE\n"
+          "       --coin HEIGHT:TX:OUT --coin-txid HASH --from DEVNET_ADDRESS --to DEVNET_ADDRESS\n"
+          "       --amount-grains N --fee-grains N\n", stderr);
+    return 2;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     Passphrase pass = {.path = "./wallet.json"};
@@ -430,6 +521,7 @@ int main(int argc, char **argv)
 #ifdef XSL_WALLET_ENABLE_WRITE
     if (!strcmp(argv[1], "new")) return mutate(argc, argv, 0);
     if (!strcmp(argv[1], "recover")) return mutate(argc, argv, 1);
+    if (!strcmp(argv[1], "send-devnet")) return send_devnet(argc, argv);
     if (!strcmp(argv[1], "rescan")) return query_wallet(argc, argv, 1);
 #endif
     if (!strcmp(argv[1], "list")) list = 1;

@@ -6,8 +6,8 @@
 typedef struct {
     XslOutPoint point;
     uint64_t amount;
-    int mature;
-    uint8_t hash[32];
+    int mature, coinbase;
+    uint8_t hash[32], txid[32], version;
 } XslWalletRpcCoin;
 int xsl_wallet_rpc_point(XslJsonView, XslOutPoint *);
 int xsl_wallet_rpc_point_order(const XslOutPoint *, const XslOutPoint *);

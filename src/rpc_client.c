@@ -290,8 +290,40 @@ invalid:
     return NULL;
 }
 
-static XslRpcCallResult exchange(const XslRpcClient *client, const char *body, size_t body_len,
-                                 unsigned char shape, int submitting, XslRpcAnswer *answer)
+struct XslRpcPin {
+    const XslRpcClient *client;
+    char token[COOKIE_MAX + 1];
+};
+
+XslRpcCallResult xsl_rpc_pin(const XslRpcClient *client, XslRpcPin **out)
+{
+    if (!out) return XSL_RPC_CALL_INVALID;
+    *out = NULL;
+    struct sockaddr_storage peer;
+    socklen_t len;
+    if (!client || client->timeout_ms < 1 || client->timeout_ms > 60000 ||
+        !endpoint(client->loopback, &peer, &len)) return XSL_RPC_CALL_INVALID;
+    XslRpcPin *pin = calloc(1, sizeof *pin);
+    if (!pin) return XSL_RPC_CALL_RESPONSE;
+    if (!cookie(client->cookie_path, pin->token)) {
+        xsl_rpc_unpin(pin);
+        return XSL_RPC_CALL_COOKIE;
+    }
+    pin->client = client;
+    *out = pin;
+    return XSL_RPC_CALL_OK;
+}
+
+void xsl_rpc_unpin(XslRpcPin *pin)
+{
+    if (!pin) return;
+    wipe(pin->token, sizeof pin->token);
+    free(pin);
+}
+
+static XslRpcCallResult exchange(const XslRpcClient *client, const XslRpcPin *pin,
+                                 const char *body, size_t body_len, unsigned char shape,
+                                 int submitting, XslRpcAnswer *answer)
 {
     *answer = (XslRpcAnswer){0};
     struct sockaddr_storage peer;
@@ -301,11 +333,11 @@ static XslRpcCallResult exchange(const XslRpcClient *client, const char *body, s
     int attempted = 0;
     char token[COOKIE_MAX + 1] = {0}, header[1024] = {0};
     XslRpcCallResult result = XSL_RPC_CALL_COOKIE;
-    if (!cookie(client->cookie_path, token)) goto done;
+    if (!pin && !cookie(client->cookie_path, token)) goto done;
     int n = snprintf(header, sizeof header,
                      "POST / HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n"
                      "X-Scruple-Cookie: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-                     client->loopback, token, body_len);
+                     client->loopback, pin ? pin->token : token, body_len);
     result = XSL_RPC_CALL_INVALID;
     if (n <= 0 || (size_t)n >= sizeof header) goto done;
     int64_t now = now_ms();
@@ -334,22 +366,23 @@ done:
     return result;
 }
 
-XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *client, XslRpcReadMethod method,
-                                     uint64_t height, const char *const hashes[], size_t count,
-                                     XslRpcAnswer *answer)
+static XslRpcCallResult rpc_read(const XslRpcClient *client, const XslRpcPin *pin, XslRpcReadMethod method,
+                             uint64_t height, const char *const hashes[], size_t count,
+                             XslRpcAnswer *answer)
 {
     *answer = (XslRpcAnswer){0};
     size_t size;
     char *body = request(method, height, hashes, count, &size);
     if (!body) return XSL_RPC_CALL_INVALID;
     unsigned char shape = method == XSL_RPC_READ_INFO || method == XSL_RPC_READ_BLOCK_HEIGHT ? '{' : '[';
-    XslRpcCallResult result = exchange(client, body, size, shape, 0, answer);
+    XslRpcCallResult result = exchange(client, pin, body, size, shape, 0, answer);
     free(body);
     return result;
 }
 
-XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *client, const char *hex,
-                                         const char *expected_txid, uint64_t fee, int fast_fluff)
+static XslRpcCallResult rpc_submit(const XslRpcClient *client, const XslRpcPin *pin,
+                                   const char *hex, const char *expected_txid,
+                                   uint64_t fee, int fast_fluff)
 {
     enum { TX_HEX_MAX = 200000 };
     if (!hex || !xsl_rpc_client_hash(expected_txid) || (fast_fluff != 0 && fast_fluff != 1))
@@ -364,7 +397,7 @@ XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *client, const char
                            hex, fast_fluff ? "true" : "false");
     if (written <= 0 || (size_t)written >= cap) { free(body); return XSL_RPC_CALL_INVALID; }
     XslRpcAnswer answer;
-    XslRpcCallResult result = exchange(client, body, (size_t)written, '{', 1, &answer);
+    XslRpcCallResult result = exchange(client, pin, body, (size_t)written, '{', 1, &answer);
     free(body);
     if (result != XSL_RPC_CALL_OK) return result;
 
@@ -382,6 +415,32 @@ XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *client, const char
                 xsl_json_bool(f[3], &observed_fluff) && observed_fluff == fast_fluff;
     xsl_rpc_answer_free(&answer);
     return exact ? XSL_RPC_CALL_OK : XSL_RPC_CALL_UNCERTAIN;
+}
+
+XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *client, XslRpcReadMethod method,
+                                     uint64_t height, const char *const hashes[], size_t count,
+                                     XslRpcAnswer *answer)
+{
+    return rpc_read(client, NULL, method, height, hashes, count, answer);
+}
+
+XslRpcCallResult xsl_rpc_pinned_read(const XslRpcPin *pin, XslRpcReadMethod method,
+                                     uint64_t height, const char *const hashes[], size_t count,
+                                     XslRpcAnswer *answer)
+{
+    return rpc_read(pin ? pin->client : NULL, pin, method, height, hashes, count, answer);
+}
+
+XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *client, const char *hex,
+                                         const char *id, uint64_t fee, int fluff)
+{
+    return rpc_submit(client, NULL, hex, id, fee, fluff);
+}
+
+XslRpcCallResult xsl_rpc_pinned_submit(const XslRpcPin *pin, const char *hex,
+                                     const char *id, uint64_t fee, int fluff)
+{
+    return rpc_submit(pin ? pin->client : NULL, pin, hex, id, fee, fluff);
 }
 
 void xsl_rpc_answer_free(XslRpcAnswer *answer)

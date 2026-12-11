@@ -107,6 +107,7 @@ jobs:
           python3 tests/p2p/rpc_client_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-rpc
           python3 tests/p2p/wallet_balance_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
           python3 tests/p2p/wallet_rescan_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
+          python3 tests/p2p/wallet_send_devnet_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/scruple-c-wallet
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/p2p/rpc_submit_probe.c src/rpc_client.c src/rpc_json.c -o build/rpc-submit-probe
           python3 tests/p2p/rpc_submit_receipt.py build/rpc-submit-probe
           python3 tests/p2p/wallet_tx_roundtrip.py upstream/target/release/scruple build/scruple-c-node build/wallet-tx-probe upstream/target/release/examples/c_parity_oracle build/rpc-submit-probe
