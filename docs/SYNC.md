@@ -184,8 +184,16 @@ disables the built-ins, and repeatable `--seed HOST:PORT` supplies explicit
 bootstrap names or IPs even when built-ins are disabled. When caught up with
 four negotiated community peers, C graduates the oldest idle DNS seed aged at
 least 20 seconds, at most one every five seconds. It protects in-flight sync
-and reuses the freed slot. Rust also graduates seeds under four community
-peers when full and a fresh community candidate is ready; C does not yet. An explicit `--external-addr IP:PORT` is included in
+and reuses the freed slot. Below four community peers, C can also replace an
+idle seed when all eight outbound slots have completed HELLO and a fresh
+community endpoint has proved its reachability with a same-network HELLO.
+It uses the existing same-source-IP feeler, holds one candidate for up to
+60 seconds, rejects banned/duplicate endpoints or occupied non-loopback
+IPv4 /16 and IPv6 /32 subnets, and reassigns the slot only after the seed
+owner closes its connection. Plain gossip does not trigger a takeover.
+Rust can also choose a ready entry from a broader known peer book; the
+C trigger covers the reachability-verified subset, not full peer-book parity.
+An explicit `--external-addr IP:PORT` is included in
 outbound and inbound HELLO messages; it must be a numeric address, with
 brackets around IPv6. The node requests peer lists at handshake and every 30
 seconds, stores valid numeric addresses in SQLite, and dials learned addresses

@@ -59,3 +59,7 @@ dialing; four open TCP connections without HELLO do not. Its
 a requested Rust-mined block past the normal seed retirement age. The daemon
 must finish that catch-up, reclaim one seed slot, and negotiate a session
 with a new operator-supplied peer without a restart.
+ The `seed_takeover_roundtrip.py` case fills eight slots with loopback
+seeds and proves that a same-network Rust listener can replace one idle seed
+even before four community sessions exist; gossip and a wrong-network
+reachability response do not retire a seed.
