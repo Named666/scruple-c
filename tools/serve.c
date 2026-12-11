@@ -6,6 +6,7 @@
 #include "p2p_wire.h"
 #ifdef XSL_FOLLOW_ENABLED
 #include "peer_follow.h"
+#include "peer_feeler.h"
 #include "peer_inbox.h"
 #include "peer_relay.h"
 #include "mempool.h"
@@ -1007,6 +1008,43 @@ static void requeue_detached(XslNetwork net, XslStore *store, const XslDisconnec
         fputs("Detached mempool readmission reached its work limit.\n", stderr);
 }
 
+typedef struct {
+    const char *database, *external, *listen_port;
+    const struct sockaddr *listener;
+    socklen_t listener_length;
+    XslNetwork network;
+} FeelerContext;
+
+static FeelerContext feeler_context;
+static XslPeerFeelers *feelers;
+static int mining_endpoint_is_self(const XslNumericPeer *, const struct sockaddr *,
+                                  socklen_t, const char *, const char *);
+
+static void verify_peer_reachability(uint64_t session, const char *advertised,
+                                     const XslNumericPeer *remote)
+{
+    char host[PEER_ADDRESS_MAX + 1], port[6];
+    XslNumericPeer endpoint;
+    if (feelers && split_address(advertised, host, sizeof host, port) &&
+        (*advertised != '[' || strchr(host, ':')) &&
+        xsl_feeler_candidate(host, port, remote, &endpoint) &&
+        !mining_endpoint_is_self(&endpoint, feeler_context.listener, feeler_context.listener_length,
+                                feeler_context.listen_port, feeler_context.external))
+        xsl_feeler_enqueue(feelers, session, &endpoint);
+}
+
+static void publish_feeler(void *opaque, uint64_t session, const XslNumericPeer *endpoint)
+{
+    const FeelerContext *ctx = opaque;
+    XslStore *store = NULL;
+    if (xsl_store_open(ctx->database, ctx->network, &store) != XSL_STORE_OK) return;
+    char advertised[PEER_ADDRESS_MAX + 1];
+    endpoint_text(advertised, sizeof advertised, endpoint->host, endpoint->port);
+    if (xsl_relay_feeler(session, advertised))
+        (void)xsl_store_peer_remember(store, advertised);
+    xsl_store_close(store);
+}
+
 static int relay_ready(int fd, XslNetwork net, XslStore *store, XslRelayPeer *peer,
                        HeaderRequest *ancestry, BodyRequest *download, Heartbeat *heartbeat,
                        uint8_t *payload, XslFollowLink *link)
@@ -1143,14 +1181,17 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
             if (xsl_p2p_hello_decode(payload, frame.payload_len, &peer) != XSL_P2P_OK) break;
 #ifdef XSL_FOLLOW_ENABLED
             if (handshaken) continue; /* Rust accepts one HELLO per session. */
-            char advertised[PEER_ADDRESS_MAX + 1] = {0};
+            char claimed[PEER_ADDRESS_MAX + 1] = {0};
+            const char *advertised = NULL;
             if (peer.address_len && !memchr(peer.address, 0, peer.address_len)) {
-                memcpy(advertised, peer.address, peer.address_len);
-                if (!gossip_address(advertised, &endpoint)) advertised[0] = '\0';
+                memcpy(claimed, peer.address, peer.address_len);
+                if (gossip_address(claimed, &endpoint)) advertised = claimed;
             }
-            if (!advertised[0] && outbound_host && xsl_peer_gossip_scope(&endpoint, &endpoint))
-                memcpy(advertised, remote, sizeof advertised);
+            if (!advertised && outbound_host && xsl_peer_gossip_scope(&endpoint, &endpoint))
+                advertised = remote;
             xsl_relay_hello(relay, peer.height, advertised);
+            if (!advertised && inbound && claimed[0])
+                verify_peer_reachability(xsl_relay_id(relay), claimed, &endpoint);
             heartbeat.handshaken = 1;
             heartbeat.next_peer_poll = heartbeat.last_read + 30000;
             if (!send_frame(fd, net, XSL_P2P_MSG_GET_PEERS, NULL, 0)) break;
@@ -2120,6 +2161,16 @@ int main(int argc, char **argv)
     }
     XslRpc *rpc = NULL;
     int rpc_failed = 0;
+    if (inbound_limit && !stopping) {
+        feeler_context = (FeelerContext){argv[2], external_addr, service,
+                           (const struct sockaddr *)&local, local_len, net};
+        feelers = xsl_feeler_start(net, publish_feeler, &feeler_context);
+        if (!feelers) {
+            fputs("Could not start peer reachability worker.\n", stderr);
+            rpc_failed = 1;
+            stopping = 1;
+        }
+    }
     if (rpc_host && !stopping) {
         char bound[6];
         rpc = xsl_rpc_start(net, argv[2], rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
@@ -2198,6 +2249,7 @@ int main(int argc, char **argv)
     close(listener);
     stop_inbound();
 #ifdef XSL_FOLLOW_ENABLED
+    xsl_feeler_stop(feelers);
     xsl_rpc_stop(rpc);
     xsl_node_miner_stop(miner);
     pthread_mutex_lock(&sessions_mutex);

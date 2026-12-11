@@ -150,6 +150,22 @@ void xsl_relay_hello(XslRelayPeer *p, uint64_t height, const char *advertised)
     pthread_mutex_unlock(&lock);
 }
 
+int xsl_relay_feeler(uint64_t id, const char *endpoint)
+{
+    int accepted = 0;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < SESSION_MAX; ++i) {
+        XslRelayPeer *p = peers[i];
+        if (p && p->id == id && p->hello && !p->report.outbound && !p->report.advertised[0]) {
+            (void)snprintf(p->report.advertised, sizeof p->report.advertised, "%s", endpoint);
+            accepted = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return accepted;
+}
+
 static int peer_by_id(const void *a, const void *b)
 {
     uint64_t x = ((const XslPeerReport *)a)->id, y = ((const XslPeerReport *)b)->id;
