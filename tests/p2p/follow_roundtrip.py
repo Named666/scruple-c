@@ -225,6 +225,8 @@ def main(rust, binary, sync):
                     rust, binary, sync], check=True, timeout=240)
     subprocess.run([sys.executable, str(Path(__file__).with_name("peer_rpc_roundtrip.py")),
                     rust, binary], check=True, timeout=90)
+    subprocess.run([sys.executable, str(Path(__file__).with_name("peer_policy_roundtrip.py")),
+                    rust, binary], check=True, timeout=90)
     subprocess.run([sys.executable, str(Path(__file__).with_name("inbound_policy_roundtrip.py")),
                     binary, rust], check=True, timeout=90)
     subprocess.run([sys.executable, str(Path(__file__).with_name("feeler_roundtrip.py")),

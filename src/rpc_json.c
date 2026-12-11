@@ -338,6 +338,7 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "bump_tx")) return XSL_RPC_JSON_BUMP_TX;
     if (!strcmp(method, "add_peer")) return XSL_RPC_JSON_ADD_PEER;
     if (!strcmp(method, "peers")) return XSL_RPC_JSON_PEERS;
+    if (!strcmp(method, "ban_list")) return XSL_RPC_JSON_BAN_LIST;
     if (!strcmp(method, "dsproofs")) return XSL_RPC_JSON_DSPROOFS;
     return XSL_RPC_JSON_UNKNOWN;
 }
