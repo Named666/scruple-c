@@ -126,14 +126,38 @@ returning it. Use the pinned native signing backend from [CRYPTO.md](CRYPTO.md).
 The build target `./nob wallet-sqi` includes a fixture probe (not a wallet
 command). Isolated C and Rust nodes admit and confirm the same C-built spend.
 
-This is not yet `scruple-c-wallet send`: the library does not reconcile
+The builder itself does not reconcile
 pending spends, choose coins, derive change, persist reservations, or submit
 transactions. Inputs controlled by v2 multisig are not supported by this builder.
 
 
 The internal pending-spend writer records reserved outpoints, the exact signed
-hex and the history entry together in Rust’s wallet format. A future sender
+hex and the history entry together in Rust’s wallet format. The sender
 must hold the wallet lock and complete both the file sync and directory sync
 before broadcasting. If directory sync fails after publication, the reservation
 may already be visible; the caller must not broadcast. This writer does not
 send transactions or release reservations.
+
+
+## Send one explicit coin on devnet
+
+`send-devnet` is an intentionally limited command from `./nob wallet-write`.
+It accepts one explicitly selected mature v1 coin and one devnet Bech32m
+recipient. Specify the exact amount and fee in grains; they must consume the
+whole input. The creating transaction ID is required in addition to the
+outpoint so a reorg cannot silently replace the coin you meant to spend.
+
+```sh
+build/scruple-c-wallet send-devnet --wallet ./wallet.json \
+  --rpc 127.0.0.1:18332 --cookie ./devnet/.cookie \
+  --coin 1:0:0 --coin-txid "$CREATING_TXID" --from "$DXSL_FROM" --to "$DXSL_TO" \
+  --amount-grains 99990000 --fee-grains 10000
+```
+
+Use a dedicated local devnet node with its own cookie. C pins that credential
+during the call, checks the node network and tip, and durably reserves the
+input before submitting. A missing or mismatched receipt never causes a
+retry. The CLI prints the exact txid and keeps the reservation if submission
+doesn't return a matching receipt; check that txid before any manual recovery.
+No automatic release, change output, general wallet selection, or send
+support on public testnet/mainnet is implemented by this command.
