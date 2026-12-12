@@ -1,10 +1,10 @@
 import { isNative, invokeNative } from '../vendor/crossweb/ipc.js';
 import { parseReply, validateCall } from './contract.js';
 
-// Browser/loopback mode is the default even inside the unmodified CrossWeb
-// development host. Opt in only after the native plug-in is installed.
-const nativeRequested = typeof location !== 'undefined'
-  && new URLSearchParams(location.search).get('transport') === 'native';
+// The dedicated desktop host opts in at document start. The generic CrossWeb
+// development host and browsers keep using the loopback development adapter.
+const nativeRequested = globalThis.scrupleDesktop === true || (typeof location !== 'undefined'
+  && new URLSearchParams(location.search).get('transport') === 'native');
 
 export function hasNativeBridge() {
   return nativeRequested;
