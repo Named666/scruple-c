@@ -1,0 +1,39 @@
+#!/bin/sh
+# Native contract and optional desktop end-to-end check. No Node.js needed.
+set -eu
+cd "$(dirname "$0")/../.."
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "Usage: $0 DAEMON_BINARY [--desktop]" >&2
+    exit 2
+fi
+daemon=$1
+case "${2:-}" in '--desktop') desktop=1 ;; '') desktop=0 ;; *) exit 2 ;; esac
+temp=$(mktemp -d)
+pid=
+cleanup() {
+    if [ -n "$pid" ]; then
+        kill -INT "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    rm -rf "$temp"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+"$daemon" node --network devnet --data-dir "$temp/node" --rpc 127.0.0.1:0 --no-listen \
+    --no-dns-seeds --txindex > "$temp/node.log" 2>&1 &
+pid=$!
+port=
+for n in $(seq 100); do
+    # Do not mistake the Rust node's private P2P bind for its RPC port.
+    port=$(sed -nE '/[Rr][Pp][Cc]/s/.*[Ll]istening on (http:\/\/)?127\.0\.0\.1:([0-9]+).*/\2/p' "$temp/node.log" | tail -1)
+    if [ -n "$port" ] && [ -s "$temp/node/.cookie" ]; then break; fi
+    if ! kill -0 "$pid" 2>/dev/null; then cat "$temp/node.log" >&2; exit 1; fi
+    sleep .05
+done
+if [ -z "$port" ] || [ ! -s "$temp/node/.cookie" ]; then cat "$temp/node.log" >&2; exit 1; fi
+(umask 077; printf '%064d\n' 0 > "$temp/rejected-cookie")
+build/gui-native/native-ipc-test "127.0.0.1:$port" "$temp/node/.cookie" "$temp/rejected-cookie"
+if [ "$desktop" = 1 ]; then
+    build/gui-native/scruple-c-gui-smoke "$PWD/build/gui-native/assets" "127.0.0.1:$port" \
+        "$temp/node/.cookie" "$PWD/gui/test/native-smoke.js"
+fi
