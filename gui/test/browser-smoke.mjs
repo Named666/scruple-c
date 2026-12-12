@@ -5,12 +5,15 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
 import { serve } from '../server.mjs';
 
-if (!process.argv[2]) throw new Error('Pass the isolated Rust reference daemon binary as argv[2].');
+const [, , binary, backend = 'rust', ...extra] = process.argv;
+if (!binary || !['rust', 'c'].includes(backend) || extra.length) {
+  throw new Error('Usage: node test/browser-smoke.mjs DAEMON_BINARY [rust|c]');
+}
+const label = backend === 'rust' ? 'pinned Rust' : 'native C';
 const { chromium: pw } = await import(process.env.PLAYWRIGHT_MODULE
   ? pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href : 'playwright');
 
@@ -26,13 +29,16 @@ const temp = await mkdtemp(join(tmpdir(), 'scruple-gui-node-'));
 const data = join(temp, 'node'); await mkdir(data);
 const cookieFile = join(data, '.cookie');
 const rpcPort = await port(), guiPort = await port();
-const bin = resolve(process.argv[2]);
-const rust = spawn(bin, ['node', '--network', 'devnet', '--data-dir', data, '--rpc', '127.0.0.1:' + rpcPort, '--no-listen', '--no-dns-seeds'], { stdio: 'ignore' });
-let browser, web;
+const daemon = spawn(resolve(binary), ['node', '--network', 'devnet', '--data-dir', data, '--rpc', '127.0.0.1:' + rpcPort, '--no-listen', '--no-dns-seeds'], { stdio: 'ignore' });
+let browser, web, spawnError;
+daemon.on('error', error => { spawnError = error; });
+const exited = new Promise(resolveExit => daemon.once('close', resolveExit));
 try {
   for (let i = 0; i < 100; ++i) {
     try { if ((await readFile(cookieFile, 'utf8')).trim().length > 32) break; } catch {}
-    if (rust.exitCode !== null || i === 99) throw new Error('Rust devnet did not start');
+    if (spawnError) throw spawnError;
+    if (daemon.exitCode !== null || daemon.signalCode !== null || i === 99)
+      throw new Error(`${label} devnet did not start`);
     await delay(60);
   }
   web = serve({ port: guiPort, rpcPort, cookieFile }).listen(guiPort, '127.0.0.1');
@@ -64,13 +70,18 @@ try {
   await page.getByRole('heading', { name: 'Recent headers' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
-  console.log('Headless Chromium + isolated real Rust devnet: Overview, Peers, header explorer, block 0, Mempool, Wallet gate, theme, and 390px responsive layout passed.');
+  console.log(`Headless Chromium + isolated ${label} devnet: Overview, Peers, headers, block 0, Mempool, Wallet gate, theme, and 390px layout passed.`);
 } finally {
   await browser?.close();
   web?.close();
-  if (rust.exitCode === null) {
-    rust.kill('SIGINT');
-    await Promise.race([once(rust, 'exit'), delay(3000)]);
+  if (daemon.pid && daemon.exitCode === null && daemon.signalCode === null) {
+    daemon.kill('SIGINT');
+    // A failed test must not leave the daemon or temp database running.
+    const closed = await Promise.race([exited.then(() => true), delay(3000, false, { ref: false })]);
+    if (!closed) {
+      daemon.kill('SIGKILL');
+      await exited;
+    }
   }
   await rm(temp, { recursive: true, force: true });
 }

@@ -20,7 +20,7 @@ Open `http://127.0.0.1:5173/`. To read a **local** compatible Scruple node runni
 npm start -- --rpc-port 18332 --cookie-file /absolute/path/to/node-data/.cookie
 ```
 
-Use a dedicated devnet daemon for testing, with RPC on `127.0.0.1`, no P2P listener or DNS seeding. The UI can read the pinned Rust daemon and is prepared for the C daemon once it implements the same read contracts. This GUI does not launch a node or require Rust itself. Confirmed transaction lookup depends on the connected daemon’s transaction index. No remote RPC or public hosting is supported.
+Use a dedicated devnet daemon for testing, with RPC on `127.0.0.1`, no P2P listener or DNS seeding. The read-only Chromium smoke test passes against both the native C daemon and the pinned Rust daemon. This GUI does not launch a node or require Rust itself. Confirmed transaction lookup depends on the connected daemon’s transaction index. No remote RPC or public hosting is supported.
 
 ## Frameworks and native boundary
 
@@ -32,10 +32,11 @@ The loopback adapter checks Host, Origin when present, content type, a same-orig
 
 ## Optional real-browser smoke test
 
-With a separately installed Playwright/Chromium and the pinned Rust reference binary:
+With separately installed Playwright/Chromium, run the same smoke test against both backends:
 
 ```sh
 node test/browser-smoke.mjs /absolute/path/to/rust/scruple
+node test/browser-smoke.mjs ../build/scruple-c-node c     # build with ./nob node at repo root
 ```
 
-If Playwright was installed outside this project, supply its absolute ESM entry path as `PLAYWRIGHT_MODULE`. Set `CHROMIUM_BIN` to select an installed Chromium executable. The test launches a temporary loopback-only devnet without seeding or listening for P2P, and checks live node/peer data, genesis block lookup, the wallet gate, theme switching, and a phone-width layout.
+If Playwright was installed outside this project, supply its absolute ESM entry path as `PLAYWRIGHT_MODULE`. Set `CHROMIUM_BIN` to select an installed Chromium executable. The test launches a temporary loopback-only devnet without seeding or listening for P2P, and checks live node/peer data, genesis block lookup, the wallet gate, theme switching, and a phone-width layout. This checks the browser-to-node RPC path, not the native CrossWeb host or public testnet.
