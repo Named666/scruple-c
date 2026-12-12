@@ -10,8 +10,13 @@ const wait = async (label, check) => {
 };
 const text = string => document.body.innerText.includes(string);
 const heading = string => [...document.querySelectorAll('h1,h2,h3')].find(element => element.textContent === string);
-const link = string => [...document.querySelectorAll('nav a')].find(element => element.textContent.trim() === string);
-const click = async string => (await wait(string, () => link(string))).click();
+// Each label also contains an aria-hidden numeric shortcut. Target the
+// route itself, and require the expected heading after navigating.
+const click = async (path, title) => {
+  const link = await wait(path, () => document.querySelector(`nav a[href="${path}"]`));
+  link.click();
+  await wait(title, () => location.pathname === path && heading(title));
+};
 const lookUp = async (kind, value) => {
   const form = await wait('search form', () => document.querySelector('form.search'));
   form.elements.kind.value = kind;
@@ -21,9 +26,9 @@ const lookUp = async (kind, value) => {
 
 await wait('native injection', () => window.scrupleDesktop === true && typeof window.external.invoke === 'function');
 await wait('overview', () => heading('Overview') && text('DEVNET'));
-await click('Node & peers');
+await click('/node', 'Node & peers');
 await wait('peers via IPC', () => text('The node reports no connected peers.'));
-await click('Explorer');
+await click('/explorer', 'Explorer');
 await wait('headers via IPC', () => heading('Recent headers'));
 await lookUp('block', '0');
 await wait('genesis via IPC', () => heading('Block 0'));
@@ -34,9 +39,9 @@ await wait('indexed transaction via IPC', () =>
   heading('Transaction details') && text('Coinbase transaction: no previous outputs.') && text('xsl1:'));
 await lookUp('transaction', '0'.repeat(64));
 await wait('missing transaction', () => document.querySelector('[role=alert]')?.textContent.includes('Transaction not found.'));
-await click('Mempool');
+await click('/mempool', 'Mempool');
 await wait('mempool via IPC', () => text('The node reports an empty mempool.'));
-await click('Wallet');
+await click('/wallet', 'Wallet');
 await wait('wallet gate', () => heading('Wallet not available in this build'));
 const theme = await wait('theme', () =>
   [...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Light appearance' ||
