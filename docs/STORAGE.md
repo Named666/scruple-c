@@ -138,12 +138,13 @@ python3 tests/p2p/prune_rpc_roundtrip.py upstream/target/release/scruple \
 ### Retained active state at startup
 
 Before opening network services, the C daemon checks one committed chain
-snapshot for a contiguous retained active range through the tip and
-requires nonempty, size-bounded block bodies at those heights. A legitimate
-pruning tombstone below the retention floor is not a missing body.
-The check reads row structure and body lengths, not a full consensus
-replay, and runs once at daemon startup rather than on every database
-handle. An incomplete retained chain stops startup without attempting
+snapshot. It verifies active header identities, parent links and cumulative
+work from genesis to tip, even where old bodies have been pruned. It also
+requires nonempty, size-bounded bodies at retained heights. This detects
+inconsistent database indexes; it does not replay RandomX or recalculate
+block commitments. A legitimate pruning tombstone below the floor is not
+a missing body. The check runs once per daemon startup, not for each
+database handle. An incomplete retained chain stops startup without attempting
 automatic repair. Check the datadir, recover from a known-good backup,
 or resync using a separate datadir.
 
