@@ -93,6 +93,11 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             gui/test/native-wallet.c src/rpc_json.c src/rpc_client.c "$@" -o "$stage/native-wallet-test"
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+            $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
+            $(pkg-config --cflags-only-other gtk+-3.0) \
+            gui/test/native-wallet-dialogs.c gui/native/wallet_gtk.c src/rpc_client.c src/rpc_json.c \
+            "$@" $(pkg-config --libs gtk+-3.0) -o "$stage/native-wallet-dialog-test"
     fi
     set -- gui/native/wallet_gtk.c "$@"
 fi
@@ -122,6 +127,6 @@ if [ -f "$stage/native-ipc-test" ]; then
     mv "$stage/native-ipc-test" "$stage/native-devnet-test" "$out/"
 fi
 if [ -f "$stage/native-wallet-test" ]; then
-    mv "$stage/native-wallet-test" "$out/"
+    mv "$stage/native-wallet-test" "$stage/native-wallet-dialog-test" "$out/"
 fi
 printf 'Built %s/%s\n' "$out" "$binary"
