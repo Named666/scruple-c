@@ -174,7 +174,7 @@ shutdown. It logs the C and Rust revisions and exact accepted hashes. The
 regular push and pull-request suite keeps its one-block testnet check.
 None of these runs connects to the public testnet.
 
-## Pool protocol components (not a mining command)
+## Native pool miner
 
 The C work engine in `src/pool_work.c` mirrors the typed job and share rules
 in Rust v0.0.6 `src/pool.rs` and `RandomXMiner::mine_pool_range`. It validates
@@ -224,6 +224,29 @@ loader search path as needed. The loopback fixture passes a pool transcript
 through the C session including Hello, Welcome, Job, Submit, and ShareAck.
 It also checks fragmented delivery, WebSocket ping, length limits, and WSS
 rejection for untrusted certificates and incorrect hostnames. No public
-pools are contacted. The submitted digest in this fixture is synthetic;
-connecting actual hashing workers, reconnect orchestration, and exposing
-the native pool CLI remain open.
+pools are contacted by the transport fixture. It uses a synthetic digest.
+
+Build the actual pool miner with the same libcurl plus the usual RandomX
+include and library settings:
+
+~~~sh
+./nob pool-mine
+build/scruple-c-pool-mine --pool "$POOL_URL" --network testnet --to "$XSL_PAYOUT" --threads 4 --mode light
+~~~
+
+Specify the network and payout address explicitly. Use a trusted WSS
+endpoint; plaintext WS does not authenticate the server. The native miner
+does not use node RPC or open a wallet. It defaults to light mode, accepts
+1–64 threads, and shares one RandomX epoch across all lanes. Full mode
+uses one approximately 2 GiB dataset plus a temporary initialization cache.
+Use SIGINT or SIGTERM to stop. The final JSON includes total hashes and
+server-reported accepted shares, rejected shares, and blocks found.
+Those reports are not independent evidence of block acceptance.
+
+The isolated runner fixture checks 19 actual RandomX nonce/hash pairs
+against the Rust reference in each of light and full mode. It also covers
+pre-Welcome work suppression, a clean replacement with a reused job ID,
+reconnect, accepted/rejected accounting, wrong-network rejection, and
+shutdown. This verifies a local pool exchange, not public-pool acceptance.
+Rust's automatic wallet payout flow, broader operator flag parity, and
+a live VarDiff/queue stress transcript are not yet ported or verified.

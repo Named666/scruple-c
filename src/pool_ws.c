@@ -19,7 +19,8 @@
 struct XslPoolWs {
     CURL *curl;
     curl_socket_t socket;
-    size_t used;
+    size_t used, control_used;
+    unsigned char control[125];
     int ended;
     unsigned char text[XSL_POOL_JSON_LIMIT];
 };
@@ -63,6 +64,7 @@ XslPoolWs *xsl_pool_ws_open(const char *url, const char *ca_file, long timeout_m
     OPT(CURLOPT_PROTOCOLS_STR, scheme);
     OPT(CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
     OPT(CURLOPT_CONNECT_ONLY, 2L);
+    OPT(CURLOPT_WS_OPTIONS, (long)CURLWS_NOAUTOPONG);
     OPT(CURLOPT_FOLLOWLOCATION, 0L);
     OPT(CURLOPT_PROXY, "");
     OPT(CURLOPT_NOSIGNAL, 1L);
@@ -94,16 +96,17 @@ static int64_t monotonic_ms(void)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int xsl_pool_ws_send(XslPoolWs *ws, const char *text, size_t len, long timeout_ms)
+static int send_frame(XslPoolWs *ws, const char *text, size_t len,
+                      long timeout_ms, unsigned int flags)
 {
-    if (!ws || ws->ended || !text || !len || len > XSL_POOL_JSON_LIMIT ||
+    if (!ws || ws->ended || !text || len > XSL_POOL_JSON_LIMIT ||
         timeout_ms <= 0 || timeout_ms > INT_MAX) return 0;
     int64_t start = monotonic_ms();
     if (start < 0) return 0;
     size_t off = 0;
-    while (off < len) {
+    for (;;) {
         size_t sent = 0;
-        CURLcode rc = curl_ws_send(ws->curl, text + off, len - off, &sent, 0, CURLWS_TEXT);
+        CURLcode rc = curl_ws_send(ws->curl, text + off, len - off, &sent, 0, flags);
         if ((rc != CURLE_OK && rc != CURLE_AGAIN) || sent > len - off) break;
         off += sent;
         if (off == len && rc == CURLE_OK) return 1;
@@ -119,6 +122,11 @@ int xsl_pool_ws_send(XslPoolWs *ws, const char *text, size_t len, long timeout_m
 fail:
     ws->ended = 1;
     return 0;
+}
+
+int xsl_pool_ws_send(XslPoolWs *ws, const char *text, size_t len, long timeout_ms)
+{
+    return len && send_frame(ws, text, len, timeout_ms, CURLWS_TEXT);
 }
 
 XslPoolWsResult xsl_pool_ws_recv(XslPoolWs *ws, const unsigned char **text, size_t *len)
@@ -137,8 +145,23 @@ XslPoolWsResult xsl_pool_ws_recv(XslPoolWs *ws, const unsigned char **text, size
         ws->ended = 1;
         return XSL_WS_ERROR;
     }
-    if (frame->flags & (CURLWS_PING | CURLWS_PONG)) return XSL_WS_CONTROL;
-    if (!(frame->flags & CURLWS_TEXT)) return XSL_WS_AGAIN;
+    if (frame->flags & CURLWS_PING) {
+        size_t left = sizeof ws->control - ws->control_used;
+        if (n > left || (uint64_t)frame->bytesleft > left - n) {
+            ws->ended = 1;
+            return XSL_WS_ERROR;
+        }
+        memcpy(ws->control + ws->control_used, chunk, n);
+        ws->control_used += n;
+        if (frame->bytesleft) return XSL_WS_PROGRESS;
+        if (!send_frame(ws, (const char *)ws->control, ws->control_used, 500, CURLWS_PONG))
+            return XSL_WS_ERROR;
+        ws->control_used = 0;
+        return XSL_WS_CONTROL;
+    }
+    if (frame->flags & CURLWS_PONG) return frame->bytesleft ? XSL_WS_PROGRESS : XSL_WS_CONTROL;
+    if (!(frame->flags & CURLWS_TEXT))
+        return (frame->bytesleft || (frame->flags & CURLWS_CONT)) ? XSL_WS_PROGRESS : XSL_WS_CONTROL;
     size_t left = sizeof ws->text - ws->used;
     if (n > left || (uint64_t)frame->bytesleft > left - n) {
         ws->ended = 1;
@@ -146,7 +169,7 @@ XslPoolWsResult xsl_pool_ws_recv(XslPoolWs *ws, const unsigned char **text, size
     }
     memcpy(ws->text + ws->used, chunk, n);
     ws->used += n;
-    if (frame->bytesleft || (frame->flags & CURLWS_CONT)) return XSL_WS_AGAIN;
+    if (frame->bytesleft || (frame->flags & CURLWS_CONT)) return XSL_WS_PROGRESS;
     if (text) *text = ws->text;
     if (len) *len = ws->used;
     ws->used = 0;

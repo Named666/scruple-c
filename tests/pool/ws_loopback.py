@@ -12,7 +12,6 @@ import time
 from pathlib import Path
 from threading import Thread
 
-PROBE = Path(sys.argv[1] if len(sys.argv) > 1 else "build/pool-ws-probe").resolve()
 LIMIT = 256 * 1024
 
 
@@ -44,19 +43,23 @@ def send(ws, opcode, data, fin=True):
     ws.sendall(header(opcode, len(data), fin) + data)
 
 
+def upgrade(ws, file):
+    assert file.readline().startswith(b"GET /ws HTTP/1.1")
+    request = {}
+    while (line := file.readline()) != b"\r\n":
+        k, v = line.split(b":", 1)
+        request[k.lower()] = v.strip()
+    assert request[b"upgrade"].lower() == b"websocket"
+    accept = base64.b64encode(hashlib.sha1(
+        request[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    ).digest())
+    ws.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+               b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+
+
 def serve(ws, limit):
     with ws.makefile("rb") as file:
-        assert file.readline().startswith(b"GET /ws HTTP/1.1")
-        request = {}
-        while (line := file.readline()) != b"\r\n":
-            k, v = line.split(b":", 1)
-            request[k.lower()] = v.strip()
-        assert request[b"upgrade"].lower() == b"websocket"
-        accept = base64.b64encode(hashlib.sha1(
-            request[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        ).digest())
-        ws.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
-                   b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+        upgrade(ws, file)
         op, msg = recv_frame(file)
         hello = json.loads(msg)
         assert op == 1 and hello["type"] == "hello" and hello["worker"] == "c-fixture", hello
@@ -73,8 +76,12 @@ def serve(ws, limit):
         ws.sendall(header(1, 31, False) + welcome[:13])
         time.sleep(.02)
         ws.sendall(welcome[13:31])
-        send(ws, 9, b"alive")
+        ws.sendall(header(9, 5) + b"al")
+        time.sleep(.02)
+        ws.sendall(b"ive")
         assert recv_frame(file) == (10, b"alive")
+        send(ws, 9, b"")
+        assert recv_frame(file) == (10, b"")
         send(ws, 0, welcome[31:])
         send(ws, 2, b"discard me")
         raw_header = struct.pack("<B32s32sQIQ", 1, bytes(32), bytes(32), 42, 0x01010000, 0)
@@ -91,7 +98,7 @@ def serve(ws, limit):
         send(ws, 8, b"\x03\xe8")
 
 
-def run(mode, context=None, cafile="-", host="127.0.0.1"):
+def run(probe, mode, context=None, cafile="-", host="127.0.0.1"):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -121,7 +128,7 @@ def run(mode, context=None, cafile="-", host="127.0.0.1"):
         thread = Thread(target=worker, daemon=True)
         thread.start()
         scheme = "wss" if context else "ws"
-        result = subprocess.run([PROBE, mode, f"{scheme}://{host}:{listener.getsockname()[1]}/ws",
+        result = subprocess.run([probe, mode, f"{scheme}://{host}:{listener.getsockname()[1]}/ws",
                                  cafile], capture_output=True, timeout=6)
         thread.join(5)
         assert not thread.is_alive()
@@ -131,16 +138,18 @@ def run(mode, context=None, cafile="-", host="127.0.0.1"):
             assert b"SSL" in result.stderr or b"certificate" in result.stderr, result.stderr
 
 
-run("good")
-run("limit")
-with tempfile.TemporaryDirectory() as tmp:
-    key, cert = str(Path(tmp) / "key.pem"), str(Path(tmp) / "cert.pem")
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
-                    "-keyout", key, "-out", cert], check=True, capture_output=True)
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(cert, key)
-    run("good", tls, cert, "localhost")
-    run("reject", tls, "-", "localhost")
-    run("reject", tls, cert, "127.0.0.1")
-print("pool WS/WSS loopback: transcript, split frames, ping, bounds and TLS identity passed")
+if __name__ == "__main__":
+    probe = Path(sys.argv[1] if len(sys.argv) > 1 else "build/pool-ws-probe").resolve()
+    run(probe, "good")
+    run(probe, "limit")
+    with tempfile.TemporaryDirectory() as tmp:
+        key, cert = str(Path(tmp) / "key.pem"), str(Path(tmp) / "cert.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        run(probe, "good", tls, cert, "localhost")
+        run(probe, "reject", tls, "-", "localhost")
+        run(probe, "reject", tls, cert, "127.0.0.1")
+    print("pool WS/WSS loopback: transcript, split frames, ping, bounds and TLS identity passed")
