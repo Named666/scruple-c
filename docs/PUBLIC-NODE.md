@@ -1,0 +1,83 @@
+# Prove a standalone C node on public testnet
+
+The C validating daemon supports devnet and testnet. **It explicitly rejects
+mainnet.** That is a software guard, not a firewall problem. The stock Rust
+daemon supports all three networks. The C node has validated, served and
+mined blocks against independent Rust peers on isolated testnet; no C
+public-testnet result is recorded here.
+
+Prove sync and serving first, without a wallet, mining, or opening an Internet
+listener. This is an acceptance procedure, not a claim that it has been run
+on the public chain.
+
+## 1. Start with a clean node and an independent reference
+
+Use an authorized machine that can reach a current public testnet peer's TCP
+P2P listener (normally port **28333**). A DNS result alone does not prove TCP
+reachability or Scruple compatibility. Use a fresh C data directory and a
+separately run, already-synced [official Rust testnet node][rust] for reference.
+Do not reuse its data directory or make it follow the C candidate.
+
+Build the C node and local read-only RPC client using the
+[native build instructions](SYNC.md). On the C host:
+
+```sh
+./nob node
+./nob rpc-client
+build/scruple-c-node node --network testnet --data-dir ./c-public-testnet \
+  --no-listen --rpc 127.0.0.1:29332 --no-dns-seeds --peer "$TESTNET_PEER"
+```
+
+Set `TESTNET_PEER` to the known public testnet peer's `HOST:PORT`, bracketing
+an IPv6 literal. To test built-in bootstrap separately, start another fresh
+directory without `--no-dns-seeds --peer "$TESTNET_PEER"`. Keep both RPC
+listeners and auth cookies local.
+
+## 2. Compare body-validated blocks by height
+
+After the C node establishes a Scruple session, inspect its progress locally:
+
+```sh
+build/scruple-c-rpc --rpc 127.0.0.1:29332 \
+  --cookie-file ./c-public-testnet/.cookie info
+```
+
+Choose a non-genesis height `HEIGHT` reached by both nodes. On the independent
+Rust host, use its own local RPC endpoint and auth cookie:
+
+```sh
+build/scruple-c-rpc --rpc 127.0.0.1:28332 \
+  --cookie-file ./rust-testnet/.cookie get-block "$HEIGHT"
+```
+
+Set `HASH` on the C host to the returned `hash`, then verify it:
+
+```sh
+build/scruple-c-rpc --rpc 127.0.0.1:29332 \
+  --cookie-file ./c-public-testnet/.cookie verify-testnet-block "$HEIGHT" "$HASH"
+```
+
+Repeat at a newer height so the check covers live progress, not just a
+shared ancestor. Restart the C node against its own directory and verify
+the newest checked height again. A HELLO session, a header tip, or a
+peer-supplied hash is not enough: the lookup by height must return a
+body-validated active block. Record the C/Rust commits, date, tested heights
+and hashes. Don't share cookies or secrets.
+
+## 3. Prove serving separately
+
+The outbound-only run proves joining and following; it does not prove that
+other nodes can sync **from** C. On an authorized host, bind C's P2P listener
+only to a test interface or loopback. Point a fresh Rust testnet consumer
+at that C endpoint with its own built-in DNS disabled and no other peers.
+Keep the independent public reference from step 1 separate. Confirm the
+consumer reaches a non-genesis active hash matching both C and the
+independent reference. Repeat after C advances while the consumer stays
+connected. Keep RPC on loopback. A public IPv4 or IPv6 inbound result is a
+separate check and requires an intentionally reachable listener.
+
+Only after these checks, use the [one-block public testnet mining
+procedure](MINING.md#operate-a-standalone-c-miner-on-testnet). Mainnet
+enablement remains a separate software and verification milestone.
+
+[rust]: https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210
