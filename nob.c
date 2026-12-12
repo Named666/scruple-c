@@ -181,15 +181,23 @@ int main(int argc, char **argv)
         const char *include = getenv("CURL_INCLUDE_DIR");
         const char *lib = getenv("CURL_LIBRARY");
         if (pool_mine) {
+            const char *argon2 = getenv("WALLET_LIBARGON2");
+            bool separate = argon2 && strcmp(argon2, "1") == 0;
             const char *pool_src[] = {"tools/pool_mine.c", "src/pool_workers.c", "src/pool_ws.c",
-                                     "src/pool_session.c", "src/pool_json.c", "src/rpc_json.c"};
+                                     "src/pool_session.c", "src/pool_json.c", "src/rpc_json.c",
+                                     "src/wallet_payout.c", "src/wallet_document.c", "src/wallet_crypto.c",
+                                     "src/bip39.c", "vendor/utf8proc/utf8proc.c"};
             const char *pool_obj[] = {"build/pool-main.o", "build/pool-workers.o", "build/pool-ws.o",
-                                     "build/pool-session.o", "build/pool-json.o", "build/pool-rpc-json.o"};
+                                     "build/pool-session.o", "build/pool-json.o", "build/pool-rpc-json.o",
+                                     "build/pool-wallet-payout.o", "build/pool-wallet-document.o",
+                                     "build/pool-wallet-crypto.o", "build/pool-wallet-bip39.o",
+                                     "build/pool-wallet-utf8proc.o"};
             for (size_t i = 0; i < sizeof pool_src / sizeof pool_src[0]; ++i) {
                 nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                                "-Wall", "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc",
-                               "-I", rx_include);
+                               "-Ivendor/utf8proc", "-I", rx_include);
                 if (include && *include) nob_cmd_append(&cmd, "-I", include);
+                if (separate) nob_cmd_append(&cmd, "-DXSL_WALLET_USE_LIBARGON2");
                 nob_cmd_append(&cmd, "-c", pool_src[i], "-o", pool_obj[i]);
                 if (!nob_cmd_run(&cmd)) return 1;
             }
@@ -197,7 +205,9 @@ int main(int argc, char **argv)
             for (size_t i = 0; i < sizeof pool_obj / sizeof pool_obj[0]; ++i)
                 nob_cmd_append(&cmd, pool_obj[i]);
             nob_cmd_append(&cmd, "build/libscruple.a", rx_library, lib && *lib ? lib : "-lcurl",
-                           "-o", "build/scruple-c-pool-mine");
+                           "-lcrypto");
+            if (separate) nob_cmd_append(&cmd, "-largon2");
+            nob_cmd_append(&cmd, "-o", "build/scruple-c-pool-mine");
         } else {
             nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
                            "-Wextra", "-Werror", "-Isrc");
