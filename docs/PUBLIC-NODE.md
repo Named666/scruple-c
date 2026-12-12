@@ -1,7 +1,8 @@
 # Prove a standalone C node on public testnet
 
-The C validating daemon supports devnet and testnet. **It explicitly rejects
-mainnet.** That is a software guard, not a firewall problem. The stock Rust
+The C validating daemon supports devnet and testnet. Named launch can
+opt into experimental mainnet validation, with genesis and peer startup
+verified on loopback only. Mainnet mining is still disabled. The stock Rust
 daemon supports all three networks. The C node has validated, served and
 mined blocks against independent Rust peers on isolated testnet; no C
 public-testnet result is recorded here.

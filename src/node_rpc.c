@@ -1065,6 +1065,10 @@ static const char *prepare_rpc_template(XslRpc *rpc, XslStore *store, uint8_t ve
 static void get_block_template(Exchange *x, const XslRpcParams *params)
 {
     XslRpc *rpc = x->server;
+    if (rpc->net == XSL_MAINNET) {
+        error_reply(x, "200 OK", "", "mainnet mining is not enabled in the C node");
+        return;
+    }
     uint8_t version;
     XslHash payout;
     char error[192];
@@ -1209,6 +1213,10 @@ static void *serve_mining(void *opaque)
 static void start_mine_request(Exchange *x, const XslRpcParams *params)
 {
     XslRpc *rpc = x->server;
+    if (rpc->net == XSL_MAINNET) {
+        error_reply(x, "200 OK", "", "mainnet mining is not enabled in the C node");
+        return;
+    }
     RpcMineJob job = {.fd = -1, .blocks = 1, .threads = 1, .full_mem = params->full_mem};
     char error[192];
     const char *failure = payout_address(&params->address, rpc->net, &job.version, job.payout,

@@ -1982,7 +1982,7 @@ typedef struct {
 static int node_option_arity(const char *key)
 {
     static const char *const flags[] = {"--no-listen", "--no-dns-seeds", "--seed-mode", "--txindex",
-        "--mining-full-memory"};
+        "--mining-full-memory", "--experimental-mainnet"};
     static const char *const one[] = {"--network", "--data-dir", "--p2p", "--rpc", "--peer",
         "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune", "--rpc-token", "--rpc-cookie",
         "--mining-threads"};
@@ -1998,7 +1998,7 @@ static int node_option_arity(const char *key)
 static int parse_named_node(int argc, char **argv, NamedNode *out)
 {
     const char *p2p = NULL;
-    int no_listen = 0;
+    int no_listen = 0, mainnet_opt_in = 0;
     for (int i = 2; i < argc;) {
         const char *key = argv[i];
         int arity = node_option_arity(key);
@@ -2017,15 +2017,24 @@ static int parse_named_node(int argc, char **argv, NamedNode *out)
             *value = argv[i + 1];
         }
         if (!strcmp(key, "--no-listen")) no_listen = 1;
+        if (!strcmp(key, "--experimental-mainnet")) {
+            if (mainnet_opt_in) return 0;
+            mainnet_opt_in = 1;
+        }
         i += arity + 1;
     }
-    if (!out->network || (strcmp(out->network, "devnet") && strcmp(out->network, "testnet"))) {
-        fputs("Use node --network devnet or node --network testnet; mainnet is disabled.\n", stderr);
+    if (!out->network || (strcmp(out->network, "devnet") && strcmp(out->network, "testnet") &&
+                          strcmp(out->network, "mainnet"))) {
+        fputs("Use node --network devnet, testnet or mainnet.\n", stderr);
+        return 0;
+    }
+    if ((!strcmp(out->network, "mainnet")) != mainnet_opt_in) {
+        fputs("Use --experimental-mainnet only with node --network mainnet.\n", stderr);
         return 0;
     }
     if (!out->directory) out->directory = "./data";
     out->bind = no_listen ? "127.0.0.1" : "0.0.0.0";
-    out->port = no_listen ? "0" : !strcmp(out->network, "devnet") ? "18333" : "28333";
+    out->port = no_listen ? "0" : !strcmp(out->network, "testnet") ? "28333" : "18333";
     if (p2p) {
         if (!split_endpoint(p2p, out->host_storage, sizeof out->host_storage, out->port_storage, 1) ||
             ((*p2p == '[') != (strchr(out->host_storage, ':') != NULL))) {
@@ -2086,7 +2095,8 @@ int main(int argc, char **argv)
                         " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS|continuous]"
                         " [--mine-testnet PAYOUT_HASH BLOCKS|continuous RELAY_IP:PORT OBSERVER_IP:PORT]"
                         " [--mining-threads COUNT] [--mining-full-memory]\n"
-                        "       %s node --network devnet|testnet [--data-dir DIR] [--p2p HOST:PORT]"
+                        "       %s node --network devnet|testnet|mainnet [--experimental-mainnet]"
+                        " [--data-dir DIR] [--p2p HOST:PORT]"
                         " [--rpc LOOPBACK:PORT] [--peer HOST:PORT ...] [node options]\n", argv[0], argv[0]);
         return 2;
     }
@@ -2141,6 +2151,7 @@ int main(int argc, char **argv)
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
+        if (named && !strcmp(argv[i], "--experimental-mainnet")) continue;
         if (named && (!strcmp(argv[i], "--network") || !strcmp(argv[i], "--data-dir") ||
                       !strcmp(argv[i], "--p2p"))) {
             ++i; /* Already checked by parse_named_node(). */
@@ -2328,7 +2339,7 @@ int main(int argc, char **argv)
     }
     if (named && !rpc_host) {
         rpc_host = "127.0.0.1";
-        rpc_port = net == XSL_DEVNET ? "18332" : "28332";
+        rpc_port = net == XSL_TESTNET ? "28332" : "18332";
     }
     if (rpc_cookie_mirror && !rpc_host) {
         fputs("--rpc-cookie requires a loopback RPC listener.\n", stderr);
@@ -2376,14 +2387,21 @@ int main(int argc, char **argv)
         memcpy(upstream[0].port, mining_peers.relay.port, sizeof mining_peers.relay.port);
     }
     size_t operator_seed_count = seed_count;
-    if (net == XSL_TESTNET && !no_dns_seeds) {
+    if (net != XSL_DEVNET && !no_dns_seeds) {
+        static const XslFollowPeer mainnet_seeds[] = {
+            {"seed1.scruple.money", "18333"},
+            {"seed2.scruple.money", "18333"},
+            {"seed3.scruple.money", "18333"}
+        };
         static const XslFollowPeer testnet_seeds[] = {
             {"seed1.testnet.scruple.money", "28333"},
             {"seed2.testnet.scruple.money", "28333"},
             {"seed3.testnet.scruple.money", "28333"}
         };
-        for (size_t i = 0; i < sizeof testnet_seeds / sizeof testnet_seeds[0]; ++i)
-            seeds[seed_count++] = testnet_seeds[i];
+        const XslFollowPeer *defaults = net == XSL_MAINNET ? mainnet_seeds : testnet_seeds;
+        size_t defaults_count = net == XSL_MAINNET ? sizeof mainnet_seeds / sizeof mainnet_seeds[0] :
+                                                    sizeof testnet_seeds / sizeof testnet_seeds[0];
+        for (size_t i = 0; i < defaults_count; ++i) seeds[seed_count++] = defaults[i];
     }
 #endif
     signal(SIGPIPE, SIG_IGN);
