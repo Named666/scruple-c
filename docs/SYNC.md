@@ -174,6 +174,15 @@ build/scruple-c-node testnet chain.sqlite3 0.0.0.0 28333 \
   --external-addr 198.51.100.20:28333
 ```
 
+The named launch also supports experimental mainnet validation with
+`node --network mainnet --experimental-mainnet`. It uses the Rust
+reference's 18333 P2P / 18332 RPC defaults and built-in seed names,
+unless `--no-dns-seeds` is supplied. The opt-in is required before any
+data directory or network is opened. Local tests cover mainnet genesis,
+Rust HELLO and restart only. This does not establish public chain sync
+or readiness for funds. Mainnet mining and templates are still disabled
+in the C daemon.
+
 Bind to a local or public IPv4/IPv6 interface. Configure up to eight explicit
 `--sync-peer HOST:PORT` endpoints (bracket IPv6 literals); hostnames resolve
 through the system resolver. Explicit peers reserve slots first. Testnet

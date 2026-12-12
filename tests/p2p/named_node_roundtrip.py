@@ -82,6 +82,38 @@ def main(binary, rust):
             assert match
             with socket.create_connection(("127.0.0.1", int(match[1])), timeout=3) as conn:
                 assert not conn.recv(1)
+        # No DNS, public traffic or mining: compare the real mainnet
+        # genesis and stock Rust P2P handshake on loopback only.
+        mainnet, main_rust = root / "mainnet", root / "main-rust"
+        main_rust.mkdir()
+        main_args = ("--network", "mainnet", "--data-dir", str(mainnet),
+                     "--no-dns-seeds", "--p2p", "127.0.0.1:0", "--rpc", "127.0.0.1:0")
+        denied = subprocess.run([binary, "node", *main_args], capture_output=True, timeout=5)
+        assert denied.returncode == 2 and not mainnet.exists()
+        with node(rust, main_rust, network="mainnet", p2p=True) as (rp, rt):
+            rust_inbound = wait_peer(main_rust)
+            ref_info = rpc(rp, rt, "info")
+            ref_genesis = rpc(rp, rt, "get_block", height=0, verbose=True)
+            with launched(binary, (*main_args, "--experimental-mainnet", "--peer",
+                                   f"127.0.0.1:{rust_inbound}"), log) as port:
+                token = (mainnet / ".cookie").read_text().strip()
+                info = rpc(port, token, "info")
+                assert info["network"] == "mainnet" and info["height"] == 0
+                assert info["tip_hash"] == ref_info["tip_hash"]
+                assert rpc(port, token, "get_block", height=0, verbose=True) == ref_genesis
+                for method in ("mine", "get_block_template"):
+                    try:
+                        rpc(port, token, method, address="xsl1:" + "42" * 32)
+                    except RuntimeError as exc:
+                        assert "mainnet mining is not enabled" in str(exc)
+                    else:
+                        raise AssertionError(f"{method} unexpectedly enabled mainnet mining")
+                wait_until(lambda: f"port {rust_inbound} connected." in log.read_text())
+            with launched(binary, (*main_args, "--experimental-mainnet"), log) as port:
+                token = (mainnet / ".cookie").read_text().strip()
+                assert rpc(port, token, "info")["tip_hash"] == ref_info["tip_hash"]
+        print("Opt-in mainnet startup matched Rust genesis bytes, loopback HELLO and restart.")
+
     print("Named daemon launch created an isolated data directory, stock Rust CLI mined and relayed, and C reopened the tip.")
 
 
