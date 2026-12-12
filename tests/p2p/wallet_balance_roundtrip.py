@@ -74,10 +74,17 @@ def main(rust, binary, cwallet):
 
             mine_and_sync(3, 1)
             agree(alice, ["200000000 grains, 2 UTXOs", "100000000 grains)"])
-            copied = root / "chunked.json"
-            chunked = json.loads(alice.read_bytes())
-            chunked["wallet"]["keys"] *= 1001
-            copied.write_text(json.dumps(chunked))
+            # Legacy wallets can repeat an address. HD wallets cannot repeat
+            # a derivation index in v0.0.7, so test deduplication in a valid
+            # legacy payload rather than cloning indexed HD keys.
+            copied = root / "legacy-duplicates.json"
+            legacy = json.loads(alice.read_bytes())["wallet"]
+            legacy.pop("master_seed_hex", None)
+            legacy.pop("mnemonic_entropy_hex", None)
+            for key in legacy["keys"]:
+                key.pop("index", None)
+            legacy["keys"] *= 2
+            copied.write_text(json.dumps(legacy))
             agree(copied, ["200000000 grains, 2 UTXOs"])
 
             output(command(rust, ["send", "--wallet", str(alice), "--to", recipient,
@@ -119,7 +126,7 @@ def main(rust, binary, cwallet):
             bad = command(cwallet, ["balance", "--wallet", str(bob), *c_opts, "--cookie", str(wrong)])
             assert bad.returncode and not bad.stdout, bad
     print("Native wallet balance matches pinned Rust for live, immature, frozen, pending, "
-          "partially spent, replaced, confirmed, encrypted, and chunked wallets.")
+          "partially spent, replaced, confirmed, encrypted, and legacy duplicate-address wallets.")
 
 
 if __name__ == "__main__":
