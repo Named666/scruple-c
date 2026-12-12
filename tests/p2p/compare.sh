@@ -6,7 +6,7 @@ if [ "$#" -ne 1 ]; then
     exit 2
 fi
 rust=$(CDPATH='' cd -- "$1" && pwd)
-pin=153f59f5d04aca57f52b8c549892c8d08be22210
+pin=653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1
 if [ "$(git -C "$rust" rev-parse HEAD)" != "$pin" ]; then
     echo "Expected the Rust reference at $pin" >&2
     exit 2

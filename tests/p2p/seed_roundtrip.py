@@ -51,8 +51,11 @@ def main(rust, c_node, c_sync):
             seeds = (f"0.0.0.0:{peer}", f"localhost:{peer}", f"127.0.0.1:{peer}",
                      f"239.1.1.1:{peer}")
             db, log = w / "c.sqlite3", w / "seed.log"
+            # Rust v0.0.7 rejects non-global DNS seed answers on testnet.
+            # Its explicit peer still gives an independent loopback oracle for
+            # our manual seed override; neither node uses public discovery.
             with native_seeds(c_node, db, log, seeds), \
-                    node(rust, reference, network="testnet", seeds=seeds) as (ref, token):
+                    node(rust, reference, network="testnet", peer=f"127.0.0.1:{peer}") as (ref, token):
                 wait_until(lambda: rpc(ref, token, "info")["tip_hash"] == BLOCK1_ID)
                 wait_tip(db, block)
                 assert disk_utxos(db) == rust_utxo_set(port, cookie, [block])
@@ -65,7 +68,7 @@ def main(rust, c_node, c_sync):
                 assert "Bootstrap endpoint 0.0.0.0 " not in notes
                 assert "Bootstrap endpoint 239.1.1.1 " not in notes
                 assert notes.count(" connected.") == 1
-    print("C and Rust bootstrapped from the same isolated testnet seed names and matched UTXOs.")
+    print("C's testnet seed override and Rust's explicit loopback peer reached the same block and UTXOs.")
     seed_startup(c_node)
     seed_retire(c_node, rust)
     seed_takeover(c_node, rust)
