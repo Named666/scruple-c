@@ -129,6 +129,7 @@ def replay_mainnet_history(binary, rust, root):
              "--data-dir", str(native_dir), "--p2p", "127.0.0.1:0", "--rpc", "127.0.0.1:0")
     log = root / "historical-mainnet.log"
     exact_tip = fixture[-1]["hash"]
+    header_limit = fixture[-1]["height"] + 1
 
     with ExitStack() as source, ExitStack() as native:
         rp, rt = source.enter_context(node(rust, source_dir, network="mainnet", p2p=True))
@@ -140,13 +141,20 @@ def replay_mainnet_history(binary, rust, root):
             accepted = rpc(rp, rt, "submit_block", block_hex=record["raw_hex"])
             assert accepted["hash"] == record["hash"] and accepted["became_tip"], accepted
             rust_blocks.append(rpc(rp, rt, "get_block", height=record["height"], verbose=True))
-        rust_headers = rpc(rp, rt, "get_headers", from_height=0, count=4)
+        rust_headers = rpc(rp, rt, "get_headers", from_height=0, count=header_limit)
+        assert len(rust_blocks) == 26 and all(b["tx_count"] == 1 for b in rust_blocks[:-1])
+        reward, spend = rust_blocks[-1]["txs"]
+        assert spend["txid"] == "5aae9b807a4f9b1107ef970734f37bf8866a5c8fa88207e22d36ed790deb32d5"
+        assert spend["fee"] == 1705 and reward["outputs"][0]["amount"] == 100001705
         expected_utxos = rust_utxo_set(rp, rt, rust_blocks)
-        assert len(expected_utxos) == 3
+        by_point = {coin[:3]: coin for coin in expected_utxos}
+        assert len(by_point) == 27 and (1, 0, 0) not in by_point
+        assert by_point[26, 1, 0][6] == 49998295
+        assert by_point[26, 1, 1][6] == 50000000
         port = native.enter_context(launched(binary, (*flags, "--peer", f"127.0.0.1:{source_port}"), log))
         token = (native_dir / ".cookie").read_text().strip()
-        wait_until(lambda: rpc(port, token, "info")["tip_hash"] == exact_tip, 35)
-        assert rpc(port, token, "get_headers", from_height=0, count=4) == rust_headers
+        wait_until(lambda: rpc(port, token, "info")["tip_hash"] == exact_tip, 90)
+        assert rpc(port, token, "get_headers", from_height=0, count=header_limit) == rust_headers
         for block in rust_blocks:
             assert rpc(port, token, "get_block", height=block["height"], verbose=True) == block
         assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
@@ -155,15 +163,15 @@ def replay_mainnet_history(binary, rust, root):
         source.close()
 
         with node(rust, observer_dir, network="mainnet", peer=f"127.0.0.1:{native_port}") as (op, ot):
-            wait_until(lambda: rpc(op, ot, "info")["tip_hash"] == exact_tip, 35)
-            assert rpc(op, ot, "get_headers", from_height=0, count=4) == rust_headers
+            wait_until(lambda: rpc(op, ot, "info")["tip_hash"] == exact_tip, 90)
+            assert rpc(op, ot, "get_headers", from_height=0, count=header_limit) == rust_headers
             assert rust_utxo_set(op, ot, rust_blocks) == expected_utxos
     with launched(binary, flags, log) as port:
         token = (native_dir / ".cookie").read_text().strip()
         assert rpc(port, token, "info")["tip_hash"] == exact_tip
-        assert rpc(port, token, "get_headers", from_height=0, count=4) == rust_headers
+        assert rpc(port, token, "get_headers", from_height=0, count=header_limit) == rust_headers
         assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
-    print("Historical mainnet blocks 1–3: independently validated by Rust, synced and served by C, "
+    print("Historical mainnet blocks 1–26 including a signed spend: independently validated by Rust, synced and served by C, "
           "adopted by fresh Rust, and persisted with identical UTXOs.")
 
 
