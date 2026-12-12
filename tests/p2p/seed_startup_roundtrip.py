@@ -51,7 +51,7 @@ def seed_cooldown(binary):
         expected = [
             f"DNS seed 127.0.0.1 port {healthy_port} disconnected; cooling down for 45 seconds.",
             f"Sync peer 127.0.0.1 port {refused_port} unavailable; retrying in 30 seconds.",
-            f"Sync peer 127.0.0.1 port {explicit_port} disconnected; retrying in 30 seconds.",
+            f"Sync peer localhost port {explicit_port} disconnected; retrying in 30 seconds.",
         ]
         wait_until(lambda: all(line in log.read_text() for line in expected), 8)
         assert not select.select([healthy, no_hello, explicit], [], [], 1)[0], log.read_text()
