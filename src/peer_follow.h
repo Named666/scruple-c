@@ -23,8 +23,8 @@ int xsl_follow_seed_retire(XslFollowLink *, int64_t now);
 XslFollow *xsl_follow_start(const XslFollowPeer *explicit_peers, size_t explicit_count,
                            const XslFollowPeer *seeds, size_t seed_count,
                            XslFollowSession, void *context);
-/* Add a discovered endpoint if it is not already managed and an outbound
- * slot remains. Returns nonzero for an existing or newly scheduled endpoint. */
+/* Add a discovered endpoint only if a diverse outbound slot is available.
+ * Returns nonzero for an existing or newly scheduled endpoint. */
 int xsl_follow_add(XslFollow *, const XslFollowPeer *);
 /* A current same-network reachability proof, not a gossiped address. Keep
  * one short-lived replacement when all slots are actively negotiated.
@@ -36,8 +36,9 @@ typedef enum {
     XSL_FOLLOW_ADDED, XSL_FOLLOW_FULL, XSL_FOLLOW_SAVE, XSL_FOLLOW_UNAVAILABLE
 } XslFollowAdd;
 typedef int (*XslFollowSave)(void *);
-/* Serialize capacity, duplicate checks and optional durable recording before
- * scheduling. The save callback must not enter the follow manager. */
+/* Explicit operator additions bypass subnet diversity. Serialize capacity,
+ * duplicate checks and optional durable recording before scheduling.
+ * The save callback must not enter the follow manager. */
 XslFollowAdd xsl_follow_add_saved(XslFollow *, const XslFollowPeer *, XslFollowSave, void *);
 void xsl_follow_stop(XslFollow *);
 

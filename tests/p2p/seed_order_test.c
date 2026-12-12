@@ -65,6 +65,30 @@ static void bounded_candidate(void)
     pthread_mutex_destroy(&m.lock);
 }
 
+static void discovered_diversity(void)
+{
+    XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER,
+                   .started = 4};
+    m.peers[0] = (Connection){.address = {"198.51.100.1", "28333"}, .socket = -1};
+    m.peers[1] = (Connection){.address = {"2001:db8::1", "28333"}, .socket = -1};
+    m.peers[2] = (Connection){.address = {"127.0.0.1", "28333"}, .socket = -1};
+    m.peers[3] = (Connection){.socket = -1, .parked = 1};
+    XslFollowPeer v4 = {"198.51.200.2", "28334"}, mapped = {"::ffff:198.51.200.2", "28334"},
+                  v6 = {"2001:db8:34::1", "28334"}, diverse = {"2001:db9::2", "28333"},
+                  local = {"127.0.0.1", "28334"};
+    assert(xsl_follow_add(&m, &m.peers[0].address));
+    assert(!xsl_follow_add(&m, &v4) && !xsl_follow_add(&m, &mapped) && !xsl_follow_add(&m, &v6));
+    assert(m.peers[3].parked);
+    assert(xsl_follow_add(&m, &diverse) && same_peer(&m.peers[3].address, &diverse));
+    m.peers[3].parked = 1; /* Reset the fake slot without starting a worker. */
+    assert(xsl_follow_add(&m, &local) && same_peer(&m.peers[3].address, &local));
+    m.peers[3].parked = 1;
+    assert(xsl_follow_add_saved(&m, &v4, NULL, NULL) == XSL_FOLLOW_ADDED &&
+           same_peer(&m.peers[3].address, &v4));
+    pthread_cond_destroy(&m.changed);
+    pthread_mutex_destroy(&m.lock);
+}
+
 int main(void)
 {
     XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .started = 5,
@@ -102,6 +126,8 @@ int main(void)
 
     pthread_mutex_destroy(&m.lock);
     bounded_candidate();
+    discovered_diversity();
+    puts("Live gossip requires a diverse subnet; explicit and loopback peers are exempt.");
     puts("Seed graduation selects the oldest idle seed and requires a fresh eligible replacement below four.");
     return 0;
 }
