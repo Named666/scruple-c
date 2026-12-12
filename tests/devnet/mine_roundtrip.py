@@ -408,7 +408,7 @@ def main():
         alice, bob = root / "alice.json", root / "bob.json"
         payout, recipient = wallet(binary, alice), wallet(binary, bob)
         with node(binary, data) as (port, cookie):
-            fixture = subprocess.run([oracle], input="invalid_version_block fixture\\n",
+            fixture = subprocess.run([oracle], input="invalid_version_block fixture\n",
                                      text=True, capture_output=True, check=True, timeout=60)
             tag, invalid_block_hex = fixture.stdout.strip().split()
             assert tag == "bad-version"
