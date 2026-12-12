@@ -3,6 +3,7 @@
 #include "pool_session.h"
 #include "pool_workers.h"
 #include "pool_ws.h"
+#include "wallet_payout.h"
 
 #include <curl/curl.h>
 #include <inttypes.h>
@@ -17,7 +18,7 @@
 enum { TICK_MS = 10, CONNECT_MS = 5000, SEND_MS = 500, READ_BUDGET = 64 };
 
 typedef struct {
-    const char *url, *address, *worker, *ca_file;
+    const char *url, *address, *worker, *ca_file, *wallet;
     XslNetwork network;
     unsigned threads;
     int full_memory;
@@ -45,10 +46,14 @@ static int options(int argc, char **argv, Options *o)
     int network = -1;
     o->threads = 1;
     o->worker = "default";
-    for (int i = 1; i + 1 < argc; i += 2) {
-        const char *key = argv[i], *v = argv[i + 1];
+    for (int i = 1; i < argc; ++i) {
+        const char *key = argv[i];
+        if (!strcmp(key, "--full-mem")) { o->full_memory = 1; continue; }
+        if (++i == argc) return 0;
+        const char *v = argv[i];
         if (!strcmp(key, "--pool")) o->url = v;
-        else if (!strcmp(key, "--to")) o->address = v;
+        else if (!strcmp(key, "--to") || !strcmp(key, "--address")) o->address = v;
+        else if (!strcmp(key, "--wallet")) o->wallet = v;
         else if (!strcmp(key, "--worker")) o->worker = *v ? v : "default";
         else if (!strcmp(key, "--ca-file")) o->ca_file = v;
         else if (!strcmp(key, "--network")) {
@@ -71,14 +76,14 @@ static int options(int argc, char **argv, Options *o)
             o->threads = n;
         } else return 0;
     }
-    if (!(argc & 1) || network < 0 || !o->url || !o->address ||
+    if (network < 0 || !o->url || (!o->address && !o->wallet) ||
         strlen(o->worker) > 1000 || (strncasecmp(o->url, "ws://", 5) && strncasecmp(o->url, "wss://", 6)))
         return 0;
     int actual_net;
     uint8_t version;
     XslHash payout;
-    if (!xsl_address_parse(o->address, &actual_net, &version, payout) ||
-        (actual_net >= 0 && actual_net != network)) return 0;
+    if (o->address && (!xsl_address_parse(o->address, &actual_net, &version, payout) ||
+                       (actual_net >= 0 && actual_net != network))) return 0;
     o->network = (XslNetwork)network;
     return 1;
 }
@@ -200,13 +205,32 @@ static int mine(Runner *r, const Options *o)
     return 0;
 }
 
+static const char *wallet_pass(void *ctx)
+{
+    (void)ctx;
+    return getenv("SCRUPLE_PASSPHRASE");
+}
+
 int main(int argc, char **argv)
 {
     Options o = {0};
     if (!options(argc, argv, &o)) {
         fprintf(stderr, "usage: %s --pool ws[s]://host/path --network devnet|testnet|mainnet"
-                        " --to ADDRESS [--worker NAME] [--threads N] [--mode light|full] [--ca-file PEM]\n", argv[0]);
+                        " (--to ADDRESS | --wallet PATH) [--worker NAME] [--threads N] [--mode light|full] [--ca-file PEM]\n", argv[0]);
         return 2;
+    }
+    char address[XSL_ADDRESS_TEXT_MAX];
+    if (!o.address) {
+        XslWalletViewResult view = xsl_wallet_mining_payout(o.wallet, o.network, wallet_pass, NULL, address);
+        if (view != XSL_WALLET_VIEW_OK) {
+            const char *why = view == XSL_WALLET_VIEW_MISSING ? "wallet does not exist; create it first" :
+                              view == XSL_WALLET_VIEW_AUTH ? "cannot decrypt wallet; check SCRUPLE_PASSPHRASE" :
+                              view == XSL_WALLET_VIEW_NO_KEY ? "wallet has no payout keys" :
+                              "wallet is invalid or not a private regular file";
+            fprintf(stderr, "pool: %s\n", why);
+            return 1;
+        }
+        o.address = address;
     }
     if (!strncasecmp(o.url, "ws://", 5))
         fprintf(stderr, "pool: plaintext WebSocket does not authenticate the pool; prefer wss://\n");
