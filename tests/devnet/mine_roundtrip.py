@@ -410,13 +410,13 @@ def main():
         with node(binary, data) as (port, cookie):
             fixture = subprocess.run([oracle], input="invalid_version_block fixture\n",
                                      text=True, capture_output=True, check=True, timeout=60)
-            tag, invalid_block_hex = fixture.stdout.strip().split()
+            tag, rust_version, invalid_block_hex = fixture.stdout.strip().split()
             assert tag == "bad-version"
             before_rejection = rpc(port, cookie, "info")
             try:
                 rpc(port, cookie, "submit_block", block_hex=invalid_block_hex)
             except RuntimeError as error:
-                assert "invalid block header version" in str(error), str(error)
+                assert f"unsupported block version: {rust_version}" in str(error), str(error)
             else:
                 raise AssertionError("C accepted a Rust-generated invalid-version block")
             after_rejection = rpc(port, cookie, "info")
