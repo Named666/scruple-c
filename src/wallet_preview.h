@@ -28,4 +28,8 @@ XslPreviewStatus xsl_wallet_preview(const char *, XslWalletPassphrase, void *,
                                    const uint64_t *amount, uint64_t rate, uint64_t floor,
                                    XslWalletPreview *);
 
+/* Same estimator, requiring a private, owned, regular wallet file. */
+XslPreviewStatus xsl_wallet_preview_private(const char *, XslWalletPassphrase, void *,
+                                           const XslRpcClient *, XslNetwork, const char *,
+                                           const uint64_t *, uint64_t, uint64_t, XslWalletPreview *);
 #endif

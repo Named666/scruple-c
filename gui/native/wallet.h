@@ -3,6 +3,7 @@
 #include "wallet_append.h"
 #include "wallet_rescan.h"
 #include "wallet_balance.h"
+#include "wallet_preview.h"
 
 /* Private native UI entry points; none are registered with CrossWeb IPC. */
 XslWalletCreateResult scruple_gui_wallet_create(const char *, const char *,
@@ -17,4 +18,13 @@ XslRescanResult scruple_gui_wallet_rescan(const char *, const char *, const XslR
     XslRescanSummary *);
 XslWalletBalanceResult scruple_gui_wallet_balance(const char *, const char *, const XslRpcClient *,
     XslWalletBalance *);
+/* Sender-side estimate only; NULL amount explicitly means Send Max. */
+typedef struct {
+    XslWalletQuote quote;
+    XslWalletQuoteStatus selection;
+    uint64_t height;
+    XslNetwork network;
+} ScruplePaymentPreview;
+XslPreviewStatus scruple_gui_wallet_payment_preview(const char *, const char *, const XslRpcClient *,
+    const char *recipient, const char *amount_xsl, ScruplePaymentPreview *);
 #endif

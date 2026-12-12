@@ -12,7 +12,7 @@
 #define PASS "native-wallet-fixture-only"
 int main(int argc, char **argv)
 {
-    assert(argc == 3 || argc == 5 || argc == 7);
+    assert(argc == 3 || argc == 5 || argc == 6 || argc == 7);
     XslWalletReceive first, current;
     int encrypted;
     if (!strcmp(argv[1], "create")) {
@@ -47,6 +47,32 @@ int main(int argc, char **argv)
         XslWalletBalance b;
         assert(scruple_gui_wallet_balance(argv[2], PASS, &rpc, &b) == XSL_WALLET_BALANCE_STALE);
         assert(!b.spendable && !b.frozen && !b.pending && !b.immature);
+        return 0;
+    } else if (!strcmp(argv[1], "payment-preview")) {
+        assert(argc == 6);
+        XslRpcClient rpc = {argv[3], argv[4], 2500};
+        uint8_t hash[32] = {0x71};
+        char to[XSL_ADDRESS_TEXT_MAX], wrong[XSL_ADDRESS_TEXT_MAX];
+        assert(xsl_address_format_bech32m(XSL_DEVNET, 1, hash, to, sizeof to));
+        assert(xsl_address_format_bech32m(XSL_TESTNET, 1, hash, wrong, sizeof wrong));
+        ScruplePaymentPreview q;
+        const char *bad[] = {"", "0", "0.000000001", "1e-1", "184467440737.09551616"};
+        for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i)
+            assert(scruple_gui_wallet_payment_preview(argv[2], PASS, &rpc, to, bad[i], &q) == XSL_PREVIEW_INVALID);
+        assert(scruple_gui_wallet_payment_preview(argv[2], "wrong", &rpc, to, "0.1", &q) == XSL_PREVIEW_WALLET);
+        assert(scruple_gui_wallet_payment_preview(argv[2], PASS, &rpc, wrong, "0.1", &q) == XSL_PREVIEW_CHAIN);
+        XslPreviewStatus status = scruple_gui_wallet_payment_preview(argv[2], PASS, &rpc, to, "0.1", &q);
+        if (!strcmp(argv[5], "immature")) {
+            assert(status == XSL_PREVIEW_QUOTE && q.selection == XSL_WALLET_QUOTE_INSUFFICIENT);
+            return 0;
+        }
+        assert(!strcmp(argv[5], "mature") && status == XSL_PREVIEW_OK && q.height == 2 && q.network == XSL_DEVNET);
+        /* Official Rust v0.0.7 c_wallet_quote_oracle select, one mature 1 XSL v1 input. */
+        assert(q.quote.send == UINT64_C(10000000) && q.quote.fee == 341 && q.quote.bytes == 341);
+        assert(q.quote.change == UINT64_C(89999659) && q.quote.inputs == 1 && q.quote.outputs == 2);
+        assert(scruple_gui_wallet_payment_preview(argv[2], PASS, &rpc, to, NULL, &q) == XSL_PREVIEW_OK);
+        assert(q.quote.send == UINT64_C(99999696) && q.quote.fee == 304 && q.quote.bytes == 304);
+        assert(q.quote.change == 0 && q.quote.inputs == 1 && q.quote.outputs == 1);
         return 0;
     } else if (!strcmp(argv[1], "desktop-balance")) {
         assert(argc == 7);
