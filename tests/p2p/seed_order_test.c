@@ -146,6 +146,27 @@ static void retry_budget(void)
     pthread_mutex_destroy(&m.lock);
 }
 
+static void builtin_address_scope(void)
+{
+    const char *blocked[] = {"0.0.0.2", "10.2.3.4", "127.1.2.3", "169.254.1.1",
+                            "172.16.0.1", "192.168.0.1", "100.127.255.1",
+                            "198.19.0.1", "239.0.0.1", "240.0.0.1", "::",
+                            "::1", "ff02::1", "fc00::1", "fe80::1", "fec0::1",
+                            "100::1", "2001:2::1", "::ffff:0:192.0.2.1",
+                            "64:ff9b:1::1", "::ffff:10.0.0.1", "not-numeric"};
+    const char *allowed[] = {"192.0.2.10", "203.0.113.20", "100.128.0.1",
+                             "2001:db8::1", "::ffff:192.0.2.10"};
+    for (size_t i = 0; i < sizeof blocked / sizeof blocked[0]; ++i)
+        assert(!xsl_peer_public_ip(blocked[i]));
+    for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; ++i)
+        assert(xsl_peer_public_ip(allowed[i]));
+    const XslFollowPeer local = {"127.0.0.1", "28333"}, mapped = {"::ffff:127.0.0.1", "28333"},
+                         example = {"192.0.2.10", "28333"};
+    assert(resolve_seed(&local, 0).count == 1 && resolve_seed(&local, 1).count == 0);
+    assert(resolve_seed(&mapped, 0).count == 1 && resolve_seed(&mapped, 1).count == 0);
+    assert(resolve_seed(&example, 1).count == 1);
+}
+
 int main(void)
 {
     XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .started = 5,
@@ -185,6 +206,8 @@ int main(void)
     bounded_candidate();
     discovered_diversity();
     startup_diversity();
+    builtin_address_scope();
+    puts("Built-in DNS seeds require public address classes; local operator seeds still work.");
     retry_budget();
     puts("Learned peers release unreachable slots; handshake failures and explicit peers retain backoff.");
     puts("Saved peers and DNS answers skip subnet clashes without wasting available slots.");

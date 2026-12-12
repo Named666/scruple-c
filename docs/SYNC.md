@@ -181,7 +181,11 @@ expands their usable IPv4 and IPv6 records into deduplicated numeric endpoints
 up to the eight-slot outbound cap; unresolved seeds are checked every 30
 seconds while slots remain. Devnet has no automatic seeds. `--no-dns-seeds`
 disables the built-ins, and repeatable `--seed HOST:PORT` supplies explicit
-bootstrap names or IPs even when built-ins are disabled. When caught up with
+bootstrap names or IPs even when built-ins are disabled. Built-in testnet
+DNS accepts only the public address classes used by the current Rust peer
+policy. Explicit `--seed` remains a trusted C override for isolated networks
+and can resolve to loopback or LAN addresses; current Rust applies its public
+address restriction more broadly on testnet. When caught up with
 four negotiated community peers, C graduates the oldest idle DNS seed aged at
 least 20 seconds, at most one every five seconds. It protects in-flight sync
 and reuses the freed slot. Below four community peers, C can also replace an

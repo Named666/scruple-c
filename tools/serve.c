@@ -2375,6 +2375,7 @@ int main(int argc, char **argv)
         memcpy(upstream[0].host, mining_peers.relay.host, sizeof mining_peers.relay.host);
         memcpy(upstream[0].port, mining_peers.relay.port, sizeof mining_peers.relay.port);
     }
+    size_t operator_seed_count = seed_count;
     if (net == XSL_TESTNET && !no_dns_seeds) {
         static const XslFollowPeer testnet_seeds[] = {
             {"seed1.testnet.scruple.money", "28333"},
@@ -2541,7 +2542,8 @@ int main(int argc, char **argv)
                                 (const struct sockaddr *)&local, local_len};
     XslFollow *manager = xsl_follow_start(upstream, upstream_count,
                                            saved_upstream, saved_upstream_count,
-                                           seeds, seed_count, outbound_session, &outbound);
+                                           seeds, seed_count, operator_seed_count,
+                                           outbound_session, &outbound);
     if (!manager) {
         xsl_peer_inbox_stop(inbox);
         fputs("Could not start outbound sync.\n", stderr);
