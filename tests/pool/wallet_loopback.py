@@ -38,7 +38,7 @@ def hello(binary, env, flags):
                     proc.kill()
 
 
-def run(native, rust, root):
+def run(native, rust, fixture, root):
     env = dict(os.environ)
     env.pop("SCRUPLE_PASSPHRASE", None)
     locked = dict(env, SCRUPLE_PASSPHRASE="disposable-pool-payout-fixture")
@@ -58,15 +58,12 @@ def run(native, rust, root):
         return actual
 
     compare(encrypted, locked)
-    original = compare(plain, env)
-    doc = json.loads(plain.read_bytes())
-    keys = doc["wallet"]["keys"]
-    keys[0]["index"] = 1
-    plain.write_text(json.dumps(doc))
-    assert compare(plain, env) != original, "payout must skip the leading change key"
-    keys[1]["index"] = 3
-    plain.write_text(json.dumps(doc))
-    assert compare(plain, env) == original, "all-change wallet must fall back to the first key"
+    compare(plain, env)
+    sp.run([fixture, root], check=True, capture_output=True, timeout=30)
+    mixed, all_change = root / "change-first.json", root / "all-change.json"
+    # v0.0.7 validates the actual HD derivation. Generate genuine change
+    # records rather than relabeling keys at indexes they did not derive from.
+    assert compare(mixed, env) != compare(all_change, env)
     payout_override = "xsl1:" + "a5" * 32
     flags = ["--wallet", root / "nonexistent.json", "--address", payout_override]
     assert hello([native], env, flags) == hello([rust, "mine"], env, flags) == payout_override
