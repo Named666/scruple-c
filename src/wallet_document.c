@@ -188,6 +188,50 @@ int xsl_wallet_envelope_fields(XslJsonView v, XslJsonView out[static XSL_WALLET_
     return xsl_json_fields(v, names, out, COUNT(names));
 }
 
+static int compare_hd_indices(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+static int wallet_hd_indices_unique(XslJsonView payload)
+{
+    static const char *const fields[] = {"master_seed_hex", "keys"};
+    static const char *const key_fields[] = {"index"};
+    XslJsonView f[COUNT(fields)], row, field[COUNT(key_fields)];
+    if (!xsl_json_fields(payload, fields, f, COUNT(f))) return 0;
+    /* Legacy aliases are allowed; Rust checks index uniqueness only for HD. */
+    if (xsl_json_null(f[0])) return 1;
+    XslJsonArray keys;
+    if (!xsl_json_array(f[1], &keys)) return 0;
+    uint32_t *indices = NULL;
+    size_t count = 0, capacity = 0;
+    int ok = 0, step;
+    while ((step = xsl_json_next(&keys, &row)) > 0) {
+        uint32_t index;
+        if (!xsl_json_fields(row, key_fields, field, COUNT(field))) goto done;
+        if (xsl_json_null(field[0])) continue;
+        if (!xsl_wallet_u32(field[0], &index)) goto done;
+        if (count == capacity) {
+            if (capacity > SIZE_MAX / sizeof *indices / 2) goto done;
+            size_t next = capacity ? capacity * 2 : 16;
+            uint32_t *grown = realloc(indices, next * sizeof *grown);
+            if (!grown) goto done;
+            indices = grown;
+            capacity = next;
+        }
+        indices[count++] = index;
+    }
+    if (step < 0) goto done;
+    if (count > 1) qsort(indices, count, sizeof *indices, compare_hd_indices);
+    for (size_t i = 1; i < count; ++i)
+        if (indices[i - 1] == indices[i]) goto done;
+    ok = 1;
+done:
+    free(indices);
+    return ok;
+}
+
 XslWalletViewResult xsl_wallet_document_load(const char *path, int private_only,
                                             XslWalletPassphrase pass, void *ctx,
                                             XslWalletDocument *doc)
@@ -211,7 +255,9 @@ XslWalletViewResult xsl_wallet_document_load(const char *path, int private_only,
                 !xsl_json_object(doc->plain.data, doc->plain.size, &doc->payload)) goto failed;
         } else doc->payload = doc->fields[2];
     }
-    if (!doc->payload.start || *doc->payload.start != '{') goto failed;
+    result = XSL_WALLET_VIEW_INVALID;
+    if (!doc->payload.start || *doc->payload.start != '{' ||
+        !wallet_hd_indices_unique(doc->payload)) goto failed;
     return XSL_WALLET_VIEW_OK;
 failed:
     xsl_wallet_document_wipe(doc);
