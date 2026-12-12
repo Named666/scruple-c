@@ -439,7 +439,7 @@ int xsl_store_has_block(XslStore *s, const XslHash id)
 {
     const Bytes key = {id, 32};
     sqlite3_stmt *q = query(s, "SELECT 1 FROM active WHERE id=?1 AND length(body)>0"
-                               " UNION ALL SELECT 1 FROM side WHERE id=?1 LIMIT 1", &key, 1);
+                               " UNION ALL SELECT 1 FROM side WHERE id=?1 AND length(body)>0 LIMIT 1", &key, 1);
     if (!q) return -1;
     int step = sqlite3_step(q);
     sqlite3_finalize(q);
@@ -613,21 +613,39 @@ int xsl_store_pruned_below(XslStore *s, uint64_t *height)
     return s && height && retention_read(s, &keep, height);
 }
 
+/* Preserve side metadata for ancestry lookup and the too-deep reorg check.
+ * A best-header branch may still need its already-received bodies for sync. */
+static int prune_side_bodies(XslStore *s, const Bytes *floor)
+{
+    return insert(s, "UPDATE side SET body=x'' WHERE h<?1 AND length(body)>0"
+                  " AND NOT EXISTS (SELECT 1 FROM best_height"
+                  " WHERE best_height.h=side.h AND best_height.id=side.id)", floor, 1);
+}
+
 /* Requires the active writer transaction; prune only after fork selection.
  * Empty body is an explicit tombstone: active identity and work survive. */
-static int prune_active(XslStore *s, uint64_t tip)
+static int prune_retained(XslStore *s, uint64_t tip, int reconcile)
 {
     uint64_t keep, below;
     if (!retention_read(s, &keep, &below)) return 0;
-    if (!keep || tip <= keep || tip - keep + 1 <= below) return 1;
+    if (!keep) return 1;
+    uint64_t floor = tip > keep ? tip - keep + 1 : 0;
+    if (floor <= below) {
+        if (!reconcile || !below) return 1;
+        uint8_t boundary[HEIGHT];
+        encode_be(boundary, HEIGHT, below);
+        const Bytes marker = {boundary, HEIGHT};
+        return prune_side_bodies(s, &marker);
+    }
     uint8_t first[HEIGHT], end[HEIGHT];
     encode_be(first, HEIGHT, below ? below : 1);
-    encode_be(end, HEIGHT, tip - keep + 1);
+    encode_be(end, HEIGHT, floor);
     const Bytes range[] = {{first, HEIGHT}, {end, HEIGHT}};
     const Bytes marker = {end, HEIGHT};
     return insert(s, "UPDATE active SET body=x'' WHERE h>=?1 AND h<?2", range, 2) &&
            insert(s, "DELETE FROM undo WHERE h>=?1 AND h<?2", range, 2) &&
-           insert(s, "UPDATE prune_state SET below=?1 WHERE id=0", &marker, 1);
+           insert(s, "UPDATE prune_state SET below=?1 WHERE id=0", &marker, 1) &&
+           prune_side_bodies(s, &marker);
 }
 
 static int txindex_setting(XslStore *s, int *indexed)
@@ -805,7 +823,7 @@ XslStoreStatus xsl_store_prune_configure(XslStore *s, uint64_t keep)
     encode_be(limit, HEIGHT, keep);
     const Bytes arg = {limit, HEIGHT};
     int ok = insert(s, "UPDATE prune_state SET keep=?1 WHERE id=0", &arg, 1) &&
-             prune_active(s, tip.height);
+             prune_retained(s, tip.height, 1);
     return finish(s, ok ? XSL_STORE_OK : XSL_STORE_IO);
 }
 
@@ -1031,6 +1049,8 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
           "keep BLOB NOT NULL CHECK(length(keep)=8),below BLOB NOT NULL CHECK(length(below)=8));"
         "INSERT INTO prune_state VALUES(0,zeroblob(8),zeroblob(8));"
         "PRAGMA user_version=9")) goto fail;
+    if (!exec_sql(s, "CREATE INDEX IF NOT EXISTS side_bodies_by_height ON side(h)"
+                     " WHERE length(body)>0")) goto fail;
     uint64_t keep, below;
     if (!txindex_setting(s, &s->txindex_enabled) || !retention_read(s, &keep, &below) ||
         (s->txindex_enabled && (keep || below))) { status = XSL_STORE_FORMAT; goto fail; }
@@ -1272,7 +1292,8 @@ XslStoreStatus xsl_store_add_header(XslStore *s, const XslIndexedHeader *h, int 
     return result;
 }
 
-static XslStoreStatus promote_body(XslStore *s, const XslIndexedHeader *h, XslStoreStatus status)
+static XslStoreStatus promote_body(XslStore *s, const XslIndexedHeader *h,
+                                   XslStoreStatus status, int advance)
 {
     if (status != XSL_STORE_OK) return status;
     XslIndexedHeader best;
@@ -1281,7 +1302,8 @@ static XslStoreStatus promote_body(XslStore *s, const XslIndexedHeader *h, XslSt
     int cmp = memcmp(h->chain_work, best.chain_work, 32);
     const Bytes arg = {h->id, 32};
     if (!insert(s, "DELETE FROM pending_header WHERE id=?1", &arg, 1) ||
-        ((cmp > 0 || (cmp == 0 && !body)) && !set_best(s, h)))
+        ((cmp > 0 || (cmp == 0 && !body)) && !set_best(s, h)) ||
+        (advance && !prune_retained(s, h->height, 0)))
         return XSL_STORE_IO;
     return XSL_STORE_OK;
 }
@@ -1303,8 +1325,7 @@ static XslStoreStatus connect_block(XslStore *s, const XslIndexedHeader *h,
     if (memcmp(h->chain_work, tip.chain_work, 32) <= 0) return finish(s, XSL_STORE_STALE);
     int conclusive = 0;
     XslStoreStatus status = stage_extend(s, h, data, len, verify, ctx, body_status, &conclusive);
-    if (status == XSL_STORE_OK && !prune_active(s, h->height)) status = XSL_STORE_IO;
-    return finish_body(s, h->id, promote_body(s, h, status), conclusive);
+    return finish_body(s, h->id, promote_body(s, h, status, 1), conclusive);
 }
 
 XslStoreStatus xsl_store_connect(XslStore *s, const XslIndexedHeader *h,
@@ -1404,8 +1425,7 @@ XslStoreStatus xsl_store_submit_tracked(XslStore *s, const XslIndexedHeader *h,
     int wins = memcmp(h->chain_work, tip.chain_work, 32) > 0;
     if (wins && memcmp(h->header.prev_hash, tip.id, 32) == 0) {
         XslStoreStatus status = stage_extend(s, h, data, len, verify, ctx, body_status, &conclusive);
-        if (status == XSL_STORE_OK && !prune_active(s, h->height)) status = XSL_STORE_IO;
-        status = finish_body(s, h->id, promote_body(s, h, status), conclusive);
+        status = finish_body(s, h->id, promote_body(s, h, status, 1), conclusive);
         if (status == XSL_STORE_OK && became_tip) *became_tip = 1;
         return status;
     }
@@ -1446,8 +1466,7 @@ done:
     free(branch.ids);
     if (status == XSL_STORE_PRUNED && pruned)
         *pruned = (XslPrunedReorg){branch.fork_height, below};
-    if (status == XSL_STORE_OK && wins && !prune_active(s, h->height)) status = XSL_STORE_IO;
-    status = finish_body(s, h->id, promote_body(s, h, status), conclusive);
+    status = finish_body(s, h->id, promote_body(s, h, status, wins), conclusive);
     if (status == XSL_STORE_OK && wins && disconnected && previous.height > branch.fork_height)
         *disconnected = (XslDisconnectedBranch){previous, branch.fork_height};
     if (status == XSL_STORE_OK && became_tip) *became_tip = wins;

@@ -30,6 +30,9 @@ def snapshot(db):
 def main(node, store_probe):
     with tempfile.TemporaryDirectory(prefix="xsl-retained-startup-") as tmp:
         root = Path(tmp)
+        for mode in ("side-retention-live", "side-retention-startup", "side-retention-best"):
+            subprocess.run([store_probe, root / (mode + ".sqlite3"), "devnet", mode],
+                           check=True, timeout=10, capture_output=True)
         healthy = root / "healthy"
         healthy.mkdir()
         database = healthy / "chain.sqlite3"
