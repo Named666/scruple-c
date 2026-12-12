@@ -130,25 +130,55 @@ function mempoolPage(result) {
     asList(result.txs).length > 128 ? notice('Showing the first 128 transactions.') : null));
 }
 
-function searchResult(kind, data) {
+const EXPLORER_ROW_LIMIT = 128;
+
+function explorerRows(labels, values, row, empty) {
+  const rows = asList(values);
+  return h('div', {},
+    table(labels, rows.slice(0, EXPLORER_ROW_LIMIT).map(row), empty),
+    rows.length > EXPLORER_ROW_LIMIT ? notice('Showing the first 128 rows.') : null);
+}
+
+function searchResult(kind, data, lookup) {
   if (kind === 'block') return section('Block ' + displayNumber(data.height), keyValues([
     ['Hash', displayText(data.hash)], ['Previous hash', displayText(data.prev_hash)], ['Merkle root', displayText(data.merkle_root)],
     ['Time', time(data.timestamp)], ['Target', displayText(data.target_bits)], ['Transactions', displayNumber(data.tx_count)],
     ['Size (bytes)', displayNumber(data.bytes)],
-  ]), table(['Transaction ID'], asList(data.txids).slice(0, 128).map(id => [textCell(displayText(id), true)]), 'No transaction IDs returned.'),
-  asList(data.txids).length > 128 ? notice('Showing the first 128 transaction IDs.') : null);
+  ]), explorerRows(['Transaction ID'], data.txids, id => [
+    h('td', { class: 'mono' }, typeof id === 'string' && /^[a-f0-9]{64}$/i.test(id)
+      ? h('button', { type: 'button', onclick: () => lookup('transaction', id) }, id)
+      : blank),
+  ], 'No transaction IDs returned.'));
   return section('Transaction details', keyValues([
     ['Transaction ID', displayText(data.txid)], ['Witness ID', displayText(data.wtxid)], ['Status', displayText(data.status)],
     ['Confirmations', displayNumber(data.confirmations)], ['Block height', displayNumber(data.block_height)],
-    ['Bytes', displayNumber(data.bytes)], ['Fee (grains)', displayNumber(data.fee)],
-  ]), table(['Output address', 'Amount (grains)'], asList(data.outputs).slice(0, 128).map(output => [
-    textCell(displayText(output.address), true), textCell(displayNumber(output.amount)),
-  ]), 'No outputs returned.'));
+    ['Transaction index', displayNumber(data.tx_index)], ['Bytes', displayNumber(data.bytes)],
+    ['Fee (grains)', displayNumber(data.fee)],
+  ]), h('h3', {}, 'Inputs'),
+  explorerRows(['Height:tx:out', 'Previous output address', 'Amount (grains)'], data.inputs, input => [
+    textCell([input.height, input.tx_index, input.out_index].map(n => Number.isSafeInteger(n) ? String(n) : blank).join(':'), true),
+    textCell(displayText(input.address), true), textCell(displayNumber(input.amount)),
+  ], data.is_coinbase === true ? 'Coinbase transaction: no previous outputs.' : 'No inputs returned.'),
+  h('h3', {}, 'Outputs'),
+  explorerRows(['Index', 'Output address', 'Amount (grains)'], data.outputs, output => [
+    textCell(displayNumber(output.index)), textCell(displayText(output.address), true), textCell(displayNumber(output.amount)),
+  ], 'No outputs returned.'));
 }
 
 function explorer() {
   const [search, setSearch] = signal(null);
   let generation = 0;
+  async function lookup(kind, value) {
+    const id = ++generation;
+    setSearch({ stage: 'loading' });
+    try {
+      const { method, params } = requestForSearch(kind, value);
+      const result = await readNode(method, params);
+      if (id === generation) setSearch({ stage: 'ready', kind, result });
+    } catch (error) {
+      if (id === generation) setSearch({ stage: 'error', message: error.message || 'Read failed.' });
+    }
+  }
   const form = createComponent('form', {
     attrs: { class: 'search' },
     children: [
@@ -157,18 +187,9 @@ function explorer() {
       h('label', {}, 'Height or hash', h('input', { name: 'value', type: 'text', required: true, maxlength: '64', autocomplete: 'off', spellcheck: 'false' })),
       h('button', { type: 'submit' }, 'Look up'),
     ],
-    async onSubmit(_event, element) {
+    onSubmit(_event, element) {
       const data = new FormData(element);
-      const kind = data.get('kind');
-      const id = ++generation;
-      setSearch({ stage: 'loading' });
-      try {
-        const { method, params } = requestForSearch(kind, data.get('value'));
-        const result = await readNode(method, params);
-        if (id === generation) setSearch({ stage: 'ready', kind, result });
-      } catch (error) {
-        if (id === generation) setSearch({ stage: 'error', message: error.message || 'Read failed.' });
-      }
+      return lookup(data.get('kind'), data.get('value'));
     },
     onUnmount: () => { generation += 1; },
   });
@@ -179,7 +200,7 @@ function explorer() {
         if (!value) return notice('Enter a block height or 64-digit hex hash.');
         if (value.stage === 'loading') return notice('Looking up local chain data…');
         if (value.stage === 'error') return notice(value.message, 'alert');
-        return searchResult(value.kind, value.result);
+        return searchResult(value.kind, value.result, lookup);
       }),
     readPanel(() => readNode('get_headers', { count: 16 }), data => section('Recent headers',
       table(['Height', 'Hash', 'Time', 'Target'], asList(data.headers).slice().reverse().map(header => [
