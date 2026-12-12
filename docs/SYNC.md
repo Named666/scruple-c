@@ -152,6 +152,7 @@ metadata. For combined operation use the persistent [node command](#persistent-l
 ## Persistent local node
 
 For the named launch, use `build/scruple-c-node node --network devnet|testnet`.
+For public testnet acceptance, see [Prove a standalone C node](PUBLIC-NODE.md).
 The same runtime also supports the original positional invocation below.
 `--data-dir DIR` uses `DIR/chain.sqlite3` and `DIR/.cookie`; existing Rust
 chain directories are rejected. `--peer HOST:PORT` is repeatable and uses the
