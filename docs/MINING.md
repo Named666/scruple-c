@@ -174,7 +174,7 @@ shutdown. It logs the C and Rust revisions and exact accepted hashes. The
 regular push and pull-request suite keeps its one-block testnet check.
 None of these runs connects to the public testnet.
 
-## Pool work engine (not a network client)
+## Pool protocol components (not a mining command)
 
 The C work engine in `src/pool_work.c` mirrors the typed job and share rules
 in Rust v0.0.6 `src/pool.rs` and `RandomXMiner::mine_pool_range`. It validates
@@ -206,5 +206,24 @@ is reached it reports a resource event without replacing current work.
 The socket adapter must reconnect or wait for a clean job on that event.
 The application owns writes, queue ordering, and the actual worker lifecycle.
 
-WebSocket/TLS, transport-level reconnect, worker scheduling, and the pool CLI
-remain open. No public pools are contacted by these tests.
+The optional transport uses [libcurl WebSocket support](https://curl.se/libcurl/c/libcurl-ws.html)
+for WS and WSS. It assembles split text frames under the 256 KiB JSON limit,
+discards binary data, and requires WSS trust-chain and hostname verification.
+The default build, node, and solo miner do not link libcurl. To test the
+transport on a POSIX host, install an up-to-date WebSocket-enabled libcurl
+(API baseline 8.14.1), Python 3, and the OpenSSL command-line tool, then run:
+
+```sh
+./nob pool-ws-probe
+python3 tests/pool/ws_loopback.py
+```
+
+For a separately installed libcurl, set `CURL_INCLUDE_DIR` (the directory
+containing `curl/curl.h`) and `CURL_LIBRARY` (the shared library path); set your
+loader search path as needed. The loopback fixture passes a pool transcript
+through the C session including Hello, Welcome, Job, Submit, and ShareAck.
+It also checks fragmented delivery, WebSocket ping, length limits, and WSS
+rejection for untrusted certificates and incorrect hostnames. No public
+pools are contacted. The submitted digest in this fixture is synthetic;
+connecting actual hashing workers, reconnect orchestration, and exposing
+the native pool CLI remain open.
