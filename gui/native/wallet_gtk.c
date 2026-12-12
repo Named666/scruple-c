@@ -2,9 +2,25 @@
 #include "wallet.h"
 #include "wallet_crypto.h"
 
+#include <inttypes.h>
 #include <string.h>
 
 static const char wallet_path_key[] = "scruple-native-wallet-path";
+static const char wallet_bar_key[] = "scruple-native-wallet-bar";
+static XslRpcClient wallet_rpc;
+static gboolean working;
+
+void scruple_gui_wallet_rpc(const char *loopback, const char *cookie)
+{
+    wallet_rpc = (XslRpcClient){loopback, cookie, 2500};
+}
+
+void scruple_gui_wallet_drain(void)
+{
+    /* Don't cut a wallet writer off before its atomic file commit. The
+     * managed node stays alive until the existing operation has drained. */
+    while (working) g_main_context_iteration(NULL, TRUE);
+}
 
 static GtkWidget *dialog(GtkWindow *parent, const char *title, const char *action)
 {
@@ -52,7 +68,8 @@ static GtkWidget *secret_input(GtkWidget *box, const char *hint)
 
 /* Returns a copied passphrase, an empty string for explicit unencrypted use,
  * or NULL for cancel. Neither the phrase nor the passphrase crosses IPC. */
-static char *ask_passphrase(GtkWindow *parent, const char *title, gboolean create)
+static char *ask_passphrase(GtkWindow *parent, const char *title, gboolean create,
+                            char **recovery)
 {
     GtkWidget *d = dialog(parent, title, create ? "_Save wallet" : "_Continue");
     g_object_ref_sink(d);
@@ -63,6 +80,8 @@ static char *ask_passphrase(GtkWindow *parent, const char *title, gboolean creat
         "Enter the wallet passphrase. Leave blank only if the wallet is unencrypted.");
     gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
     gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 4);
+    GtkWidget *phrase = recovery ? secret_input(box, "Space-separated BIP-39 words") : NULL;
+    if (phrase) g_object_ref(phrase);
     GtkWidget *p = secret_input(box, "Passphrase");
     GtkWidget *again = create ? secret_input(box, "Confirm passphrase") : NULL;
     GtkWidget *plain = create ? gtk_check_button_new_with_label("Save unencrypted (private file)") : NULL;
@@ -73,16 +92,23 @@ static char *ask_passphrase(GtkWindow *parent, const char *title, gboolean creat
     char *copy = NULL;
     while (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT) {
         const char *text = gtk_entry_get_text(GTK_ENTRY(p));
-        if (!create || (*text && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(plain)) &&
+        if ((!phrase || *gtk_entry_get_text(GTK_ENTRY(phrase))) &&
+            (!create || (*text && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(plain)) &&
                          !strcmp(text, gtk_entry_get_text(GTK_ENTRY(again)))) ||
             (!*text && !*gtk_entry_get_text(GTK_ENTRY(again)) &&
-             gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(plain)))) {
+             gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(plain))))) {
             copy = g_strdup(text);
+            if (recovery) *recovery = g_strdup(gtk_entry_get_text(GTK_ENTRY(phrase)));
             break;
         }
         notice(GTK_WINDOW(d), GTK_MESSAGE_WARNING, "Check your passphrase",
-               "Enter matching passphrases, or clear both fields and choose unencrypted.");
+               recovery ? "Enter the recovery words and matching passphrases, or explicitly choose unencrypted."
+                        : "Enter matching passphrases, or clear both fields and choose unencrypted.");
         if (!gtk_widget_get_visible(d)) break;
+    }
+    if (phrase) {
+        gtk_entry_set_text(GTK_ENTRY(phrase), "");
+        g_object_unref(phrase);
     }
     gtk_entry_set_text(GTK_ENTRY(p), "");
     g_object_unref(p);
@@ -122,7 +148,7 @@ static void create_wallet(GtkButton *button, GtkWindow *parent)
     (void)button;
     char *path = choose(parent, TRUE);
     if (!path) return;
-    char *pass = ask_passphrase(parent, "Create Scruple wallet", TRUE);
+    char *pass = ask_passphrase(parent, "Create Scruple wallet", TRUE, NULL);
     if (!pass) { g_free(path); return; }
     XslWalletReceive address;
     char phrase[XSL_BIP39_PHRASE_MAX] = {0};
@@ -164,7 +190,7 @@ static void open_wallet(GtkButton *button, GtkWindow *parent)
     (void)button;
     char *path = choose(parent, FALSE);
     if (!path) return;
-    char *pass = ask_passphrase(parent, "Open Scruple wallet", FALSE);
+    char *pass = ask_passphrase(parent, "Open Scruple wallet", FALSE, NULL);
     if (!pass) { g_free(path); return; }
     XslWalletReceive address;
     int encrypted;
@@ -186,7 +212,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
         notice(parent, GTK_MESSAGE_INFO, "Open a wallet first", "Choose Create wallet or Open wallet.");
         return;
     }
-    char *pass = ask_passphrase(parent, "Generate a new receive address", FALSE);
+    char *pass = ask_passphrase(parent, "Generate a new receive address", FALSE, NULL);
     if (!pass) { g_free(path); return; }
     XslWalletReceive address;
     XslWalletAppendResult result = scruple_gui_wallet_receive(path, *pass ? pass : NULL, &address);
@@ -197,6 +223,100 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
+typedef struct {
+    char *path, *password, *phrase;
+    gboolean recovery;
+    XslWalletCreateResult creation;
+    XslRescanResult scan;
+    XslRescanSummary summary;
+} WalletScan;
+
+static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    WalletScan *op = data;
+    const char *pass = *op->password ? op->password : NULL;
+    if (op->phrase) {
+        op->creation = scruple_gui_wallet_recover(op->path, op->phrase, pass);
+        forget_passphrase(op->phrase);
+        op->phrase = NULL;
+    }
+    if (op->creation == XSL_WALLET_CREATE_OK)
+        op->scan = scruple_gui_wallet_rescan(op->path, pass, &wallet_rpc, &op->summary);
+    forget_passphrase(op->password);
+    op->password = NULL;
+    g_task_return_boolean(task, TRUE);
+}
+
+static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
+{
+    (void)unused;
+    WalletScan *op = g_task_get_task_data(G_TASK(result));
+    GtkWindow *parent = GTK_WINDOW(source);
+    working = FALSE;
+    if (gtk_widget_get_visible(GTK_WIDGET(parent))) {
+        GtkWidget *toolbar = g_object_get_data(source, wallet_bar_key);
+        gtk_widget_set_sensitive(toolbar, TRUE);
+        if (op->creation != XSL_WALLET_CREATE_OK) {
+            notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
+                   op->creation == XSL_WALLET_CREATE_INPUT ? "The BIP-39 words or checksum are invalid."
+                   : op->creation == XSL_WALLET_CREATE_EXISTS ? "A wallet already exists at that path."
+                   : "The new wallet could not be saved.");
+        } else {
+            g_object_set_data_full(source, wallet_path_key, g_strdup(op->path), g_free);
+            if (op->scan == XSL_RESCAN_OK) {
+                char *details = g_strdup_printf(
+                    "%zu matching unspent outputs; %" PRIu64 ".%08" PRIu64 " XSL at the local node's current tip.",
+                    op->summary.utxos, op->summary.balance / UINT64_C(100000000),
+                    op->summary.balance % UINT64_C(100000000));
+                notice(parent, GTK_MESSAGE_INFO, "Wallet scan complete", details);
+                g_free(details);
+            } else notice(parent, GTK_MESSAGE_WARNING, op->recovery ? "Wallet restored; scan did not finish" : "Scan did not finish",
+                          "Check the local node, passphrase, and wallet lock, then choose Rescan wallet.");
+        }
+    }
+    g_free(op->path);
+    g_free(op);
+}
+
+static void start_scan(GtkWindow *parent, gboolean recovery)
+{
+    if (working) return;
+    char *path = recovery ? choose(parent, TRUE) :
+        g_strdup(g_object_get_data(G_OBJECT(parent), wallet_path_key));
+    if (!path) {
+        if (!recovery) notice(parent, GTK_MESSAGE_INFO, "Open a wallet first",
+                              "Choose Create wallet, Recover wallet or Open wallet.");
+        return;
+    }
+    char *words = NULL;
+    char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" : "Rescan wallet",
+                                recovery, recovery ? &words : NULL);
+    if (!pass) { g_free(path); return; }
+    WalletScan *op = g_new0(WalletScan, 1);
+    *op = (WalletScan){.path = path, .password = pass, .phrase = words, .recovery = recovery};
+    GtkWidget *toolbar = g_object_get_data(G_OBJECT(parent), wallet_bar_key);
+    gtk_widget_set_sensitive(toolbar, FALSE);
+    working = TRUE;
+    GTask *task = g_task_new(parent, NULL, finish_scan, NULL);
+    g_task_set_task_data(task, op, NULL);
+    g_task_run_in_thread(task, run_scan);
+    g_object_unref(task);
+}
+
+static void recover_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, TRUE);
+}
+
+static void rescan_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, FALSE);
+}
+
 GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window)
 {
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -204,9 +324,16 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window)
     GtkWidget *create = gtk_button_new_with_mnemonic("_Create wallet");
     GtkWidget *open = gtk_button_new_with_mnemonic("_Open wallet");
     GtkWidget *receive = gtk_button_new_with_mnemonic("_New receive address");
+    GtkWidget *recover = gtk_button_new_with_mnemonic("_Recover wallet");
+    GtkWidget *rescan = gtk_button_new_with_mnemonic("_Rescan wallet");
+    g_object_set_data(G_OBJECT(window), wallet_bar_key, bar);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), receive, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bar), recover, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bar), rescan, FALSE, FALSE, 0);
+    g_signal_connect(recover, "clicked", G_CALLBACK(recover_wallet), window);
+    g_signal_connect(rescan, "clicked", G_CALLBACK(rescan_wallet), window);
     g_signal_connect(create, "clicked", G_CALLBACK(create_wallet), window);
     g_signal_connect(open, "clicked", G_CALLBACK(open_wallet), window);
     g_signal_connect(receive, "clicked", G_CALLBACK(receive_address), window);

@@ -33,6 +33,16 @@ done
 if [ -z "$port" ] || [ ! -s "$temp/node/.cookie" ]; then cat "$temp/node.log" >&2; exit 1; fi
 (umask 077; printf '%064d\n' 0 > "$temp/rejected-cookie")
 build/gui-native/native-ipc-test "127.0.0.1:$port" "$temp/node/.cookie" "$temp/rejected-cookie"
+if [ "${SCRUPLE_GUI_TEST_RESCAN:-0}" = 1 ]; then
+    payout=$(build/gui-native/native-wallet-test recover "$temp/synthetic-wallet.json")
+    build/gui-native/native-wallet-test rescan "$temp/synthetic-wallet.json" "127.0.0.1:$port" "$temp/node/.cookie" >/dev/null
+    if [ -n "${SCRUPLE_GUI_TEST_MINER:-}" ]; then
+        "$SCRUPLE_GUI_TEST_MINER" mine --network devnet --rpc "127.0.0.1:$port" --data-dir "$temp/node" \
+            --blocks 1 --to "$payout" >/dev/null
+        build/gui-native/native-wallet-test funded-rescan "$temp/synthetic-wallet.json" \
+            "127.0.0.1:$port" "$temp/node/.cookie" >/dev/null
+    fi
+fi
 if [ "$desktop" = 1 ]; then
     build/gui-native/scruple-c-gui-smoke "$PWD/build/gui-native/assets" "127.0.0.1:$port" \
         "$temp/node/.cookie" "$PWD/gui/test/native-smoke.js"

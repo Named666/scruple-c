@@ -65,3 +65,25 @@ XslWalletAppendResult scruple_gui_wallet_receive(const char *path, const char *p
 {
     return xsl_wallet_append_receive(path, passphrase, &password, receive);
 }
+
+
+XslWalletCreateResult scruple_gui_wallet_recover(const char *path, const char *mnemonic,
+    const char *password)
+{
+    uint8_t entropy[32];
+    size_t entropy_len;
+    char canonical[XSL_BIP39_PHRASE_MAX], address[XSL_ADDRESS_TEXT_MAX];
+    XslWalletCreateResult status = XSL_WALLET_CREATE_INPUT;
+    if (xsl_bip39_mnemonic_to_entropy_n(mnemonic, entropy, &entropy_len))
+        status = xsl_wallet_create(path, entropy, entropy_len, XSL_WALLET_DEFAULT_GAP,
+                                   password, canonical, address);
+    xsl_wallet_crypto_wipe(canonical, sizeof canonical);
+    xsl_wallet_crypto_wipe(entropy, sizeof entropy);
+    return status;
+}
+
+XslRescanResult scruple_gui_wallet_rescan(const char *path, const char *password,
+    const XslRpcClient *rpc, XslRescanSummary *summary)
+{
+    return xsl_wallet_rescan(path, passphrase, &password, rpc, XSL_WALLET_DEFAULT_GAP, summary);
+}
