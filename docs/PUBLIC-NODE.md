@@ -85,12 +85,13 @@ enablement remains a separate software and verification milestone.
 
 ## Offline historical mainnet evidence
 
-The named-node test includes [historical blocks 1–3](../tests/p2p/fixtures/mainnet-prefix.json).
+The named-node test includes [historical blocks 1–26](../tests/p2p/fixtures/mainnet-prefix.json).
 The inputs are canonical bytes and IDs from the official explorer's
 [block endpoint](https://explorer.scruple.money/api/block/1). CI does not
 contact the explorer or any live peer. The pinned Rust node first validates
 the blocks from genesis. A fresh C node syncs them over loopback, serves them
 to a second Rust node after the original source stops, and reopens the same
-tip. The test compares exact block bytes, cumulative work, and coinbase UTXOs.
-This is a small early-chain fixture, not proof of public mainnet sync, signed
-mainnet spends, or readiness to mine.
+tip. The test compares exact block bytes, cumulative work, and UTXOs.
+Block 26 spends one mature coinbase output with a signature; the fixture also
+checks its fee, new outputs, and the coinbase fee reward. This is an early-chain
+fixture, not proof of public mainnet sync or readiness to mine.
