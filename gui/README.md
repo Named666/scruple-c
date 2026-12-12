@@ -118,7 +118,11 @@ on each operation; it does not keep a decrypted wallet open in memory. These
 controls are native GTK, not WebView IPC. **Recover wallet** restores from
 BIP-39 words with the official 20-address gap, then scans the attached local
 node. **Rescan wallet** retries independently if the node is unavailable. A
-scan is a view of that node's current tip, not proof that it is synchronized. The browser preview cannot create,
+scan is a view of that node's current tip, not proof that it is synchronized.
+**Wallet balance** reads the local confirmed outputs with spendable, immature,
+frozen mature and locally reserved amounts listed separately. A changed tip
+makes the result unavailable rather than mixing two chain views. Unconfirmed
+incoming funds, full mempool reconciliation and history are not displayed. The browser preview cannot create,
 open, or modify a wallet.
 
 The toolbar is not yet the full official Wallet view. Its address display is

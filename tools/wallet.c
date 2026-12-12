@@ -415,6 +415,7 @@ static int query_wallet(int argc, char **argv, int rescan)
     case XSL_WALLET_BALANCE_RPC: fprintf(stderr, "error: %s\n", xsl_rpc_call_error(b.rpc_error)); break;
     case XSL_WALLET_BALANCE_RESPONSE: fputs("error: invalid UTXO response\n", stderr); break;
     case XSL_WALLET_BALANCE_RESOURCES: fputs("error: balance resource limit exceeded\n", stderr); break;
+    case XSL_WALLET_BALANCE_STALE: fputs("error: active tip changed; refresh balance\n", stderr); break;
     }
     return 1;
 usage:

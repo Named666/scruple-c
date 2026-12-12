@@ -223,12 +223,16 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
+typedef enum { RESCAN, RECOVER, BALANCE } WalletAction;
+
 typedef struct {
     char *path, *password, *phrase;
-    gboolean recovery;
+    WalletAction action;
     XslWalletCreateResult creation;
     XslRescanResult scan;
     XslRescanSummary summary;
+    XslWalletBalanceResult balance_status;
+    XslWalletBalance balance;
 } WalletScan;
 
 static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -242,11 +246,38 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         forget_passphrase(op->phrase);
         op->phrase = NULL;
     }
-    if (op->creation == XSL_WALLET_CREATE_OK)
+    if (op->action == BALANCE)
+        op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
+    else if (op->creation == XSL_WALLET_CREATE_OK)
         op->scan = scruple_gui_wallet_rescan(op->path, pass, &wallet_rpc, &op->summary);
     forget_passphrase(op->password);
     op->password = NULL;
     g_task_return_boolean(task, TRUE);
+}
+
+static void show_balance(GtkWindow *parent, const WalletScan *op)
+{
+    if (op->balance_status != XSL_WALLET_BALANCE_OK) {
+        const char *message = op->balance_status == XSL_WALLET_BALANCE_STALE ?
+            "The local chain changed while reading. Refresh the balance." :
+            "Check the wallet file, passphrase, and local node connection.";
+        notice(parent, GTK_MESSAGE_WARNING, "Balance unavailable", message);
+        return;
+    }
+    const XslWalletBalance *b = &op->balance;
+    const uint64_t unit = UINT64_C(100000000);
+    char *detail = g_strdup_printf(
+        "Spendable: %" PRIu64 ".%08" PRIu64 " XSL\n"
+        "Immature rewards: %" PRIu64 ".%08" PRIu64 " XSL\n"
+        "Frozen mature coins: %" PRIu64 ".%08" PRIu64 " XSL\n"
+        "Reserved locally: %" PRIu64 ".%08" PRIu64 " XSL\n"
+        "\n%zu active outputs at local height %" PRIu64
+        ". Unconfirmed incoming funds and other mempool activity are not included.",
+        b->spendable / unit, b->spendable % unit, b->immature / unit, b->immature % unit,
+        b->frozen / unit, b->frozen % unit, b->pending / unit, b->pending % unit,
+        b->output_count, b->height);
+    notice(parent, GTK_MESSAGE_INFO, "Wallet balance", detail);
+    g_free(detail);
 }
 
 static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
@@ -258,7 +289,8 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
     if (gtk_widget_get_visible(GTK_WIDGET(parent))) {
         GtkWidget *toolbar = g_object_get_data(source, wallet_bar_key);
         gtk_widget_set_sensitive(toolbar, TRUE);
-        if (op->creation != XSL_WALLET_CREATE_OK) {
+        if (op->action == BALANCE) show_balance(parent, op);
+        else if (op->creation != XSL_WALLET_CREATE_OK) {
             notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
                    op->creation == XSL_WALLET_CREATE_INPUT ? "The BIP-39 words or checksum are invalid."
                    : op->creation == XSL_WALLET_CREATE_EXISTS ? "A wallet already exists at that path."
@@ -272,7 +304,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
                     op->summary.balance % UINT64_C(100000000));
                 notice(parent, GTK_MESSAGE_INFO, "Wallet scan complete", details);
                 g_free(details);
-            } else notice(parent, GTK_MESSAGE_WARNING, op->recovery ? "Wallet restored; scan did not finish" : "Scan did not finish",
+            } else notice(parent, GTK_MESSAGE_WARNING, op->action == RECOVER ? "Wallet restored; scan did not finish" : "Scan did not finish",
                           "Check the local node, passphrase, and wallet lock, then choose Rescan wallet.");
         }
     }
@@ -280,8 +312,9 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
     g_free(op);
 }
 
-static void start_scan(GtkWindow *parent, gboolean recovery)
+static void start_scan(GtkWindow *parent, WalletAction action)
 {
+    const gboolean recovery = action == RECOVER;
     if (working) return;
     char *path = recovery ? choose(parent, TRUE) :
         g_strdup(g_object_get_data(G_OBJECT(parent), wallet_path_key));
@@ -291,11 +324,12 @@ static void start_scan(GtkWindow *parent, gboolean recovery)
         return;
     }
     char *words = NULL;
-    char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" : "Rescan wallet",
+    char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" :
+                                action == BALANCE ? "Read wallet balance" : "Rescan wallet",
                                 recovery, recovery ? &words : NULL);
     if (!pass) { g_free(path); return; }
     WalletScan *op = g_new0(WalletScan, 1);
-    *op = (WalletScan){.path = path, .password = pass, .phrase = words, .recovery = recovery};
+    *op = (WalletScan){.path = path, .password = pass, .phrase = words, .action = action};
     GtkWidget *toolbar = g_object_get_data(G_OBJECT(parent), wallet_bar_key);
     gtk_widget_set_sensitive(toolbar, FALSE);
     working = TRUE;
@@ -308,13 +342,19 @@ static void start_scan(GtkWindow *parent, gboolean recovery)
 static void recover_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
-    start_scan(parent, TRUE);
+    start_scan(parent, RECOVER);
 }
 
 static void rescan_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
-    start_scan(parent, FALSE);
+    start_scan(parent, RESCAN);
+}
+
+static void balance_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, BALANCE);
 }
 
 GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window)
@@ -326,12 +366,15 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window)
     GtkWidget *receive = gtk_button_new_with_mnemonic("_New receive address");
     GtkWidget *recover = gtk_button_new_with_mnemonic("_Recover wallet");
     GtkWidget *rescan = gtk_button_new_with_mnemonic("_Rescan wallet");
+    GtkWidget *balance = gtk_button_new_with_mnemonic("Wallet _balance");
     g_object_set_data(G_OBJECT(window), wallet_bar_key, bar);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), receive, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), recover, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), rescan, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bar), balance, FALSE, FALSE, 0);
+    g_signal_connect(balance, "clicked", G_CALLBACK(balance_wallet), window);
     g_signal_connect(recover, "clicked", G_CALLBACK(recover_wallet), window);
     g_signal_connect(rescan, "clicked", G_CALLBACK(rescan_wallet), window);
     g_signal_connect(create, "clicked", G_CALLBACK(create_wallet), window);

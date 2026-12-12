@@ -164,6 +164,7 @@ jobs:
           export SCRUPLE_GUI_TEST_RESCAN=1
           export SCRUPLE_GUI_TEST_MINER="$PWD/upstream/target/release/scruple"
           python3 gui/test/native-wallet-interop.py build/gui-native/native-wallet-test upstream/target/release/scruple
+          python3 gui/test/native-wallet-snapshot.py build/gui-native/native-wallet-test
           scratch=$(mktemp -d)
           trap 'rm -rf "$scratch"' EXIT
           TMPDIR="$scratch" build/gui-native/native-devnet-test build/scruple-c-node

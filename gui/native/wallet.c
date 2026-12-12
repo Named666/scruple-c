@@ -87,3 +87,9 @@ XslRescanResult scruple_gui_wallet_rescan(const char *path, const char *password
 {
     return xsl_wallet_rescan(path, passphrase, &password, rpc, XSL_WALLET_DEFAULT_GAP, summary);
 }
+
+XslWalletBalanceResult scruple_gui_wallet_balance(const char *path, const char *password,
+    const XslRpcClient *rpc, XslWalletBalance *balance)
+{
+    return xsl_wallet_balance_desktop(path, passphrase, &password, rpc, balance);
+}
