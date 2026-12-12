@@ -119,6 +119,33 @@ static void startup_diversity(void)
     pthread_mutex_destroy(&m.lock);
 }
 
+static void retry_budget(void)
+{
+    Connection learned = {0}, configured = {.explicit_peer = 1}, dns = {.dns_seed = 1};
+    unsigned failures = 0;
+    assert(retry_seconds(&learned, &failures, 1, 0) == 30);
+    assert(retry_seconds(&learned, &failures, 1, 0) == 60);
+    assert(retry_seconds(&learned, &failures, 1, 0) == 0);
+    assert(retry_seconds(&learned, &failures, 0, 0) == 240); /* Handshake rejection. */
+    assert(retry_seconds(&learned, &failures, 0, 1) == 30 && failures == 0);
+    assert(retry_seconds(&learned, &failures, 1, 0) == 30);
+    failures = 2;
+    assert(retry_seconds(&configured, &failures, 1, 0) == 120);
+    assert(retry_seconds(&dns, &failures, 1, 0) == 240);
+    assert(retry_seconds(&dns, &failures, 0, 1) == 45 && failures == 0);
+
+    XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER,
+                   .started = 2};
+    m.peers[0] = (Connection){.address = {"127.0.0.1", "28333"}, .socket = -1};
+    m.peers[1] = (Connection){.socket = -1, .parked = 1};
+    XslFollowPeer replacement = {"127.0.0.1", "28334"};
+    assert(xsl_follow_add_saved(&m, &m.peers[0].address, NULL, NULL) == XSL_FOLLOW_ADDED);
+    assert(m.peers[0].explicit_peer && m.peers[1].parked);
+    assert(xsl_follow_add(&m, &replacement) && !m.peers[1].explicit_peer);
+    pthread_cond_destroy(&m.changed);
+    pthread_mutex_destroy(&m.lock);
+}
+
 int main(void)
 {
     XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .started = 5,
@@ -158,6 +185,8 @@ int main(void)
     bounded_candidate();
     discovered_diversity();
     startup_diversity();
+    retry_budget();
+    puts("Learned peers release unreachable slots; handshake failures and explicit peers retain backoff.");
     puts("Saved peers and DNS answers skip subnet clashes without wasting available slots.");
     puts("Live gossip requires a diverse subnet; explicit and loopback peers are exempt.");
     puts("Seed graduation selects the oldest idle seed and requires a fresh eligible replacement below four.");
