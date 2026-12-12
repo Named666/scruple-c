@@ -168,6 +168,69 @@ static int retention(const char *path, int keep_tip)
     return 0;
 }
 
+static int side_retention(const char *path, int startup, int protect_best)
+{
+    XslStore *store;
+    assert(xsl_store_open(path, XSL_DEVNET, &store) == XSL_STORE_OK);
+    if (!startup) assert(xsl_store_prune_configure(store, 2) == XSL_STORE_OK);
+
+    XslIndexedHeader tip, active, side, recent;
+    uint8_t wire[180];
+    assert(xsl_store_tip(store, &tip) && tip.height == 0);
+    for (uint64_t height = 1; height <= 5; ++height) {
+        size_t len = fixture(store, &tip, 1, wire, &active);
+        assert(xsl_store_submit(store, &active, wire, len, NULL, NULL, NULL, NULL) == XSL_STORE_OK);
+        if (height == 3 || height == 4) {
+            XslIndexedHeader *alternate = height == 3 ? &side : &recent;
+            *alternate = active;
+            alternate->header.nonce++;
+            xsl_header_encode(&alternate->header, wire);
+            xsl_header_id(&alternate->header, alternate->id);
+            int won = -1;
+            assert(xsl_store_submit(store, alternate, wire, len, NULL, NULL, NULL, &won) == XSL_STORE_OK);
+            assert(!won && xsl_store_has_block(store, alternate->id) == 1);
+            if (height == 3 && protect_best) {
+                XslIndexedHeader parent = side, next;
+                for (int j = 0; j < 3; ++j) {
+                    (void)fixture(store, &parent, 1, wire, &next);
+                    assert(xsl_store_add_header(store, &next, NULL) == XSL_STORE_OK);
+                    parent = next;
+                }
+            }
+        }
+        if (height == 4) assert(xsl_store_has_block(store, side.id) == 1); /* At floor: keep. */
+        tip = active;
+    }
+    assert(xsl_store_has_block(store, side.id) == (startup || protect_best));
+    if (protect_best) {
+        assert(xsl_store_best_header(store, &active, NULL) && active.height == 6);
+        /* The active branch overtakes the proposed branch; then its old side body
+         * is no longer protected. */
+        for (int j = 0; j < 2; ++j) {
+            size_t len = fixture(store, &tip, 1, wire, &active);
+            assert(xsl_store_submit(store, &active, wire, len, NULL, NULL, NULL, NULL) == XSL_STORE_OK);
+            tip = active;
+        }
+        assert(xsl_store_has_block(store, side.id) == 0);
+    }
+    xsl_store_close(store);
+
+    assert(xsl_store_open(path, XSL_DEVNET, &store) == XSL_STORE_OK);
+    assert(xsl_store_prune_configure(store, 2) == XSL_STORE_OK);
+    uint64_t below;
+    size_t size;
+    assert(xsl_store_pruned_below(store, &below) && below == tip.height - 1);
+    assert(xsl_store_has_block(store, side.id) == 0);
+    assert(xsl_store_block(store, side.id, wire, sizeof wire, &size) == 0 && size == 0);
+    assert(xsl_store_header(store, side.id, &active) && active.height == 3);
+    assert(xsl_store_has_block(store, recent.id) == !protect_best);
+    assert(xsl_store_tip(store, &active) && !memcmp(active.id, tip.id, 32));
+    assert(xsl_store_best_header(store, &active, NULL) && !memcmp(active.id, tip.id, 32));
+    assert(xsl_store_utxo_count(store, &below) && below == tip.height);
+    xsl_store_close(store);
+    return 0;
+}
+
 /* Test-only binary input: LE u64 timestamp followed by LE u32 length
  * and raw transaction bytes, repeating until EOF. Output is the template. */
 static int template_fixture(XslStore *store, const char *advance)
@@ -250,6 +313,12 @@ int main(int argc, char **argv)
         return retention(argv[1], 0);
     if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "retained-chain"))
         return retention(argv[1], 1);
+    if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "side-retention-live"))
+        return side_retention(argv[1], 0, 0);
+    if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "side-retention-startup"))
+        return side_retention(argv[1], 1, 0);
+    if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "side-retention-best"))
+        return side_retention(argv[1], 0, 1);
     XslStore *s = NULL;
     XslStoreStatus status = xsl_store_open(argv[1], net, &s);
     if (status != XSL_STORE_OK) { fprintf(stderr, "open %d\n", (int)status); return 1; }

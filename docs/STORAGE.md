@@ -110,9 +110,11 @@ Start the node with `--prune N` to retain the most recent N active block
 bodies and matching undo rows (minimum 288). This permanently discards
 older body and undo data from this database; keep an archival copy if you
 need it. The chain header, work, genesis, UTXOs and historical seen-address
-index are retained. Disk pages may be reused by SQLite without immediately
-shrinking the database file. Losing fork experiments do not move the
-pruning boundary. For a reorg needing discarded undo, `submit_block`
+index are retained. Below the same floor, detached bodies outside the
+current best-header path are discarded while their header metadata remains.
+This also runs when enabling pruning on an existing chain. Disk pages may
+be reused by SQLite without immediately shrinking the database file. Losing
+fork experiments do not move the pruning boundary. For a reorg needing discarded undo, `submit_block`
 reports both the fork height and the pruning boundary, matching Rust.
 
 Restarting without `--prune` stops future pruning, not past pruning. The
