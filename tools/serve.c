@@ -1306,8 +1306,11 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                 break;
 #endif
             }
-#ifdef XSL_FOLLOW_ENABLED
             if (handshaken) continue; /* Rust accepts one HELLO per session. */
+            /* Record receipt before sending follow-up requests. A seed may
+             * close after HELLO without accepting GET_PEERS or GET_HEADERS. */
+            handshaken = 1;
+#ifdef XSL_FOLLOW_ENABLED
             char claimed[PEER_ADDRESS_MAX + 1] = {0};
             const char *advertised = NULL;
             if (peer.address_len && !memchr(peer.address, 0, peer.address_len)) {
@@ -1321,6 +1324,7 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                 xsl_relay_mark_community(relay);
             if (!advertised && inbound && claimed[0])
                 verify_peer_reachability(xsl_relay_id(relay), claimed, &endpoint);
+            xsl_follow_hello(link);
             heartbeat.handshaken = 1;
             heartbeat.next_peer_poll = heartbeat.last_read + 30000;
             if (!send_frame(fd, net, XSL_P2P_MSG_GET_PEERS, NULL, 0)) break;
@@ -1336,10 +1340,6 @@ static int run_session(int fd, XslNetwork net, XslStore *store, const char *exte
                 if (!send_header_request(fd, net, store, &ancestry, heartbeat.last_read, NULL))
                     break;
             }
-#endif
-            handshaken = 1;
-#ifdef XSL_FOLLOW_ENABLED
-            xsl_follow_hello(link);
 #endif
         } else if (frame.kind == XSL_P2P_MSG_PING) {
             if (frame.payload_len != 8) {
@@ -2400,6 +2400,14 @@ int main(int argc, char **argv)
 #endif
     if (xsl_store_open(database, net, &setup_store) != XSL_STORE_OK) {
         fputs("Could not open chain store.\n", stderr);
+        return 1;
+    }
+    XslStoreStatus verified_store = xsl_store_check_retained_active(setup_store);
+    if (verified_store != XSL_STORE_OK) {
+        fputs(verified_store == XSL_STORE_FORMAT ?
+              "Retained active chain is incomplete; refusing to start.\n" :
+              "Could not verify retained active chain.\n", stderr);
+        xsl_store_close(setup_store);
         return 1;
     }
 #ifdef XSL_FOLLOW_ENABLED

@@ -1,4 +1,5 @@
 #include "store.h"
+#include "difficulty.h"
 #include "wire_internal.h"
 
 #include <sqlite3.h>
@@ -857,6 +858,76 @@ int xsl_store_read_end(XslStore *s)
     return finish(s, XSL_STORE_OK) == XSL_STORE_OK;
 }
 
+static XslStoreStatus check_retained_active_in_tx(XslStore *s)
+{
+    uint64_t keep, below;
+    XslIndexedHeader tip;
+    XslStoreStatus status = XSL_STORE_IO;
+    if (!retention_read(s, &keep, &below) || !xsl_store_tip(s, &tip)) goto done;
+    /* Disconnects may leave the tip immediately below the first retained height. */
+    if (below && below - 1 > tip.height) { status = XSL_STORE_FORMAT; goto done; }
+    sqlite3_stmt *q = query(s, "SELECT h,id,header,length(body) FROM active ORDER BY h",
+                            NULL, 0);
+    if (!q) goto done;
+    uint64_t expected = 0;
+    int step, reached = 0;
+    XslHash previous_id = {0}, previous_work = {0}, work = {0};
+    uint32_t work_bits = 0; /* Zero is not a valid compact target. */
+    while ((step = sqlite3_step(q)) == SQLITE_ROW) {
+        XslIndexedHeader row;
+        sqlite3_int64 length = sqlite3_column_int64(q, 3);
+        if (reached || !header_row(q, &row) || row.height != expected ||
+            (expected >= below &&
+             (length <= XSL_HEADER_SIZE || length > XSL_MAX_BLOCK_BYTES))) break;
+        if (expected != 0) {
+            if (row.header.version != 1 || memcmp(row.header.prev_hash, previous_id, XSL_HASH_SIZE)) break;
+            if (row.header.target_bits != work_bits) {
+                if (!xsl_work_from_bits(row.header.target_bits, work)) break;
+                work_bits = row.header.target_bits;
+            }
+            if (!work_bits) break;
+            xsl_add_chain_work(previous_work, work, previous_work);
+            if (memcmp(row.chain_work, previous_work, XSL_HASH_SIZE)) break;
+        } else {
+            /* Open already checked the selected network's genesis and work. */
+            memcpy(previous_work, row.chain_work, XSL_HASH_SIZE);
+        }
+        memcpy(previous_id, row.id, XSL_HASH_SIZE);
+        if (expected == tip.height) reached = 1;
+        else ++expected;
+    }
+    if (step == SQLITE_DONE) status = reached ? XSL_STORE_OK : XSL_STORE_FORMAT;
+    else if (step == SQLITE_ROW) status = XSL_STORE_FORMAT;
+    sqlite3_finalize(q);
+done:
+    return status;
+}
+
+XslStoreStatus xsl_store_check_retained_active(XslStore *s)
+{
+    if (!s || !xsl_store_read_begin(s)) return XSL_STORE_IO;
+    return finish(s, check_retained_active_in_tx(s));
+}
+
+static int write_active_tip(XslStore *s, const XslIndexedHeader *tip)
+{
+    uint8_t height[HEIGHT];
+    encode_be(height, HEIGHT, tip->height);
+    const Bytes args[] = {{height, HEIGHT}, {tip->id, XSL_HASH_SIZE}};
+    return insert(s, "UPDATE active_tip SET h=?1,id=?2 WHERE slot=0", args, 2) &&
+           sqlite3_changes(s->db) == 1;
+}
+
+static XslStoreStatus check_active_tip(XslStore *s)
+{
+    sqlite3_stmt *q = query(s, "SELECT 1 FROM active_tip JOIN active USING(h,id) "
+                               "WHERE slot=0 AND h=(SELECT max(h) FROM active)", NULL, 0);
+    int step = q ? sqlite3_step(q) : SQLITE_ERROR;
+    sqlite3_finalize(q);
+    if (step == SQLITE_ROW) return XSL_STORE_OK;
+    return step == SQLITE_DONE ? XSL_STORE_FORMAT : XSL_STORE_IO;
+}
+
 XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **out)
 {
     XslIndexedHeader gen;
@@ -893,7 +964,7 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
               "PRIMARY KEY(h,k)) WITHOUT ROWID;"
             "PRAGMA user_version=1") || !block_insert(s, &gen, body, sizeof body, 0))
             goto fail;
-    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7 && version != 8 && version != 9) {
+    } else if (version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7 && version != 8 && version != 9 && version != 10) {
         status = XSL_STORE_FORMAT;
         goto fail;
     }
@@ -965,6 +1036,20 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
         (s->txindex_enabled && (keep || below))) { status = XSL_STORE_FORMAT; goto fail; }
     XslIndexedHeader best;
     if (!xsl_store_best_header(s, &best, NULL)) { status = XSL_STORE_FORMAT; goto fail; }
+    if (version <= 9) {
+        /* Seed legacy databases only after inspecting their retained history.
+           The marker is independent of the active index, not a cascading FK. */
+        status = check_retained_active_in_tx(s);
+        if (status != XSL_STORE_OK) goto fail;
+        status = XSL_STORE_IO;
+        if (!exec_sql(s, "CREATE TABLE active_tip(slot INTEGER PRIMARY KEY CHECK(slot=0),"
+                         "h BLOB NOT NULL CHECK(length(h)=8),"
+                         "id BLOB NOT NULL CHECK(length(id)=32));"
+                         "INSERT INTO active_tip SELECT 0,h,id FROM active ORDER BY h DESC LIMIT 1;"
+                         "PRAGMA user_version=10")) goto fail;
+    }
+    status = check_active_tip(s);
+    if (status != XSL_STORE_OK) goto fail;
     status = finish(s, XSL_STORE_OK);
     if (status == XSL_STORE_OK) { *out = s; return status; }
 fail:
@@ -1115,7 +1200,7 @@ static XslStoreStatus stage_extend(XslStore *s, const XslIndexedHeader *h,
         }
     }
     xsl_block_delta_free(delta);
-    return ok ? XSL_STORE_OK : XSL_STORE_IO;
+    return ok && write_active_tip(s, h) ? XSL_STORE_OK : XSL_STORE_IO;
 }
 
 static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
@@ -1151,7 +1236,8 @@ static XslStoreStatus stage_disconnect(XslStore *s, const XslHash expected)
              insert(s, "INSERT OR IGNORE INTO addr_utxo"
                        " SELECT CAST(substr(v,35,32)||k AS BLOB) FROM undo"
                        " WHERE h=?1 AND v IS NOT NULL", &height, 1) &&
-             insert(s, "DELETE FROM active WHERE h=?1", &height, 1) && sqlite3_changes(s->db) == 1;
+             insert(s, "DELETE FROM active WHERE h=?1", &height, 1) && sqlite3_changes(s->db) == 1 &&
+             write_active_tip(s, &parent);
     return ok ? XSL_STORE_OK : XSL_STORE_IO;
 }
 

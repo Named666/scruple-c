@@ -184,6 +184,14 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
             with sqlite3.connect(db) as con:
                 assert con.execute("SELECT count(*) FROM undo WHERE h=x'0000000000000004'").fetchone() == (0,)
                 con.execute("DROP TRIGGER inject_fault")
+                con.execute("CREATE TRIGGER inject_tip_fault BEFORE UPDATE ON active_tip "
+                            "BEGIN SELECT RAISE(ABORT, 'tip write test failure'); END")
+            call("connect", path, error="connect 1")
+            assert call("tip") == f"3 {blocks[2]['hash']}"
+            assert disk_utxos(db) == before_spend
+            with sqlite3.connect(db) as con:
+                assert con.execute("SELECT count(*) FROM undo WHERE h=x'0000000000000004'").fetchone() == (0,)
+                con.execute("DROP TRIGGER inject_tip_fault")
         assert call("connect", path) == f"{height} {block['hash']}"
     assert call("tip") == f"4 {blocks[3]['hash']}"
     assert disk_utxos(db) == final
@@ -209,6 +217,7 @@ def durable_replay(probe, root, genesis_hash, blocks, before_spend, final, fork,
                       "peer", "invalid_header", "pending_header", "best_height", "side"):
             con.execute(f"DROP TABLE {table}")
         con.execute("DROP TABLE prune_state")
+        con.execute("DROP TABLE active_tip")
         con.execute("PRAGMA user_version=1")
     assert call("tip") == f"4 {blocks[3]['hash']}" and disk_utxos(db) == final
     assert not archived()

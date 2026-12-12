@@ -19,6 +19,45 @@ def listener(stack):
     return sock
 
 
+def seed_cooldown(binary):
+    with tempfile.TemporaryDirectory(prefix="xsl-seed-cooldown-") as temp, ExitStack() as stack:
+        root = Path(temp)
+        healthy, no_hello, explicit = [listener(stack) for _ in range(3)]
+        for sock in (healthy, no_hello, explicit):
+            sock.settimeout(20)
+        healthy_port, refused_port, explicit_port = [
+            sock.getsockname()[1] for sock in (healthy, no_hello, explicit)]
+        log = root / "node.log"
+        flags = ("--seed", f"127.0.0.1:{healthy_port}", "--seed", f"127.0.0.1:{refused_port}")
+        stack.enter_context(following(binary, root / "chain.sqlite3", [explicit_port], log, flags))
+
+        def accept(sock, send_hello):
+            peer = stack.enter_context(sock.accept()[0])
+            peer.settimeout(8)
+            with peer.makefile("rb") as stream:
+                kind, hello = receive(stream)
+                assert kind == 1
+            if send_hello:
+                peer.sendall(frame(1, hello))
+            return peer
+
+        ordinary = accept(explicit, True)
+        seed = accept(healthy, True)
+        refused = accept(no_hello, False)
+        refused.close()
+        wait_until(lambda: log.read_text().count(" connected.") == 2, 8)
+        seed.shutdown(socket.SHUT_RDWR)
+        ordinary.shutdown(socket.SHUT_RDWR)
+        expected = [
+            f"DNS seed 127.0.0.1 port {healthy_port} disconnected; cooling down for 45 seconds.",
+            f"Sync peer 127.0.0.1 port {refused_port} unavailable; retrying in 30 seconds.",
+            f"Sync peer localhost port {explicit_port} disconnected; retrying in 30 seconds.",
+        ]
+        wait_until(lambda: all(line in log.read_text() for line in expected), 8)
+        assert not select.select([healthy, no_hello, explicit], [], [], 1)[0], log.read_text()
+    print("DNS reconnect: clean loss uses a 45-second cooldown; rejected and explicit peers keep their usual paths.")
+
+
 def main(binary):
     with tempfile.TemporaryDirectory(prefix="xsl-seed-grace-") as temp, ExitStack() as stack:
         root = Path(temp)
@@ -51,6 +90,7 @@ def main(binary):
         stack.enter_context(fallback.accept()[0])
         assert not select.select([covered], [], [], 1)[0]
     print("DNS startup: four HELLO peers suppress bootstrap; four TCP-only peers do not.")
+    seed_cooldown(binary)
 
 
 if __name__ == "__main__":
