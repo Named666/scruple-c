@@ -25,6 +25,12 @@ acceptance checks: do not represent the formats as interchangeable. Compare
 nondeterministic behavior using the same permitted range, ordering guarantees
 and observable invariants, not identical random draws or wall-clock timings.
 
+The v0.0.7 wallet loader rederives cached HD keys to verify their recorded
+indexes. Interoperability fixtures must generate valid receive and change
+keys with the official wallet API; changing the index of an existing key is
+not a valid way to create a change record. Matching payout selection for
+valid wallets does not verify C's rejection of inconsistent wallet records.
+
 Before marking an area complete, record the exact Rust and C revisions,
 the upstream case or documented contract, and the matching C test result.
 Unmapped cases, intentional operational differences, and unverified public

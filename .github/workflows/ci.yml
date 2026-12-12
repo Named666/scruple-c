@@ -222,11 +222,12 @@ jobs:
           python3 tests/pool/ws_loopback.py
           mkdir -p upstream/examples
           cp tests/pool/oracle.rs upstream/examples/c_pool_oracle.rs
-          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_pool_oracle --bin scruple
+          cp tests/pool/wallet_fixture.rs upstream/examples/c_pool_wallet_fixture.rs
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_pool_oracle --example c_pool_wallet_fixture --bin scruple
           rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -print -quit)
           test -n "$rx_header"
           rx_dir=$(dirname "$(dirname "$rx_header")")
           WALLET_LIBARGON2=1 RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob pool-mine
           python3 tests/pool/runner_loopback.py build/scruple-c-pool-mine upstream/target/release/examples/c_pool_oracle light
           python3 tests/pool/runner_loopback.py build/scruple-c-pool-mine upstream/target/release/examples/c_pool_oracle full
-          python3 tests/pool/wallet_loopback.py build/scruple-c-pool-mine upstream/target/release/scruple
+          python3 tests/pool/wallet_loopback.py build/scruple-c-pool-mine upstream/target/release/scruple upstream/target/release/examples/c_pool_wallet_fixture
