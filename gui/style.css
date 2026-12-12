@@ -71,3 +71,9 @@ th { color: var(--muted); font-weight: 650; }
 @media (max-width: 30rem) {
   .search { grid-template-columns: 1fr; }
 }
+
+
+.difficulty-chart { margin: 1rem 0; color: var(--accent); }
+.difficulty-chart svg { width: 100%; max-height: 12rem; display: block; border: 1px solid var(--edge); border-radius: .55rem; }
+.difficulty-history, .difficulty-projected { fill: none; stroke: currentColor; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.difficulty-projected { stroke-dasharray: 6 5; }

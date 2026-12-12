@@ -77,11 +77,18 @@ try {
   assert.equal(await page.getByRole('heading', { name: 'Transaction details' }).count(), 0);
   await page.getByRole('link', { name: 'Mempool' }).click();
   await page.getByText('The node reports an empty mempool.').waitFor();
+  await page.goto(address + '/visualizer');
+  await page.getByRole('img', { name: 'History and next projected mining difficulty' }).waitFor();
+  await page.getByText('#1 · 0x200fffff', { exact: true }).waitFor();
+  await page.getByText('0.05 H/s', { exact: true }).first().waitFor();
   await page.getByRole('link', { name: 'Wallet' }).click();
   await page.getByRole('heading', { name: 'Wallet not available in this build' }).waitFor();
   await page.getByRole('button', { name: 'Light appearance' }).click();
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
   await page.setViewportSize({ width: 390, height: 820 });
+  await page.getByRole('link', { name: 'Visualizer' }).click();
+  await page.getByRole('img', { name: 'History and next projected mining difficulty' }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.getByRole('link', { name: 'Explorer' }).click();
   await page.getByRole('heading', { name: 'Recent headers' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -89,7 +96,7 @@ try {
     text: 'Failed to load resource: the server responded with a status of 404 (Not Found)',
     url: address + '/api/node',
   }]);
-  console.log(`Headless Chromium + isolated ${label} devnet: Overview, Peers, headers, block 0, indexed transaction drill-down, unknown transaction, Mempool, Wallet gate, theme, and 390px layout passed.`);
+  console.log(`Headless Chromium + isolated ${label} devnet: Overview, Peers, headers, block 0, indexed transaction drill-down, unknown transaction, Mempool, Visualizer, Wallet gate, theme, and 390px layout passed.`);
 } finally {
   await browser?.close();
   web?.close();

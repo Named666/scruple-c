@@ -6,9 +6,9 @@ import { parseArgs } from 'node:util';
 import { validateCall } from './src/contract.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const STATIC = /^\/(?:index\.html|style\.css|src\/(?:app|contract|transport)\.js|vendor\/(?:basedom|crossweb)\/[a-z_-]+\.js)$/;
+const STATIC = /^\/(?:index\.html|style\.css|src\/(?:app|contract|difficulty|transport)\.js|vendor\/(?:basedom|crossweb)\/[a-z_-]+\.js)$/;
 const MIME = { '.js': 'text/javascript; charset=utf-8', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8' };
-const ROUTES = new Set(['/', '/overview', '/node', '/explorer', '/mempool', '/wallet']);
+const ROUTES = new Set(['/', '/overview', '/node', '/explorer', '/mempool', '/wallet', '/visualizer']);
 const RPC_LIMIT = 2_200_000;
 const RPC_ERRORS = [
   [/^transaction not found in mempool; start the node with --txindex/, 'Transaction not in mempool. Enable the node’s transaction index for confirmed transactions.'],

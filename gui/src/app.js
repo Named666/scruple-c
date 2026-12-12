@@ -1,10 +1,11 @@
 import { createComponent, defineRoute, signal, startApp } from '../vendor/basedom/index.js';
 import { readNode, hasNativeBridge } from './transport.js';
 import { requestForSearch } from './contract.js';
+import { difficultySnapshot, historyLimit } from './difficulty.js';
 
 const PAGES = [
   ['/', 'Overview', '01'], ['/node', 'Node & peers', '02'], ['/explorer', 'Explorer', '03'],
-  ['/mempool', 'Mempool', '04'], ['/wallet', 'Wallet', '05'],
+  ['/mempool', 'Mempool', '04'], ['/wallet', 'Wallet', '05'], ['/visualizer', 'Visualizer', '06'],
 ];
 const [theme, setTheme] = signal('dark');
 const h = (tag, attrs, ...children) => createComponent(tag, { attrs, children });
@@ -209,6 +210,60 @@ function explorer() {
       ]), 'The node returned no headers.'))));
 }
 
+async function readDifficulty() {
+  for (let attempt = 0; attempt < 2; ++attempt) {
+    const [info, headers] = await Promise.all([readNode('info'), readNode('get_headers', { count: historyLimit })]);
+    const result = difficultySnapshot(info, headers);
+    if (result) return result;
+  }
+  throw new Error('No consistent active-tip snapshot. Refresh to try again.');
+}
+
+const decimals = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+function difficultyChart(data) {
+  const figure = h('figure', { class: 'difficulty-chart' });
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 600 175');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'History and next projected mining difficulty');
+  const work = [...data.points.map(point => point.hashes), data.next];
+  const low = Math.min(...work) * 0.9;
+  const high = Math.max(low + 1, Math.max(...work) * 1.08);
+  const x = index => 18 + 564 * index / (work.length - 1);
+  const y = value => 157 - 139 * (value - low) / (high - low);
+  function line(points, projected) {
+    const path = document.createElementNS(svg.namespaceURI, 'polyline');
+    path.setAttribute('class', projected ? 'difficulty-projected' : 'difficulty-history');
+    path.setAttribute('points', points.map(([x, y]) => x + ',' + y).join(' '));
+    svg.appendChild(path);
+  }
+  if (data.points.length > 1) line(data.points.map((point, index) => [x(index), y(point.hashes)]), false);
+  line([[x(work.length - 2), y(work.at(-2))], [x(work.length - 1), y(data.next)]], true);
+  figure.append(svg, h('figcaption', { class: 'muted' },
+    'Validated blocks ' + data.points[0].height + '–' + data.points.at(-1).height +
+    ' · dashed: next block #' + data.height));
+  return figure;
+}
+
+function visualizer(data) {
+  return h('div', { class: 'stack' }, section('Network difficulty & implied hashrate',
+    keyValues([
+      ['Next block', '#' + displayNumber(data.height) + ' · ' + data.bits],
+      ['Expected hashes', number.format(data.next)],
+      ['Implied hashrate', decimals.format(data.hashRate) + ' H/s'],
+      ['Change from tip', (data.stepDelta > 0 ? '+' : '') + decimals.format(data.stepDelta) + '%'],
+      ['Relative to genesis', decimals.format(data.genesisMultiple) + '×'],
+    ]),
+    difficultyChart(data),
+    h('p', { class: 'muted' }, 'The projection comes from the node. Implied hashrate uses the protocol’s 300-second target and is not measured miner activity.'),
+    table(['Height', 'Compact target', 'Expected hashes', 'Implied H/s'],
+      data.points.map(point => [
+        textCell(displayNumber(point.height)), textCell(point.bits, true),
+        textCell(number.format(point.hashes)), textCell(decimals.format(point.hashes / 300)),
+      ]), 'No validated history.')));
+}
+
 function wallet() {
   return h('div', { class: 'stack' }, section('Wallet not available in this build',
     notice('This workspace has no active wallet. It does not load secrets, send funds, or fabricate balances.'),
@@ -224,4 +279,6 @@ defineRoute({ path: '/explorer', component: () => layout('/explorer', 'Browse va
 defineRoute({ path: '/mempool', component: () => layout('/mempool', 'Inspect pending transactions without broadcasting or modifying them.',
   readPanel(() => readNode('mempool'), mempoolPage)) });
 defineRoute({ path: '/wallet', component: () => layout('/wallet', 'Wallet operations require a native wallet backend.', wallet()) });
+defineRoute({ path: '/visualizer', component: () => layout('/visualizer', 'Read the node’s difficulty projection and recent active-chain history.',
+  readPanel(readDifficulty, visualizer)) });
 startApp('#app');
