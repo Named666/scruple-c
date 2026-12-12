@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -131,9 +132,27 @@ def main(binary, rust):
     print("Named daemon launch created an isolated data directory, stock Rust CLI mined and relayed, and C reopened the tip.")
 
 
+def check_stored_history(database, rust_headers):
+    # Rust initializes genesis chain_work to 1. Its header RPC reports
+    # individual work, so sum the non-genesis values independently of C.
+    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as con:
+        rows = con.execute("SELECT h, id, header FROM active ORDER BY h").fetchall()
+    assert len(rows) == len(rust_headers)
+    work = 1
+    for (height, block_id, header), expected in zip(rows, rust_headers):
+        assert int.from_bytes(height, "big") == expected["height"]
+        assert block_id.hex() == expected["hash"]
+        if expected["height"] > 0:
+            work += int(expected["work"], 16)
+        assert int.from_bytes(header[85:], "big") == work, expected
+
+
 def replay_mainnet_history(binary, rust, root):
     fixture_path = Path(__file__).with_name("fixtures") / "mainnet-prefix.json"
     fixture = json.loads(fixture_path.read_text())
+    # With genesis as the initial parent, 61 is the first target using all
+    # 60 intervals; 62 is the first target with genesis outside that window.
+    assert [row["height"] for row in fixture] == list(range(1, 63))
     source_dir, native_dir, observer_dir = (root / name for name in ("source-history", "c-history", "rust-fresh"))
     source_dir.mkdir()
     observer_dir.mkdir()
@@ -152,23 +171,25 @@ def replay_mainnet_history(binary, rust, root):
         for record in fixture:
             accepted = rpc(rp, rt, "submit_block", block_hex=record["raw_hex"])
             assert accepted["hash"] == record["hash"] and accepted["became_tip"], accepted
-            rust_blocks.append(rpc(rp, rt, "get_block", height=record["height"], verbose=True))
+            rust_block = rpc(rp, rt, "get_block", height=record["height"], verbose=True)
+            assert rust_block["raw_hex"] == record["raw_hex"], record["height"]
+            rust_blocks.append(rust_block)
         rust_headers = rpc(rp, rt, "get_headers", from_height=0, count=header_limit)
-        assert len(rust_blocks) == 26 and all(b["tx_count"] == 1 for b in rust_blocks[:-1])
-        reward, spend = rust_blocks[-1]["txs"]
+        assert all(b["tx_count"] == 1 for b in rust_blocks[:25])
+        reward, spend = rust_blocks[25]["txs"]
         assert spend["txid"] == "5aae9b807a4f9b1107ef970734f37bf8866a5c8fa88207e22d36ed790deb32d5"
         assert spend["fee"] == 1705 and reward["outputs"][0]["amount"] == 100001705
+        assert [out["amount"] for out in spend["outputs"]] == [49998295, 50000000]
+        assert len({h["target_bits"] for h in rust_headers["headers"][-3:]}) > 1
         expected_utxos = rust_utxo_set(rp, rt, rust_blocks)
-        by_point = {coin[:3]: coin for coin in expected_utxos}
-        assert len(by_point) == 27 and (1, 0, 0) not in by_point
-        assert by_point[26, 1, 0][6] == 49998295
-        assert by_point[26, 1, 1][6] == 50000000
+        assert (1, 0, 0) not in {coin[:3] for coin in expected_utxos}
         port = native.enter_context(launched(binary, (*flags, "--peer", f"127.0.0.1:{source_port}"), log))
         token = (native_dir / ".cookie").read_text().strip()
         wait_until(lambda: rpc(port, token, "info")["tip_hash"] == exact_tip, 90)
         assert rpc(port, token, "get_headers", from_height=0, count=header_limit) == rust_headers
         for block in rust_blocks:
             assert rpc(port, token, "get_block", height=block["height"], verbose=True) == block
+        check_stored_history(native_dir / "chain.sqlite3", rust_headers["headers"])
         assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
         native_port = int(re.search(r"Serving stored headers and blocks on 127\.0\.0\.1:(\d+)",
                                     log.read_text()).group(1))
@@ -182,9 +203,10 @@ def replay_mainnet_history(binary, rust, root):
         token = (native_dir / ".cookie").read_text().strip()
         assert rpc(port, token, "info")["tip_hash"] == exact_tip
         assert rpc(port, token, "get_headers", from_height=0, count=header_limit) == rust_headers
+        check_stored_history(native_dir / "chain.sqlite3", rust_headers["headers"])
         assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
-    print("Historical mainnet blocks 1–26 including a signed spend: independently validated by Rust, synced and served by C, "
-          "adopted by fresh Rust, and persisted with identical UTXOs.")
+    print("Historical mainnet blocks 1–62 cross the full LWMA window: independently validated by Rust, "
+          "synced and served by C, adopted by fresh Rust, and persisted with identical work and UTXOs.")
 
 
 if __name__ == "__main__":
