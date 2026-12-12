@@ -35,13 +35,13 @@ typedef struct {
 #endif
 } App;
 
-static const char *const app_scripts[] = {"app.js", "contract.js", "transport.js", NULL};
+static const char *const app_scripts[] = {"app.js", "contract.js", "transport.js", "difficulty.js", NULL};
 static const char *const basedom_scripts[] = {
     "components.js", "directives.js", "expression.js", "fetch.js", "form.js", "html.js",
     "index.js", "lifecycle.js", "navigation.js", "parser.js", "paths.js", "registry.js",
     "render.js", "router.js", "state.js", "store.js", "validation.js", NULL
 };
-static const char *const routes[] = {"/", "/overview", "/node", "/explorer", "/mempool", "/wallet", NULL};
+static const char *const routes[] = {"/", "/overview", "/node", "/explorer", "/mempool", "/wallet", "/visualizer", NULL};
 
 static gboolean listed(const char *name, const char *const names[])
 {
