@@ -459,8 +459,26 @@ fail:
     return NULL;
 }
 
-XslFollowAdd xsl_follow_add_saved(XslFollow *m, const XslFollowPeer *address,
-                                   XslFollowSave save, void *context)
+/* A managed numeric slot reserves its subnet while dialing or retrying.
+ * For explicit hostnames use the actual remote endpoint once connected.
+ * Different loopback endpoints do not compete for a subnet. */
+static int discovered_slot_allowed(const XslFollow *m, const XslFollowPeer *address)
+{
+    Subnet target = subnet(address->host);
+    if (!target.bytes) return 1;
+    for (size_t i = 0; i < m->started; ++i) {
+        const Connection *p = &m->peers[i];
+        if (p->parked) continue;
+        XslFollowPeer remote;
+        const char *host = p->socket >= 0 && remote_endpoint(p->socket, &remote) ?
+                           remote.host : p->address.host;
+        if (same_subnet(target, subnet(host))) return 0;
+    }
+    return 1;
+}
+
+static XslFollowAdd add_peer(XslFollow *m, const XslFollowPeer *address, int discovered,
+                             XslFollowSave save, void *context)
 {
     if (!m || !address || !address->host[0] || !address->port[0]) return XSL_FOLLOW_UNAVAILABLE;
     pthread_mutex_lock(&m->lock);
@@ -472,10 +490,12 @@ XslFollowAdd xsl_follow_add_saved(XslFollow *m, const XslFollowPeer *address,
             if (p->parked) continue;
             if (same_peer(&p->address, address)) break;
             XslFollowPeer remote;
-            if (save && p->socket >= 0 && remote_endpoint(p->socket, &remote) &&
+            if (p->socket >= 0 && remote_endpoint(p->socket, &remote) &&
                 same_peer(&remote, address)) break;
         }
         if (i == m->started && !available_slot(m)) result = XSL_FOLLOW_FULL;
+        else if (i == m->started && discovered && !discovered_slot_allowed(m, address))
+            result = XSL_FOLLOW_UNAVAILABLE;
         else if (save && !save(context)) result = XSL_FOLLOW_SAVE;
         else if (i < m->started || spawn_peer(m, address, 0)) result = XSL_FOLLOW_ADDED;
     }
@@ -483,9 +503,15 @@ XslFollowAdd xsl_follow_add_saved(XslFollow *m, const XslFollowPeer *address,
     return result;
 }
 
+XslFollowAdd xsl_follow_add_saved(XslFollow *m, const XslFollowPeer *address,
+                                  XslFollowSave save, void *context)
+{
+    return add_peer(m, address, 0, save, context);
+}
+
 int xsl_follow_add(XslFollow *m, const XslFollowPeer *address)
 {
-    return xsl_follow_add_saved(m, address, NULL, NULL) == XSL_FOLLOW_ADDED;
+    return add_peer(m, address, 1, NULL, NULL) == XSL_FOLLOW_ADDED;
 }
 
 void xsl_follow_stop(XslFollow *m)

@@ -200,8 +200,12 @@ C trigger covers the reachability-verified subset, not full peer-book parity.
 An explicit `--external-addr IP:PORT` is included in
 outbound and inbound HELLO messages; it must be a numeric address, with
 brackets around IPv6. The node requests peer lists at handshake and every 30
-seconds, stores valid numeric addresses in SQLite, and dials learned addresses
-when an outbound slot is available. Saved peer hints are retried after restart;
+seconds, stores valid numeric addresses in SQLite, and dials newly learned
+addresses when a diverse outbound slot is available. For live gossip, managed
+slots reserve an IPv4 /16 (including mapped IPv6) or native IPv6 /32; loopback
+is exempt and explicit operator additions bypass the check. DNS expansion and
+startup replay of saved addresses are not yet covered by this admission rule.
+Saved peer hints are retried after restart;
 configured peers take precedence. Candidate selection is still first-seen;
 C does not re-rank the community peer book. Use listener port `0` to pick a free
 one and read the actual port from the startup log. The existing concurrent
