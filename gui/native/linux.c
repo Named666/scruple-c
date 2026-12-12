@@ -1,8 +1,11 @@
 /* GTK/WebKitGTK platform adapter for the pinned CrossWeb IPC/plug runtime. */
+#include "devnet.h"
 #include "ipc.h"
 #include "plugin.h"
 
 #include <gtk/gtk.h>
+#include <glib-unix.h>
+#include <signal.h>
 #include <libsoup/soup.h>
 #include <webkit2/webkit2.h>
 #include <string.h>
@@ -253,6 +256,17 @@ static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data)
 #endif
 }
 
+static gboolean close_on_signal(gpointer window)
+{
+    gtk_widget_destroy(GTK_WIDGET(window));
+    return G_SOURCE_REMOVE;
+}
+
+static void remove_signal(guint id)
+{
+    if (id && g_main_context_find_source_by_id(NULL, id)) g_source_remove(id);
+}
+
 static void closed(GtkWidget *widget, gpointer data)
 {
     (void)widget;
@@ -266,7 +280,8 @@ int main(int argc, char **argv)
 {
     App app = {0};
     if (argc > 1 && !strcmp(argv[1], "--help")) {
-        g_print("Usage: %s ASSETS_DIRECTORY NUMERIC_LOOPBACK_RPC_ENDPOINT RPC_COOKIE_FILE\n", argv[0]);
+        g_print("Usage: %s ASSETS_DIRECTORY NUMERIC_LOOPBACK_RPC_ENDPOINT RPC_COOKIE_FILE\n"
+                "       %s ASSETS_DIRECTORY --devnet /path/to/scruple-c-node\n", argv[0], argv[0]);
         return 0;
     }
     if (argc != 4
@@ -284,7 +299,8 @@ int main(int argc, char **argv)
         app.exit_status = 1;
     }
 #endif
-    scruple_gui_configure(argv[2], argv[3]);
+    int managed = !strcmp(argv[2], "--devnet");
+    ScrupleDevnet node = {.pid = -1};
     if (!gtk_init_check(NULL, NULL)) {
         g_printerr("Could not open a GTK display. The native GUI requires a desktop session.\n");
         return 1;
@@ -310,9 +326,29 @@ int main(int argc, char **argv)
     app.view = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context,
                            "user-content-manager", manager, NULL);
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(window), "Scruple");
+    gtk_window_set_title(GTK_WINDOW(window), managed ? "Scruple · managed devnet" : "Scruple");
     gtk_window_set_default_size(GTK_WINDOW(window), 1050, 750);
     gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(app.view));
+    guint on_term = g_unix_signal_add(SIGTERM, close_on_signal, window);
+    guint on_int = g_unix_signal_add(SIGINT, close_on_signal, window);
+
+    if (managed) {
+        if (!scruple_devnet_start(&node, argv[3])) {
+            g_printerr("Could not start a private devnet; diagnostic directory: %s\n", node.directory);
+            remove_signal(on_term);
+            remove_signal(on_int);
+            gtk_widget_destroy(window);
+            g_object_unref(manager);
+            g_object_unref(context);
+            soup_server_disconnect(server);
+            g_object_unref(server);
+            g_free(app.authority);
+            g_free(app.origin);
+            return 1;
+        }
+        g_print("Started private devnet. Data directory: %s\n", node.directory);
+        scruple_gui_configure(node.endpoint, node.cookie);
+    } else scruple_gui_configure(argv[2], argv[3]);
 
     ipc_init(app.view);
     plug_init(app.view);
@@ -342,6 +378,10 @@ int main(int argc, char **argv)
     guint watchdog = app.smoke ? g_timeout_add_seconds(25, test_timeout, &app) : 0;
 #endif
     gtk_main();
+    remove_signal(on_term);
+    remove_signal(on_int);
+    int stopped = scruple_devnet_stop(&node);
+    if (!stopped) g_printerr("Could not stop the owned devnet process.\n");
 #ifdef SCRUPLE_GUI_SMOKE
     if (watchdog && g_main_context_find_source_by_id(NULL, watchdog)) g_source_remove(watchdog);
 #endif
@@ -354,8 +394,8 @@ int main(int argc, char **argv)
     g_free(app.authority);
     g_free(app.origin);
 #ifdef SCRUPLE_GUI_SMOKE
-    return app.exit_status;
+    return stopped ? app.exit_status : 1;
 #else
-    return 0;
+    return stopped ? 0 : 1;
 #endif
 }

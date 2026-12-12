@@ -159,6 +159,12 @@ jobs:
           ./nob gui-native
           SCRUPLE_GUI_SMOKE_BUILD=1 ./nob gui-native
           export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          TMPDIR="$scratch" build/gui-native/native-devnet-test build/scruple-c-node
+          TMPDIR="$scratch" xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
+            build/gui-native/scruple-c-gui-smoke "$PWD/build/gui-native/assets" --devnet \
+            "$PWD/build/scruple-c-node" "$PWD/gui/test/native-smoke.js"
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh build/scruple-c-node --desktop
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh upstream/target/release/scruple --desktop
       - name: Continuous full-memory mining (isolated testnet)

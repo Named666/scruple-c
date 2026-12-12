@@ -72,16 +72,21 @@ if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
     "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -I"$stage/crossweb" \
         gui/test/native-ipc.c gui/native/plugin.c src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
         -o "$stage/native-ipc-test"
+    "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+        gui/test/native-devnet.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c \
+        -o "$stage/native-devnet-test"
 fi
 # pkg-config's argument list is intentionally word-split.
 "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $smoke -Isrc -I"$stage/crossweb" \
     $(pkg-config --cflags-only-I gtk+-3.0 webkit2gtk-4.1 libsoup-3.0 | sed 's/-I/-isystem /g') \
     $(pkg-config --cflags-only-other gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) \
-    gui/native/linux.c gui/native/plugin.c src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
+    gui/native/linux.c gui/native/plugin.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
     $(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) -o "$stage/$binary"
 # Stage assets only after the native executable has linked successfully.
 rm -rf "$out/assets"
 mv "$stage/assets" "$out/assets"
 mv "$stage/$binary" "$out/$binary"
-if [ -f "$stage/native-ipc-test" ]; then mv "$stage/native-ipc-test" "$out/native-ipc-test"; fi
+if [ -f "$stage/native-ipc-test" ]; then
+    mv "$stage/native-ipc-test" "$stage/native-devnet-test" "$out/"
+fi
 printf 'Built %s/%s\n' "$out" "$binary"
