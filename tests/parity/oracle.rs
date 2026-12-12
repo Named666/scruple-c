@@ -19,6 +19,21 @@ fn describe(error: CodecError) -> String {
 }
 
 fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecError> {
+    if mode == "invalid_version_block" {
+        let mut chain = ChainState::new_in_memory(NetworkParams::for_network(Network::Devnet));
+        let (mut block, seed, _) = chain.build_block_template([0x11; 32]);
+        let invalid_version = block.header.version.wrapping_add(1);
+        block.header.version = invalid_version;
+        while !rx.verify_header(seed, &block.header).unwrap() {
+            block.header.nonce = block.header.nonce.wrapping_add(1);
+        }
+        match chain.add_block(block.clone(), rx) {
+            Err(scruple::chain::ChainError::BadVersion(actual)) if actual == invalid_version => {}
+            Err(error) => panic!("invalid-version fixture rejected for wrong Rust reason: {error}"),
+            Ok(_) => panic!("Rust accepted an invalid-version block"),
+        }
+        return Ok(format!("bad-version {} {}", invalid_version, hex::encode(block.to_bytes())));
+    }
     if mode == "headers_devnet" {
         let mut chain = ChainState::new_in_memory(NetworkParams::for_network(Network::Devnet));
         let mut snapshots = Vec::new();

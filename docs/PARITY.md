@@ -4,8 +4,8 @@
 
 **Release parity target:** Scruple Rust `v0.0.6`, commit
 `153f59f5d04aca57f52b8c549892c8d08be22210` (2026-12-09). Use this immutable
-revision for reproducible parity fixtures and release gates. On 2026-12-11,
-upstream `master` was checked at `7129a6406dcb6ca9a7a28adaac98c83ef7188ac6`,
+revision for reproducible parity fixtures and release gates. On 2026-12-12,
+upstream `master` was checked at `1dd62a2289fd60c5990e08ca2973e41cf7a36bca`,
 newer than the release target.
 That moving branch is a forward-port watch, not the parity gate. Recheck it
 when starting a new audit and record the exact observed SHA; do not silently
@@ -66,10 +66,14 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 ## Full v0.0.6 node/core audit and remaining work
 
 This inventory compares the C tree at the time of this audit with the pinned
-Rust release. Audit snapshot (2026-12-11): main is at
-`33c4a980a5a573b7aec764d1e7aab3d95b54e0ca`, including PR #58's authenticated
-read-only wallet payment previews. Full CI run `48779303473` passed. PR #35's
-per-IP scoring, one-hour bans, and `ban_list` RPC are integrated; the verified
+Rust release. Audit snapshot (2026-12-12): main is at
+`5993462944c17fa96a4ef4f586a0eceecf17e6bc`, including PR #59's parity-audit
+refresh, PR #60's manual isolated-testnet release check, and PR #61's read-only
+GUI smoke test against the C daemon. Runs `48925408784` and `48925500540`
+were in progress for this head when checked; the latest completed full run
+verified here remains `48779303473` on
+`33c4a980a5a573b7aec764d1e7aab3d95b54e0ca`. PR #35's
+per-IP scoring, one-hour bans, and `ban_list` RPC are integrated; verified
 framing-policy cases have Rust/C loopback coverage. Consensus and signature
 penalty parity remains open. “Implemented” means source exists; “tested” means
 the named cross-language or behavioral gate exists. A feature is **not** marked
@@ -113,6 +117,7 @@ serves, relays, mines, or exposes through the headless interface.
 | Existing gate | What it demonstrates | What it does not demonstrate |
 | --- | --- | --- |
 | `tests/parity/compare.py`, `compare_address.py`, `compare_proof.py` | Selected wire, commitment, address and light-RandomX outputs match Rust. | Full consensus, all malformed input behavior, mining, node policy, or wallet lifecycle. |
+| `tests/devnet/mine_roundtrip.py` invalid-version case (added here; CI pending) | The Rust oracle generates a block with valid devnet RandomX proof but an invalid header version and asserts Rust returns `BadVersion(v)` with display text `unsupported block version: v`; the C node must return the same error text for the same version and preserve its height and tip. The following valid blocks exercise recovery on the same C node. | Other header/body rejection classes, invalid-header cache behavior, full randomized fork/restart state transitions, and public-network operation. |
 | `compare_sqi*.py`, `compare_sqi_verify.py`, `compare_wallet_sqi.py` | SQIsign field/curve/pairing, deterministic key and signature interop across selected vectors. | Exhaustive/adversarial cryptographic assurance or complete wallet operation. |
 | `compare_wallet_*.py`, `tests/wallet_crypto/interop.py`, wallet file/lock probes | Selected BIP39/HD/BYOE/address derivation, v1 envelope and Linux file/lock behavior. | Full Rust wallet schema, recovery, coin control, sends, multisig or GUI flows. |
 | `tests/p2p/compare.sh` and Python roundtrips | Selected P2P framing, Rust peer oracle, live sync/serve/relay/recovery, persistent-store behavior, and peer score/ban and inbound admission roundtrips. | Internet-scale discovery, public peer policy, full consensus-violation scoring, DNS retry parity, all race and backpressure conditions. |
