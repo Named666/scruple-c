@@ -201,12 +201,12 @@ An explicit `--external-addr IP:PORT` is included in
 outbound and inbound HELLO messages; it must be a numeric address, with
 brackets around IPv6. The node requests peer lists at handshake and every 30
 seconds, stores valid numeric addresses in SQLite, and dials newly learned
-addresses when a diverse outbound slot is available. For live gossip, managed
-slots reserve an IPv4 /16 (including mapped IPv6) or native IPv6 /32; loopback
-is exempt and explicit operator additions bypass the check. DNS expansion and
-startup replay of saved addresses are not yet covered by this admission rule.
-Saved peer hints are retried after restart;
-configured peers take precedence. Candidate selection is still first-seen;
+addresses when a diverse outbound slot is available. Managed slots reserve an IPv4 /16
+(including mapped IPv6) or native IPv6 /32 for live gossip, saved-peer replay,
+and DNS seed candidates. Loopback is exempt. Configured peers and live
+authenticated `add_peer` bypass the check; saved addresses are not promoted
+to explicit peers on restart. Configured peers take precedence, followed
+by eligible saved peers and DNS fallback. Candidate selection is still first-seen;
 C does not re-rank the community peer book. Use listener port `0` to pick a free
 one and read the actual port from the startup log. The existing concurrent
 serving limits apply. Header replies use one SQLite read snapshot, and block

@@ -348,8 +348,55 @@ static int spawn_peer(XslFollow *m, const XslFollowPeer *address, int dns_seed)
     return 1;
 }
 
+/* A managed numeric slot reserves its subnet while dialing or retrying.
+ * For explicit hostnames use the actual remote endpoint once connected.
+ * Different loopback endpoints do not compete for a subnet. */
+static int discovered_slot_allowed(const XslFollow *m, const XslFollowPeer *address)
+{
+    Subnet target = subnet(address->host);
+    if (!target.bytes) return 1;
+    for (size_t i = 0; i < m->started; ++i) {
+        const Connection *p = &m->peers[i];
+        if (p->parked) continue;
+        XslFollowPeer remote;
+        const char *host = p->socket >= 0 && remote_endpoint(p->socket, &remote) ?
+                           remote.host : p->address.host;
+        if (same_subnet(target, subnet(host))) return 0;
+    }
+    return 1;
+}
+
+/* Caller holds the manager lock. Return the existing slot, if any. */
+static size_t managed_peer(const XslFollow *m, const XslFollowPeer *address)
+{
+    for (size_t i = 0; i < m->started; ++i) {
+        const Connection *p = &m->peers[i];
+        if (p->parked) continue;
+        if (same_peer(&p->address, address)) return i;
+        XslFollowPeer remote;
+        if (p->socket >= 0 && remote_endpoint(p->socket, &remote) &&
+            same_peer(&remote, address)) return i;
+    }
+    return m->started;
+}
+
+static int new_automatic_candidate(const XslFollow *m, const XslFollowPeer *address)
+{
+    return managed_peer(m, address) == m->started && discovered_slot_allowed(m, address);
+}
+
+static int start_saved_peers(XslFollow *m, const XslFollowPeer *saved, size_t count)
+{
+    for (size_t i = 0; i < count && available_slot(m); ++i) {
+        if (new_automatic_candidate(m, &saved[i]) && !spawn_peer(m, &saved[i], 0)) return 0;
+    }
+    return 1;
+}
+
+enum { SEED_ANSWER_MAX = 32 };
+
 typedef struct {
-    XslFollowPeer addresses[XSL_FOLLOW_MAX];
+    XslFollowPeer addresses[SEED_ANSWER_MAX];
     size_t count;
 } SeedAnswers;
 
@@ -361,7 +408,7 @@ static SeedAnswers resolve_seed(const XslFollowPeer *seed)
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_NUMERICSERV;
     if (getaddrinfo(seed->host, seed->port, &hints, &list) != 0) return answers;
-    for (const struct addrinfo *a = list; a && answers.count < XSL_FOLLOW_MAX; a = a->ai_next) {
+    for (const struct addrinfo *a = list; a && answers.count < SEED_ANSWER_MAX; a = a->ai_next) {
         XslFollowPeer peer;
         if (!numeric_endpoint(a->ai_addr, &peer)) continue;
         size_t i = 0;
@@ -379,6 +426,18 @@ static int wait_locked(XslFollow *m, unsigned seconds)
     until.tv_sec += seconds;
     while (!m->stop && pthread_cond_timedwait(&m->changed, &m->lock, &until) == 0) {}
     return !m->stop;
+}
+
+static void schedule_seed_answers(XslFollow *m, const SeedAnswers *answers)
+{
+    for (size_t row = 0; row < SEED_ANSWER_MAX && available_slot(m); ++row) {
+        for (size_t i = 0; i < m->seed_count && available_slot(m); ++i) {
+            if (row >= answers[i].count) continue;
+            const XslFollowPeer *peer = &answers[i].addresses[row];
+            if (!new_automatic_candidate(m, peer) || !spawn_peer(m, peer, 1)) continue;
+            fprintf(stderr, "Bootstrap endpoint %s port %s.\n", peer->host, peer->port);
+        }
+    }
 }
 
 /* Expand usable A/AAAA records into numeric candidates. Interleave seed
@@ -401,17 +460,7 @@ static void *bootstrap(void *opaque)
         }
         if (m->stop) break;
         if (m->community_online >= SEED_COMMUNITY_MIN) continue;
-        for (size_t row = 0; row < XSL_FOLLOW_MAX && available_slot(m); ++row) {
-            for (size_t i = 0; i < m->seed_count && available_slot(m); ++i) {
-                if (row >= answers[i].count) continue;
-                const XslFollowPeer *peer = &answers[i].addresses[row];
-                size_t j = 0;
-                while (j < m->started &&
-                       (m->peers[j].parked || !same_peer(&m->peers[j].address, peer))) ++j;
-                if (j != m->started || !spawn_peer(m, peer, 1)) continue;
-                fprintf(stderr, "Bootstrap endpoint %s port %s.\n", peer->host, peer->port);
-            }
-        }
+        schedule_seed_answers(m, answers);
         if (!wait_locked(m, 30)) break;
     }
 done:
@@ -420,17 +469,17 @@ done:
 }
 
 XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
+                           const XslFollowPeer *saved, size_t saved_count,
                            const XslFollowPeer *seeds, size_t seed_count,
                            XslFollowSession session, void *context)
 {
-    if (!session || count > XSL_FOLLOW_MAX ||
-        seed_count > XSL_FOLLOW_SEEDS_MAX) return NULL;
+    if (!session || count > XSL_FOLLOW_MAX || seed_count > XSL_FOLLOW_SEEDS_MAX ||
+        (count && !peers) || (saved_count && !saved) || (seed_count && !seeds)) return NULL;
     XslFollow *m = calloc(1, sizeof *m);
     if (!m) return NULL;
     m->session = session;
     m->context = context;
     m->seed_count = seed_count;
-    m->defer_seed = count >= SEED_COMMUNITY_MIN;
     if (seed_count) memcpy(m->seeds, seeds, seed_count * sizeof *seeds);
     if (pthread_mutex_init(&m->lock, NULL) != 0) goto fail;
     pthread_condattr_t attr;
@@ -442,7 +491,9 @@ XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
     pthread_mutex_lock(&m->lock);
     int ready = 1;
     for (size_t i = 0; i < count && ready; ++i) ready = spawn_peer(m, &peers[i], 0);
-    if (ready && seed_count && count < XSL_FOLLOW_MAX) {
+    if (ready) ready = start_saved_peers(m, saved, saved_count);
+    m->defer_seed = m->started >= SEED_COMMUNITY_MIN;
+    if (ready && seed_count && m->started < XSL_FOLLOW_MAX) {
         m->resolver_started = pthread_create(&m->resolver, NULL, bootstrap, m) == 0;
         ready = m->resolver_started;
     }
@@ -459,24 +510,6 @@ fail:
     return NULL;
 }
 
-/* A managed numeric slot reserves its subnet while dialing or retrying.
- * For explicit hostnames use the actual remote endpoint once connected.
- * Different loopback endpoints do not compete for a subnet. */
-static int discovered_slot_allowed(const XslFollow *m, const XslFollowPeer *address)
-{
-    Subnet target = subnet(address->host);
-    if (!target.bytes) return 1;
-    for (size_t i = 0; i < m->started; ++i) {
-        const Connection *p = &m->peers[i];
-        if (p->parked) continue;
-        XslFollowPeer remote;
-        const char *host = p->socket >= 0 && remote_endpoint(p->socket, &remote) ?
-                           remote.host : p->address.host;
-        if (same_subnet(target, subnet(host))) return 0;
-    }
-    return 1;
-}
-
 static XslFollowAdd add_peer(XslFollow *m, const XslFollowPeer *address, int discovered,
                              XslFollowSave save, void *context)
 {
@@ -484,15 +517,7 @@ static XslFollowAdd add_peer(XslFollow *m, const XslFollowPeer *address, int dis
     pthread_mutex_lock(&m->lock);
     XslFollowAdd result = XSL_FOLLOW_UNAVAILABLE;
     if (!m->stop) {
-        size_t i = 0;
-        for (; i < m->started; ++i) {
-            Connection *p = &m->peers[i];
-            if (p->parked) continue;
-            if (same_peer(&p->address, address)) break;
-            XslFollowPeer remote;
-            if (p->socket >= 0 && remote_endpoint(p->socket, &remote) &&
-                same_peer(&remote, address)) break;
-        }
+        size_t i = managed_peer(m, address);
         if (i == m->started && !available_slot(m)) result = XSL_FOLLOW_FULL;
         else if (i == m->started && discovered && !discovered_slot_allowed(m, address))
             result = XSL_FOLLOW_UNAVAILABLE;
