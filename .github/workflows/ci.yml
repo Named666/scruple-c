@@ -46,7 +46,8 @@ jobs:
           mkdir -p upstream/examples
           cp tests/parity/oracle.rs upstream/examples/c_parity_oracle.rs
           cp tests/wallet_quote/oracle.rs upstream/examples/c_wallet_quote_oracle.rs
-          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle
+          cp tests/pool/oracle.rs upstream/examples/c_pool_oracle.rs
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle --example c_pool_oracle
           cc -std=c99 -O2 nob.c -o nob
           ./nob parity-probe
           ./nob wallet-quote-probe
@@ -87,6 +88,8 @@ jobs:
           build/parallel-pow
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob proof-probe
           python3 tests/parity/compare_proof.py build/proof-probe upstream/target/release/examples/c_parity_oracle
+          RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob pool-probe
+          python3 tests/pool/compare.py build/pool-probe upstream/target/release/examples/c_pool_oracle
           cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --bin scruple
           WALLET_LIBARGON2=1 ./nob wallet
           python3 tests/wallet_view/interop.py build/scruple-c-wallet upstream/target/release/scruple
