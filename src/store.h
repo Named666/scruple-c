@@ -17,6 +17,11 @@ typedef enum {
  * chain database, not a reader for Rust redb files. */
 XslStoreStatus xsl_store_open(const char *path, XslNetwork, XslStore **out);
 void xsl_store_close(XslStore *);
+/* Startup-only structural check: one committed snapshot, retained active
+ * heights must be contiguous through the tip and each must have a body.
+ * Pruned heights and header-only candidates are not body requirements.
+ * Does not rerun consensus checks or repair the database. */
+XslStoreStatus xsl_store_check_retained_active(XslStore *);
 /* Between begin and end, read the active tip, header index and UTXOs from
  * one committed state. Do not nest transactions or write on this handle. */
 int xsl_store_read_begin(XslStore *);

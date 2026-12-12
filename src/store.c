@@ -857,6 +857,38 @@ int xsl_store_read_end(XslStore *s)
     return finish(s, XSL_STORE_OK) == XSL_STORE_OK;
 }
 
+XslStoreStatus xsl_store_check_retained_active(XslStore *s)
+{
+    if (!s || !xsl_store_read_begin(s)) return XSL_STORE_IO;
+    uint64_t keep, below;
+    XslIndexedHeader tip;
+    XslStoreStatus status = XSL_STORE_IO;
+    if (!retention_read(s, &keep, &below) || !xsl_store_tip(s, &tip)) goto done;
+    /* Disconnects may leave the tip immediately below the first retained height. */
+    if (below && below - 1 > tip.height) { status = XSL_STORE_FORMAT; goto done; }
+    uint64_t expected = below ? below : 1;
+    uint8_t first[HEIGHT];
+    encode_be(first, HEIGHT, expected);
+    const Bytes args[] = {{first, HEIGHT}};
+    sqlite3_stmt *q = query(s, "SELECT h,length(body) FROM active WHERE h>=?1 ORDER BY h",
+                            args, 1);
+    if (!q) goto done;
+    int step, reached = expected > tip.height;
+    while ((step = sqlite3_step(q)) == SQLITE_ROW) {
+        uint8_t height[HEIGHT];
+        sqlite3_int64 length = sqlite3_column_int64(q, 1);
+        if (reached || !blob(q, 0, height, HEIGHT) || decode_be(height, HEIGHT) != expected ||
+            length <= XSL_HEADER_SIZE || length > XSL_MAX_BLOCK_BYTES) break;
+        if (expected == tip.height) reached = 1;
+        else ++expected;
+    }
+    if (step == SQLITE_DONE) status = reached ? XSL_STORE_OK : XSL_STORE_FORMAT;
+    else if (step == SQLITE_ROW) status = XSL_STORE_FORMAT;
+    sqlite3_finalize(q);
+done:
+    return finish(s, status);
+}
+
 XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **out)
 {
     XslIndexedHeader gen;
