@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: scruple-money/scruple
-          ref: 153f59f5d04aca57f52b8c549892c8d08be22210
+          ref: 653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1 # v0.0.7
           path: upstream
       - uses: actions/checkout@v7
         with:
@@ -158,18 +158,18 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
           time python3 -u tests/p2p/daemon_testnet_roundtrip.py \
             upstream/target/release/scruple build/scruple-c-node --parallel full-memory --continuous
-      - name: Check out the current Rust release oracle
+      - name: Check out the previous Rust release for interoperability
         uses: actions/checkout@v7
         with:
           repository: scruple-money/scruple
-          ref: 653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1 # v0.0.7
-          path: upstream-release
+          ref: 153f59f5d04aca57f52b8c549892c8d08be22210 # v0.0.6
+          path: upstream-previous
           persist-credentials: false
-      - name: Rust v0.0.7 cross-client node smoke tests
+      - name: Rust v0.0.6 backwards-compatibility smoke tests
         timeout-minutes: 12
         run: |
-          (cd upstream-release && cargo build --release --locked -p scruple --bin scruple)
-          rust_release="$PWD/upstream-release/target/release/scruple"
+          (cd upstream-previous && cargo build --release --locked -p scruple --bin scruple)
+          rust_release="$PWD/upstream-previous/target/release/scruple"
           "$rust_release" --version
           export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
           python3 -u tests/p2p/named_node_roundtrip.py build/scruple-c-node "$rust_release"
@@ -199,7 +199,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: scruple-money/scruple
-          ref: 153f59f5d04aca57f52b8c549892c8d08be22210
+          ref: 653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1 # v0.0.7
           path: upstream
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable

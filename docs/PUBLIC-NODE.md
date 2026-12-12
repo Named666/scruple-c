@@ -98,8 +98,10 @@ first target with 60 prior intervals; block 62 is the first to drop genesis
 from the LWMA window. This is early-chain evidence, not proof of public
 mainnet sync or readiness to mine.
 
-The broader differential suite keeps its pinned [v0.0.6 oracle][rust].
-The same CI job separately builds [Rust v0.0.7](https://github.com/scruple-money/scruple/tree/653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1)
-and repeats the historical mainnet P2P/restart test and isolated testnet
-mining/adoption test with the same C binaries. These checks cover the current
-release's node interoperability, not all Rust v0.0.7 behavior.
+The primary differential suite targets the pinned [Rust v0.0.7 release][v007].
+For backward compatibility, the same CI job also repeats the historical
+mainnet P2P/restart and isolated testnet mining/adoption checks against v0.0.6.
+See the [v0.0.7 acceptance checklist](RUST-007-PARITY.md) for the remaining
+gaps. Passing these isolated checks does not prove public-network operation.
+
+[v007]: https://github.com/scruple-money/scruple/tree/653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1
