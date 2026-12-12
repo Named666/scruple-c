@@ -97,3 +97,28 @@ node test/browser-smoke.mjs ../build/scruple-c-node c     # build with ./nob nod
 ```
 
 If Playwright was installed outside this project, supply its absolute ESM entry path as `PLAYWRIGHT_MODULE`. Set `CHROMIUM_BIN` to select an installed Chromium executable. The test launches a temporary loopback-only devnet without seeding or listening for P2P, and checks live node/peer data, genesis block lookup, its indexed coinbase transaction, a missing transaction, the wallet gate, theme switching, and a phone-width layout. This checks the browser-to-node RPC path, not the native CrossWeb host or public testnet.
+
+### Native wallet files (Linux)
+
+Enable the native wallet toolbar with `SCRUPLE_GUI_WALLET=1`. First run
+`./nob build` and use the same signing-enabled SQIsign build as
+`./nob wallet-write` (`SQISIGN_INCLUDE_DIR` and `SQISIGN_LIBRARY`).
+Use OpenSSL 3.2+ or set `WALLET_LIBARGON2=1` and link libargon2 for the
+encrypted file format. Then run:
+
+```sh
+SCRUPLE_GUI_WALLET=1 ./nob gui-native
+```
+
+Launch as above. **Create wallet** generates 24 recovery words and derives
+receive index 0. Write the words down offline when prompted. **Open wallet**
+opens an existing private file (mode 0600); **New receive address** writes the
+next receive address back to that file. The UI prompts again for a passphrase
+on each operation; it does not keep a decrypted wallet open in memory. These
+controls are native GTK, not WebView IPC. The browser preview cannot create,
+open, or modify a wallet.
+
+The toolbar is not yet the full official Wallet view. Its address display is
+legacy notation. Wallet discovery, recovery/import, BYOE, balance/history,
+network-specific receive formatting/QR, persistent writer lock while a wallet
+is selected, and sending are still open.
