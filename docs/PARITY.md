@@ -67,10 +67,12 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 
 This inventory compares the C tree at the time of this audit with the pinned
 Rust release. Audit snapshot (2026-12-12): main is at
-`1a1da590af8a40f8e6fe19bc07400f4327249724`, including PR #59's parity-audit
-refresh and PR #60's manual isolated-testnet release check. The latest full CI
-run verified here is `48779303473` on `33c4a980a5a573b7aec764d1e7aab3d95b54e0ca`;
-no workflow status was reported for the newer merge head at audit time. PR #35's
+`5993462944c17fa96a4ef4f586a0eceecf17e6bc`, including PR #59's parity-audit
+refresh, PR #60's manual isolated-testnet release check, and PR #61's read-only
+GUI smoke test against the C daemon. Runs `48925408784` and `48925500540`
+were in progress for this head when checked; the latest completed full run
+verified here remains `48779303473` on
+`33c4a980a5a573b7aec764d1e7aab3d95b54e0ca`. PR #35's
 per-IP scoring, one-hour bans, and `ban_list` RPC are integrated; verified
 framing-policy cases have Rust/C loopback coverage. Consensus and signature
 penalty parity remains open. “Implemented” means source exists; “tested” means
