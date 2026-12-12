@@ -89,6 +89,36 @@ static void discovered_diversity(void)
     pthread_mutex_destroy(&m.lock);
 }
 
+static void startup_diversity(void)
+{
+    XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER,
+                   .started = 5, .seed_count = 2};
+    m.peers[0] = (Connection){.address = {"198.51.100.1", "28333"}, .socket = -1};
+    m.peers[1] = (Connection){.address = {"198.51.200.1", "28333"}, .socket = -1};
+    for (size_t i = 2; i < m.started; ++i)
+        m.peers[i] = (Connection){.socket = -1, .parked = 1};
+    XslFollowPeer saved[12];
+    for (size_t i = 0; i < 10; ++i) saved[i] = (XslFollowPeer){"::ffff:198.51.9.8", "28334"};
+    saved[10] = (XslFollowPeer){"2001:db8:12::1", "28333"};
+    saved[11] = (XslFollowPeer){"2001:db8:13::1", "28333"};
+    assert(start_saved_peers(&m, saved, 12));
+    assert(same_peer(&m.peers[2].address, &saved[10]) && !m.peers[2].dns_seed);
+    assert(m.peers[3].parked);
+    SeedAnswers answers[2] = {0};
+    answers[0].count = 10;
+    for (size_t i = 0; i < 9; ++i)
+        answers[0].addresses[i] = (XslFollowPeer){"2001:db8:ff::1", "28333"};
+    answers[0].addresses[9] = (XslFollowPeer){"203.0.113.2", "28333"};
+    answers[1].count = 2;
+    answers[1].addresses[0] = (XslFollowPeer){"2001:db9::1", "28333"};
+    answers[1].addresses[1] = (XslFollowPeer){"2001:db9::2", "28333"};
+    schedule_seed_answers(&m, answers);
+    assert(m.peers[3].dns_seed && same_peer(&m.peers[3].address, &answers[1].addresses[0]));
+    assert(m.peers[4].dns_seed && same_peer(&m.peers[4].address, &answers[0].addresses[9]));
+    pthread_cond_destroy(&m.changed);
+    pthread_mutex_destroy(&m.lock);
+}
+
 int main(void)
 {
     XslFollow m = {.lock = PTHREAD_MUTEX_INITIALIZER, .started = 5,
@@ -127,6 +157,8 @@ int main(void)
     pthread_mutex_destroy(&m.lock);
     bounded_candidate();
     discovered_diversity();
+    startup_diversity();
+    puts("Saved peers and DNS answers skip subnet clashes without wasting available slots.");
     puts("Live gossip requires a diverse subnet; explicit and loopback peers are exempt.");
     puts("Seed graduation selects the oldest idle seed and requires a fresh eligible replacement below four.");
     return 0;

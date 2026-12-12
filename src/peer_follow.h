@@ -21,6 +21,7 @@ int xsl_follow_community(const XslFollowLink *);
 int xsl_follow_seed_due(XslFollowLink *, int64_t now, int idle);
 int xsl_follow_seed_retire(XslFollowLink *, int64_t now);
 XslFollow *xsl_follow_start(const XslFollowPeer *explicit_peers, size_t explicit_count,
+                           const XslFollowPeer *saved_peers, size_t saved_count,
                            const XslFollowPeer *seeds, size_t seed_count,
                            XslFollowSession, void *context);
 /* Add a discovered endpoint only if a diverse outbound slot is available.
