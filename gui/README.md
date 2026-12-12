@@ -19,7 +19,21 @@ cc -o nob nob.c
 
 The build stages pinned CrossWeb and BaseDOM files from Git. It needs no Node.js, npm, Rust, bundler or frontend transpiler. For an offline build, set `CROSSWEB_SOURCE` and `BASEDOM_SOURCE` to existing Git checkouts that contain the exact commits listed below.
 
-Run a dedicated devnet node first. For a C node built with the project's normal node dependencies:
+To let CrossWeb start and stop its own private devnet, first build the C
+node (see [the first-run guide](../docs/GETTING-STARTED.md)), then run:
+
+```sh
+build/gui-native/scruple-c-gui build/gui-native/assets --devnet build/scruple-c-node
+```
+
+This starts a new genesis-only devnet with a fresh private data directory,
+no peer listener, no DNS seeds, and an automatically allocated loopback RPC
+port. Closing the app stops and reaps only its own daemon. The terminal
+reports the temporary directory so you can inspect its log. There is no
+wallet creation, mining, or public-network mode.
+
+You can also connect to a separately managed node. For a C node built with
+the project's normal node dependencies:
 
 ```sh
 build/scruple-c-node node --network devnet --data-dir "$HOME/scruple-c-devnet" \
@@ -53,7 +67,7 @@ Open `http://127.0.0.1:5173/`. To read a **local** compatible Scruple node runni
 npm start -- --rpc-port 18332 --cookie-file /absolute/path/to/node-data/.cookie
 ```
 
-Use a dedicated devnet daemon for testing, with RPC on `127.0.0.1`, no P2P listener or DNS seeding. The read-only Chromium smoke test passes against both the native C daemon and the pinned Rust daemon. This GUI does not launch a node or require Rust itself. Click a transaction ID in the block result to inspect its inputs and outputs locally. Start the connected daemon with `--txindex` for confirmed transaction details. No remote RPC or public hosting is supported.
+Use a dedicated devnet daemon for testing, with RPC on `127.0.0.1`, no P2P listener or DNS seeding. The read-only Chromium smoke test passes against both the native C daemon and the pinned Rust daemon. The browser preview does not launch a node or require Rust itself. Click a transaction ID in the block result to inspect its inputs and outputs locally. Start the connected daemon with `--txindex` for confirmed transaction details. No remote RPC or public hosting is supported.
 
 ## Frameworks and native boundary
 
