@@ -97,3 +97,9 @@ checks its fee, new outputs, and the coinbase fee reward. Block 61 is the
 first target with 60 prior intervals; block 62 is the first to drop genesis
 from the LWMA window. This is early-chain evidence, not proof of public
 mainnet sync or readiness to mine.
+
+The broader differential suite keeps its pinned [v0.0.6 oracle][rust].
+The same CI job separately builds [Rust v0.0.7](https://github.com/scruple-money/scruple/tree/653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1)
+and repeats the historical mainnet P2P/restart test and isolated testnet
+mining/adoption test with the same C binaries. These checks cover the current
+release's node interoperability, not all Rust v0.0.7 behavior.
