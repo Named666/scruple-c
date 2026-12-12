@@ -10,7 +10,8 @@ from threading import Thread
 
 from follow_roundtrip import following
 from rpc_roundtrip import rpc_address
-from sync_roundtrip import node
+from named_node_roundtrip import launched
+from sync_roundtrip import node, rpc
 
 
 def main(rust, daemon, client):
@@ -54,6 +55,26 @@ def main(rust, daemon, client):
             reject(call(f"127.0.0.1:{port}", key, "verify-testnet-block", "1", "42" * 32),
                    b"not on testnet")
             reject(call(f"127.0.0.1:{port}", key, "get-block", "1"))
+
+        fixture = Path(__file__).with_name("fixtures") / "mainnet-prefix.json"
+        block = json.loads(fixture.read_text())[0]
+        main_rust, main_c = root / "rust-mainnet", root / "c-mainnet"
+        main_rust.mkdir()
+        opts = ("--network", "mainnet", "--experimental-mainnet", "--data-dir", str(main_c),
+                "--no-listen", "--no-dns-seeds", "--rpc", "127.0.0.1:0")
+        with node(rust, main_rust, network="mainnet") as (mp, mt), \
+                launched(daemon, opts, root / "c-mainnet.log") as mc:
+            ctoken = (main_c / ".cookie").read_text().strip()
+            for port, token, key in ((mp, mt, main_rust / ".cookie"), (mc, ctoken, main_c / ".cookie")):
+                local = f"127.0.0.1:{port}"
+                assert rpc(port, token, "submit_block", block_hex=block["raw_hex"])["became_tip"]
+                assert cli(port, key, "verify-mainnet-block", "1", block["hash"]) == {
+                    "network": "mainnet", "height": 1, "active_hash": block["hash"]}
+                reject(call(local, key, "verify-mainnet-block", "1", "00" * 32), b"does not match")
+                reject(call(local, key, "verify-mainnet-block", "0", block["hash"]))
+                reject(call(local, key, "verify-testnet-block", "1", block["hash"]), b"not on testnet")
+        reject(call(f"127.0.0.1:{cp}", native, "verify-mainnet-block", "1", block["hash"]),
+               b"not on mainnet")
 
         wrong = root / "wrong.cookie"
         wrong.touch(0o600)
