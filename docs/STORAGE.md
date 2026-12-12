@@ -144,7 +144,14 @@ requires nonempty, size-bounded bodies at retained heights. This detects
 inconsistent database indexes; it does not replay RandomX or recalculate
 block commitments. A legitimate pruning tombstone below the floor is not
 a missing body. The check runs once per daemon startup, not for each
-database handle. An incomplete retained chain stops startup without attempting
+database handle. The store does check its independently recorded active tip
+(height and hash) on every open, analogous to the Rust chain-tip metadata.
+Schema 10 seeds the marker only after inspecting retained state during migration.
+Extensions, disconnects, and reorgs update it in the same SQLite transaction
+as the UTXO and active-height indexes. This detects a lost active suffix even
+when the surviving rows still form a valid prefix. It cannot reconstruct a
+coherently truncated legacy database without an independent trusted tip.
+An incomplete retained chain stops startup without attempting
 automatic repair. Check the datadir, recover from a known-good backup,
 or resync using a separate datadir.
 

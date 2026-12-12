@@ -23,7 +23,8 @@ def snapshot(db):
     with sqlite3.connect(db) as con:
         return (con.execute("SELECT h,id,header,length(body) FROM active ORDER BY h").fetchall(),
                 con.execute("SELECT * FROM prune_state").fetchall(),
-                con.execute("SELECT count(*) FROM utxo").fetchone())
+                con.execute("SELECT count(*) FROM utxo").fetchone(),
+                con.execute("SELECT * FROM active_tip").fetchall())
 
 
 def main(node, store_probe):
@@ -49,7 +50,35 @@ def main(node, store_probe):
             token = (rewind / ".cookie").read_text().strip()
             assert rpc(port, token, "info")["height"] == 2
 
-        def rejected(label, sql, args):
+        legacy = root / "legacy"
+        legacy.mkdir()
+        legacy_db = legacy / database.name
+        shutil.copyfile(database, legacy_db)
+        with sqlite3.connect(legacy_db) as con:
+            con.execute("DROP TABLE active_tip")
+            con.execute("PRAGMA user_version=9")
+        with launched(node, flags(legacy), root / "legacy.log") as port:
+            token = (legacy / ".cookie").read_text().strip()
+            assert rpc(port, token, "info")["height"] == 4
+        assert snapshot(legacy_db) == snapshot(database)
+
+        bad_legacy = root / "bad-legacy"
+        bad_legacy.mkdir()
+        bad_legacy_db = bad_legacy / database.name
+        shutil.copyfile(database, bad_legacy_db)
+        with sqlite3.connect(bad_legacy_db) as con:
+            con.execute("DROP TABLE active_tip")
+            con.execute("PRAGMA user_version=9")
+            con.execute("UPDATE active SET body=x'' WHERE h=?", (height(3),))
+        run = subprocess.run([node, "node", *flags(bad_legacy)], capture_output=True, timeout=8)
+        assert run.returncode == 1 and b"Could not open chain store" in run.stderr, run
+        assert not (bad_legacy / ".cookie").exists()
+        with sqlite3.connect(bad_legacy_db) as con:
+            assert con.execute("PRAGMA user_version").fetchone() == (9,)
+            assert not con.execute("SELECT 1 FROM sqlite_master WHERE name='active_tip'").fetchone()
+            assert con.execute("SELECT length(body) FROM active WHERE h=?", (height(3),)).fetchone() == (0,)
+
+        def rejected(label, sql, args, error=b"Retained active chain is incomplete"):
             folder = root / label
             folder.mkdir()
             clone = folder / database.name
@@ -58,9 +87,29 @@ def main(node, store_probe):
                 assert con.execute(sql, args).rowcount == 1
             before = snapshot(clone)
             run = subprocess.run([node, "node", *flags(folder)], capture_output=True, timeout=8)
-            assert run.returncode == 1 and b"Retained active chain is incomplete" in run.stderr, run
+            assert run.returncode == 1 and error in run.stderr, run
             assert not (folder / ".cookie").exists()
             assert snapshot(clone) == before
+
+        rejected("missing-tip-marker", "DELETE FROM active_tip WHERE slot=0", (),
+                 b"Could not open chain store")
+        rejected("incorrect-tip-marker", "UPDATE active_tip SET id=zeroblob(32) WHERE slot=0", (),
+                 b"Could not open chain store")
+
+        suffix = root / "lost-suffix"
+        suffix.mkdir()
+        suffix_db = suffix / database.name
+        shutil.copyfile(database, suffix_db)
+        with sqlite3.connect(suffix_db) as con:
+            # Truncate both indexes together. Their remaining prefixes agree,
+            # and height 3 is still at the retention floor.
+            assert con.execute("DELETE FROM best_height WHERE h=?", (height(4),)).rowcount == 1
+            assert con.execute("DELETE FROM active WHERE h=?", (height(4),)).rowcount == 1
+        before = snapshot(suffix_db)
+        run = subprocess.run([node, "node", *flags(suffix)], capture_output=True, timeout=8)
+        assert run.returncode == 1 and b"Could not open chain store" in run.stderr, run
+        assert not (suffix / ".cookie").exists()
+        assert snapshot(suffix_db) == before
 
         rejected("missing-retained-body", "UPDATE active SET body=x'' WHERE h=?", (height(3),))
         rejected("missing-retained-height", "DELETE FROM active WHERE h=?", (height(3),))
