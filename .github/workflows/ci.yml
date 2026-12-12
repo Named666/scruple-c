@@ -158,6 +158,22 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
           time python3 -u tests/p2p/daemon_testnet_roundtrip.py \
             upstream/target/release/scruple build/scruple-c-node --parallel full-memory --continuous
+      - name: Check out the current Rust release oracle
+        uses: actions/checkout@v7
+        with:
+          repository: scruple-money/scruple
+          ref: 653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1 # v0.0.7
+          path: upstream-release
+          persist-credentials: false
+      - name: Rust v0.0.7 cross-client node smoke tests
+        timeout-minutes: 12
+        run: |
+          (cd upstream-release && cargo build --release --locked -p scruple --bin scruple)
+          rust_release="$PWD/upstream-release/target/release/scruple"
+          "$rust_release" --version
+          export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
+          python3 -u tests/p2p/named_node_roundtrip.py build/scruple-c-node "$rust_release"
+          python3 -u tests/p2p/testnet_roundtrip.py "$rust_release" build/scruple-c-sync
   gui:
     runs-on: ubuntu-latest
     defaults:
