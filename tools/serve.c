@@ -2032,6 +2032,10 @@ static int parse_named_node(int argc, char **argv, NamedNode *out)
         fputs("Use --experimental-mainnet only with node --network mainnet.\n", stderr);
         return 0;
     }
+    if (mainnet_opt_in && !out->directory) {
+        fputs("Experimental mainnet requires an explicit --data-dir DIR.\n", stderr);
+        return 0;
+    }
     if (!out->directory) out->directory = "./data";
     out->bind = no_listen ? "127.0.0.1" : "0.0.0.0";
     out->port = no_listen ? "0" : !strcmp(out->network, "testnet") ? "28333" : "18333";

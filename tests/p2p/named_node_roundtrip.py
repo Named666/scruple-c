@@ -91,8 +91,20 @@ def main(binary, rust):
                      "--no-dns-seeds", "--p2p", "127.0.0.1:0", "--rpc", "127.0.0.1:0")
         denied = subprocess.run([binary, "node", *main_args], capture_output=True, timeout=5)
         assert denied.returncode == 2 and not mainnet.exists()
+        implicit = subprocess.run([binary, "node", "--network", "mainnet",
+                                   "--experimental-mainnet", *main_args[4:]],
+                                  cwd=root, capture_output=True, text=True, timeout=5)
+        assert implicit.returncode == 2 and "requires an explicit --data-dir" in implicit.stderr
+        assert not (root / "data").exists()
         with node(rust, main_rust, network="mainnet", p2p=True) as (rp, rt):
             rust_inbound = wait_peer(main_rust)
+            cookie_before = (main_rust / ".cookie").read_bytes()
+            shared = subprocess.run([binary, "node", "--network", "mainnet",
+                                      "--experimental-mainnet", "--data-dir", str(main_rust),
+                                      *main_args[4:]], capture_output=True, text=True, timeout=5)
+            assert shared.returncode != 0 and "separate C node data directory" in shared.stderr
+            assert (main_rust / ".cookie").read_bytes() == cookie_before
+            assert not (main_rust / "chain.sqlite3").exists()
             ref_info = rpc(rp, rt, "info")
             ref_genesis = rpc(rp, rt, "get_block", height=0, verbose=True)
             with launched(binary, (*main_args, "--experimental-mainnet", "--peer",

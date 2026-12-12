@@ -175,11 +175,13 @@ build/scruple-c-node testnet chain.sqlite3 0.0.0.0 28333 \
 ```
 
 The named launch also supports experimental mainnet validation with
-`node --network mainnet --experimental-mainnet`. It uses the Rust
-reference's 18333 P2P / 18332 RPC defaults and built-in seed names,
+`node --network mainnet --experimental-mainnet --data-dir DIR`. An explicit
+C-only data directory is required on experimental mainnet rather than using
+the Rust CLI's `./data` default. The C node uses the Rust reference's
+18333 P2P / 18332 RPC defaults and built-in seed names,
 unless `--no-dns-seeds` is supplied. The opt-in is required before any
 data directory or network is opened. Local tests cover mainnet genesis,
-Rust HELLO and restart only. This does not establish public chain sync
+Rust HELLO, historical block replay, and restart. This does not establish public chain sync
 or readiness for funds. Mainnet mining and templates are still disabled
 in the C daemon.
 
