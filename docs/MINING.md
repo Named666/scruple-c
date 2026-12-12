@@ -234,9 +234,17 @@ include and library settings:
 build/scruple-c-pool-mine --pool "$POOL_URL" --network testnet --to "$XSL_PAYOUT" --threads 4 --mode light
 ~~~
 
-Specify the network and payout address explicitly. Use a trusted WSS
-endpoint; plaintext WS does not authenticate the server. The native miner
-does not use node RPC or open a wallet. It defaults to light mode, accepts
+Specify the network and give either a payout with --to (alias --address)
+or an existing private wallet with --wallet. If both are present, --to
+takes precedence and the wallet is not read. Wallet selection uses the
+first non-change key, or the first key if every key is a change key, and
+reports the address in the requested network's Bech32m format. The miner
+does not write or create wallet files. For an encrypted wallet, supply
+SCRUPLE_PASSPHRASE through the environment without placing it on the command
+line. The pool miner uses the same wallet crypto as the wallet command:
+OpenSSL with Argon2id support, or WALLET_LIBARGON2=1 at build time with the
+libargon2 development package. Use a trusted WSS endpoint; plaintext WS
+does not authenticate the server. The miner does not use node RPC. It defaults to light mode, accepts
 1–64 threads, and shares one RandomX epoch across all lanes. Full mode
 uses one approximately 2 GiB dataset plus a temporary initialization cache.
 Use SIGINT or SIGTERM to stop. The final JSON includes total hashes and
@@ -248,5 +256,8 @@ against the Rust reference in each of light and full mode. It also covers
 pre-Welcome work suppression, a clean replacement with a reused job ID,
 reconnect, accepted/rejected accounting, wrong-network rejection, and
 shutdown. This verifies a local pool exchange, not public-pool acceptance.
-Rust's automatic wallet payout flow, broader operator flag parity, and
-a live VarDiff/queue stress transcript are not yet ported or verified.
+An independent loopback pool also compares C's Hello payout against the
+stock Rust miner using plaintext and encrypted wallets, a leading change
+key, an all-change wallet, and an explicit override. Automatic wallet
+creation, hidden interactive passphrase entry and broader operator flags
+are not implemented here. Live VarDiff and queue stress need more coverage.
