@@ -21,4 +21,9 @@ typedef struct {
 XslWalletPendingResult xsl_wallet_reserve_spend(const char *path, const XslWalletDocument *,
                                                 const XslWalletSignedTx *,
                                                 const XslWalletPendingPayment *);
+/* As above, but reserve in a staged copy containing the new change record(s).
+ * The original document remains the envelope and file identity authority. */
+XslWalletPendingResult xsl_wallet_reserve_staged_spend(const char *, const XslWalletDocument *,
+                                                       XslJsonView, const XslWalletSignedTx *,
+                                                       const XslWalletPendingPayment *);
 #endif

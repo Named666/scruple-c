@@ -2,6 +2,7 @@
 #include "wallet_crypto.h"
 #include "wallet_file.h"
 #include "wallet_lock.h"
+#include "wallet_sqi.h"
 #include "wallet_write_internal.h"
 
 #include <inttypes.h>
@@ -91,57 +92,145 @@ static int reuse_key(XslJsonView array, uint32_t index, char *address)
     return 0;
 }
 
+static const char *const hd_fields[] = {
+    "master_seed_hex", "mnemonic_entropy_hex", "keys",
+    "next_index", "next_receive_index", "next_change_index"
+};
+
+static int write_indices(XslJsonView payload, XslJsonView f[6], Indices i,
+                         const char *records, size_t record_size, XslWalletBytes *out)
+{
+    char numbers[3][16], missing[128];
+    XslWalletEdit edits[5];
+    size_t count = 0;
+    if (record_size)
+        edits[count++] = (XslWalletEdit){xsl_wallet_span(f[2].end - 1, 0),
+                                         xsl_wallet_span(records, record_size)};
+    uint32_t counters[] = {i.hi, i.receive, i.change};
+    size_t n_missing = 0;
+    for (size_t j = 0; j < 3; ++j) {
+        int n = snprintf(numbers[j], sizeof numbers[j], "%" PRIu32, counters[j]);
+        if (n < 0 || (size_t)n >= sizeof numbers[j]) return 0;
+        if (f[j + 3].start)
+            edits[count++] = (XslWalletEdit){f[j + 3], xsl_wallet_span(numbers[j], (size_t)n)};
+        else {
+            int m = snprintf(missing + n_missing, sizeof missing - n_missing,
+                             ",\"%s\":%s", hd_fields[j + 3], numbers[j]);
+            if (m < 0 || (size_t)m >= sizeof missing - n_missing) return 0;
+            n_missing += (size_t)m;
+        }
+    }
+    if (n_missing)
+        edits[count++] = (XslWalletEdit){xsl_wallet_span(payload.end - 1, 0),
+                                         xsl_wallet_span(missing, n_missing)};
+    return xsl_wallet_edit(payload, edits, count, out);
+}
+
 static int updated_payload(XslJsonView payload, XslWalletBytes *out, XslWalletReceive *receive)
 {
-    static const char *const names[] = {
-        "master_seed_hex", "mnemonic_entropy_hex", "keys",
-        "next_index", "next_receive_index", "next_change_index"
-    };
     XslJsonView f[6];
-    if (!xsl_json_fields(payload, names, f, 6)) return 0;
+    if (!xsl_json_fields(payload, hd_fields, f, 6)) return 0;
     int hd = !xsl_json_null(f[0]);
     Indices i = {0};
     if (!read_indices(f, &i) || !normalize(&i, hd)) return 0;
 
     unsigned char seed[64] = {0};
-    char record[XSL_WALLET_RECORD_MAX + 1], numbers[3][16], missing[128];
+    char record[XSL_WALLET_RECORD_MAX + 1];
     int ok = 0;
+    size_t size = 0;
     if (!xsl_wallet_read_hd(f[0], f[1], seed)) goto done;
     receive->index = hd ? i.receive : i.count;
-    XslWalletEdit edits[5];
-    size_t count = 0;
     if (!hd || !reuse_key(f[2], i.receive, receive->address)) {
         size_t skip = i.count != 0;
         record[0] = ',';
         size_t n = xsl_wallet_make_record(hd ? seed : NULL, i.receive, record + skip,
                                            sizeof record - skip, receive->address);
         if (!n) goto done;
-        edits[count++] = (XslWalletEdit){xsl_wallet_span(f[2].end - 1, 0), xsl_wallet_span(record, n + skip)};
+        size = n + skip;
     }
     if (hd) {
         i.receive += 2;
         i.hi = max(i.receive, i.change);
     }
-    uint32_t counters[] = {i.hi, i.receive, i.change};
-    size_t n_missing = 0;
-    for (size_t j = 0; j < 3; ++j) {
-        int n = snprintf(numbers[j], sizeof numbers[j], "%" PRIu32, counters[j]);
-        if (n < 0 || (size_t)n >= sizeof numbers[j]) goto done;
-        if (f[j + 3].start)
-            edits[count++] = (XslWalletEdit){f[j + 3], xsl_wallet_span(numbers[j], (size_t)n)};
-        else {
-            int m = snprintf(missing + n_missing, sizeof missing - n_missing,
-                             ",\"%s\":%s", names[j + 3], numbers[j]);
-            if (m < 0 || (size_t)m >= sizeof missing - n_missing) goto done;
-            n_missing += (size_t)m;
-        }
-    }
-    if (n_missing)
-        edits[count++] = (XslWalletEdit){xsl_wallet_span(payload.end - 1, 0), xsl_wallet_span(missing, n_missing)};
-    ok = xsl_wallet_edit(payload, edits, count, out);
+    ok = write_indices(payload, f, i, record, size, out);
 done:
     xsl_wallet_crypto_wipe(seed, sizeof seed);
     xsl_wallet_crypto_wipe(record, sizeof record);
+    return ok;
+}
+
+/* An existing record may carry user metadata. Reuse it only if it really
+ * contains the deterministic key, rather than overwriting a conflicting row
+ * or routing change to a record with a broken secret. */
+static int change_reuse(XslJsonView keys, uint32_t index, XslJsonView derived,
+                         const char *address)
+{
+    static const char *const names[] = {"secret_key_hex"};
+    XslJsonView row, f[1], g[1];
+    XslJsonArray list;
+    if (!xsl_json_array(keys, &list) || !xsl_json_fields(derived, names, f, 1)) return -1;
+    XslWalletPublicKey key;
+    int next, found = 0;
+    while ((next = xsl_json_next(&list, &row)) > 0) {
+        if (!xsl_wallet_read_key(row, &key, 0)) return -1;
+        if (!key.indexed || key.index != index) continue;
+        if (found || strcmp(key.address, address) || !xsl_json_fields(row, names, g, 1))
+            return -1;
+        char a[2 * XSL_SQISIGN_SECRET_KEY_BYTES + 1], b[sizeof a];
+        int ok = xsl_wallet_text(f[0], a, sizeof a) && xsl_wallet_text(g[0], b, sizeof b) &&
+                 !strcmp(a, b);
+        xsl_wallet_crypto_wipe(a, sizeof a);
+        xsl_wallet_crypto_wipe(b, sizeof b);
+        if (!ok) return -1;
+        found = 1;
+    }
+    return next == 0 ? found : -1;
+}
+
+int xsl_wallet_stage_change(XslJsonView payload, XslWalletChangeUsed used, void *ctx,
+                             XslWalletBytes *out, XslHash hash)
+{
+    enum { CANDIDATES = 1001, CAPACITY = CANDIDATES * (XSL_WALLET_RECORD_MAX + 1u) };
+    XslJsonView f[6];
+    if (!xsl_json_fields(payload, hd_fields, f, 6)) return 0;
+    int hd = !xsl_json_null(f[0]), ok = 0;
+    Indices i = {0};
+    if (!read_indices(f, &i) || !normalize(&i, hd)) return 0;
+    unsigned char seed[64] = {0};
+    char *records = malloc(CAPACITY);
+    char address[XSL_ADDRESS_TEXT_MAX];
+    size_t size = 0;
+    if (!records || !xsl_wallet_read_hd(f[0], f[1], seed)) goto done;
+    for (unsigned j = 0; j < CANDIDATES; ++j) {
+        if (hd && (!(i.change % 2) || i.change > UINT32_MAX - 2)) goto done;
+        char *record = records + size;
+        size_t prefix = i.count != 0;
+        record[0] = ',';
+        size_t n = xsl_wallet_make_record(hd ? seed : NULL, i.change, record + prefix,
+                                          XSL_WALLET_RECORD_MAX, address);
+        uint8_t version;
+        int network;
+        if (!n || !xsl_address_parse(address, &network, &version, hash) || version != 1) goto done;
+        int seen = used(ctx, hash);
+        if (seen < 0) goto done;
+        int reuse = hd ? change_reuse(f[2], i.change, xsl_wallet_span(record + prefix, n), address) : 0;
+        if (reuse < 0) goto done;
+        if ((hd || !seen) && !reuse) {
+            size += n + prefix;
+            ++i.count;
+        }
+        if (hd) {
+            i.change += 2;
+            i.hi = max(i.receive, i.change);
+        }
+        if (!seen) {
+            ok = write_indices(payload, f, i, records, size, out);
+            break;
+        }
+    }
+done:
+    xsl_wallet_crypto_wipe(seed, sizeof seed);
+    if (records) xsl_wallet_bytes_wipe((XslWalletBytes){(unsigned char *)records, CAPACITY});
     return ok;
 }
 

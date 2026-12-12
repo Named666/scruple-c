@@ -116,7 +116,8 @@ static int append_field_prefix(Buffer *b, XslJsonView fields[FIELD_COUNT], size_
     return !counts[i] || append(b, ",");
 }
 
-XslWalletPendingResult xsl_wallet_reserve_spend(const char *path, const XslWalletDocument *doc,
+XslWalletPendingResult xsl_wallet_reserve_staged_spend(const char *path, const XslWalletDocument *doc,
+                                                XslJsonView staged,
                                                 const XslWalletSignedTx *tx,
                                                 const XslWalletPendingPayment *pay)
 {
@@ -126,7 +127,7 @@ XslWalletPendingResult xsl_wallet_reserve_spend(const char *path, const XslWalle
     XslOutput outputs[XSL_MAX_TX_IO];
     XslTxFields parsed = {input, outputs, NULL};
     char recipient[XSL_ADDRESS_TEXT_MAX];
-    if (!path || !doc || !doc->payload.start || !tx || !tx->raw || !pay ||
+    if (!path || !doc || !staged.start || !tx || !tx->raw || !pay ||
         !tx->size || tx->size > XSL_MAX_TRANSACTION_BYTES ||
         xsl_read_tx_fields(tx->raw, tx->size, &parsed, &wire) != XSL_WIRE_OK ||
         wire.is_coinbase || !wire.input_count || !wire.auth_count ||
@@ -150,7 +151,7 @@ XslWalletPendingResult xsl_wallet_reserve_spend(const char *path, const XslWalle
     size_t counts[FIELD_COUNT];
     XslJsonArray keys;
     XslJsonView first;
-    if (!xsl_json_fields(doc->payload, names, f, FIELD_COUNT) ||
+    if (!xsl_json_fields(staged, names, f, FIELD_COUNT) ||
         !xsl_json_array(f[KEYS], &keys) || xsl_json_next(&keys, &first) != 1)
         return XSL_WALLET_PENDING_INVALID;
     int match = skip_points(f[FROZEN], input, wire.input_count, &counts[FROZEN]);
@@ -194,9 +195,9 @@ XslWalletPendingResult xsl_wallet_reserve_spend(const char *path, const XslWalle
         }
     }
     if (b.used != first_missing)
-        edits[n++] = (XslWalletEdit){xsl_wallet_span(doc->payload.end - 1, 0),
+        edits[n++] = (XslWalletEdit){xsl_wallet_span(staged.end - 1, 0),
                                       xsl_wallet_span(b.s + first_missing, b.used - first_missing)};
-    if (!xsl_wallet_edit(doc->payload, edits, n, &payload) ||
+    if (!xsl_wallet_edit(staged, edits, n, &payload) ||
         !xsl_wallet_edit_envelope(doc, payload, &file)) goto done;
     XslWalletFileStatus save = xsl_wallet_file_replace_durable_0600(path, file.data, file.size, &doc->identity);
     if (save == XSL_WALLET_FILE_OK) result = XSL_WALLET_PENDING_OK;
@@ -206,4 +207,12 @@ done:
     xsl_wallet_bytes_wipe(payload);
     xsl_wallet_bytes_wipe((XslWalletBytes){(unsigned char *)b.s, b.size});
     return result;
+}
+
+XslWalletPendingResult xsl_wallet_reserve_spend(const char *path, const XslWalletDocument *doc,
+                                                const XslWalletSignedTx *tx,
+                                                const XslWalletPendingPayment *pay)
+{
+    if (!doc) return XSL_WALLET_PENDING_INVALID;
+    return xsl_wallet_reserve_staged_spend(path, doc, doc->payload, tx, pay);
 }

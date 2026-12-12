@@ -1,8 +1,11 @@
+#define _POSIX_C_SOURCE 200809L
 #include "wallet_send_devnet.h"
 #include "wallet_pending.h"
 #include "wallet_rpc_coin.h"
 #include "wallet_lock.h"
 #include "wallet_crypto.h"
+#include "wallet_payment_internal.h"
+#include "wallet_write_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -24,23 +27,56 @@ static int address(const char *text, uint8_t *version, XslHash hash)
     return text && xsl_address_parse(text, &network, version, hash) && network == XSL_DEVNET;
 }
 
-typedef struct { uint64_t height; XslHash hash; } Tip;
-
-static XslDevnetSendStatus tip(const XslRpcPin *node, Tip *out, XslRpcCallResult *error)
+static XslDevnetSendStatus send_status(XslPreviewStatus status)
 {
-    static const char *const names[] = {"height", "tip_hash", "network"};
-    XslRpcAnswer answer;
-    *error = xsl_rpc_pinned_read(node, XSL_RPC_READ_INFO, 0, NULL, 0, &answer);
-    if (*error != XSL_RPC_CALL_OK) return XSL_DEVNET_SEND_RPC;
-    XslJsonView fields[3];
-    char hash[65], network[16];
-    int ok = xsl_json_fields(answer.result, names, fields, 3) &&
-             xsl_wallet_text(fields[2], network, sizeof network) && !strcmp(network, "devnet") &&
-             xsl_wallet_text(fields[1], hash, sizeof hash) && strlen(hash) == 64 &&
-             xsl_wallet_unhex(hash, 64, out->hash) &&
-             xsl_json_uint(fields[0], &out->height) && out->height != UINT64_MAX;
-    xsl_rpc_answer_free(&answer);
-    return ok ? XSL_DEVNET_SEND_OK : XSL_DEVNET_SEND_CHAIN;
+    switch (status) {
+    case XSL_PREVIEW_OK: return XSL_DEVNET_SEND_OK;
+    case XSL_PREVIEW_RPC: return XSL_DEVNET_SEND_RPC;
+    case XSL_PREVIEW_CHAIN:
+    case XSL_PREVIEW_RESPONSE: return XSL_DEVNET_SEND_CHAIN;
+    case XSL_PREVIEW_QUOTE: return XSL_DEVNET_SEND_COIN;
+    default: return XSL_DEVNET_SEND_WALLET;
+    }
+}
+
+static XslDevnetSendStatus finish(const char *path, const XslWalletDocument *doc,
+                                  XslJsonView staged, const XslWalletSignedTx *tx,
+                                  const XslOutput *output, uint64_t fee,
+                                  const XslRpcPin *node, const XslWalletTip *before,
+                                  XslDevnetSendReceipt *out)
+{
+    char *raw = malloc(2 * tx->size + 1);
+    if (!raw) return XSL_DEVNET_SEND_WALLET;
+    hex(tx->raw, tx->size, raw);
+    XslWalletTip after;
+    XslDevnetSendStatus result = send_status(xsl_wallet_read_tip(node, XSL_DEVNET, &after, &out->rpc));
+    if (result != XSL_DEVNET_SEND_OK) goto done;
+    if (before->height != after.height || memcmp(before->id, after.id, 32)) {
+        result = XSL_DEVNET_SEND_CHAIN;
+        goto done;
+    }
+    time_t now = time(NULL);
+    XslWalletPendingPayment payment = {.version = output->version, .amount = output->amount,
+        .fee = fee, .timestamp = now < 0 ? 0 : (uint64_t)now};
+    memcpy(payment.hash, output->address, 32);
+    XslWalletPendingResult reserved = xsl_wallet_reserve_staged_spend(path, doc, staged, tx, &payment);
+    switch (reserved) {
+    case XSL_WALLET_PENDING_FROZEN: result = XSL_DEVNET_SEND_FROZEN; goto done;
+    case XSL_WALLET_PENDING_RESERVED: result = XSL_DEVNET_SEND_RESERVED; goto done;
+    case XSL_WALLET_PENDING_UNCERTAIN:
+        hex(tx->ids.txid, 32, out->txid);
+        result = XSL_DEVNET_SEND_SYNC;
+        goto done;
+    case XSL_WALLET_PENDING_OK: break;
+    default: result = XSL_DEVNET_SEND_WALLET; goto done;
+    }
+    hex(tx->ids.txid, 32, out->txid);
+    out->rpc = xsl_rpc_pinned_submit(node, raw, out->txid, fee, 0);
+    result = out->rpc == XSL_RPC_CALL_OK ? XSL_DEVNET_SEND_OK : XSL_DEVNET_SEND_RETAINED;
+done:
+    xsl_wallet_crypto_wipe(raw, 2 * tx->size + 1);
+    free(raw);
+    return result;
 }
 
 static int signer(XslJsonView payload, const XslHash owner, uint8_t *pub, uint8_t *sec)
@@ -124,12 +160,11 @@ XslDevnetSendStatus xsl_wallet_send_devnet(const char *path, XslWalletPassphrase
     uint8_t pub[XSL_SQISIGN_KEY_BYTES];
     uint8_t sec[XSL_SQISIGN_SECRET_KEY_BYTES] = {0};
     XslRpcPin *node = NULL;
-    char *raw = NULL;
     XslDevnetSendStatus result = XSL_DEVNET_SEND_RPC;
     out->rpc = xsl_rpc_pin(client, &node);
     if (out->rpc != XSL_RPC_CALL_OK) goto done;
-    Tip before, after;
-    result = tip(node, &before, &out->rpc);
+    XslWalletTip before;
+    result = send_status(xsl_wallet_read_tip(node, XSL_DEVNET, &before, &out->rpc));
     if (result != XSL_DEVNET_SEND_OK) goto done;
     XslWalletViewResult load = xsl_wallet_document_load(path, 1, password, ctx, &doc);
     if (load != XSL_WALLET_VIEW_OK) {
@@ -147,40 +182,182 @@ XslDevnetSendStatus xsl_wallet_send_devnet(const char *path, XslWalletPassphrase
     xsl_sqi_secret_key_wipe(sec);
     if (signed_status != XSL_WALLET_TX_OK) { result = XSL_DEVNET_SEND_SIGN; goto done; }
 
-    raw = malloc(2 * tx.size + 1);
-    if (!raw) { result = XSL_DEVNET_SEND_WALLET; goto done; }
-    hex(tx.raw, tx.size, raw);
-    result = tip(node, &after, &out->rpc);
-    if (result != XSL_DEVNET_SEND_OK) goto done;
-    if (before.height != after.height || memcmp(before.hash, after.hash, 32)) {
-        result = XSL_DEVNET_SEND_CHAIN;
-        goto done;
-    }
-
-    time_t now = time(NULL);
-    XslWalletPendingPayment payment = {.version = pay.version, .amount = pay.amount,
-        .fee = order->fee, .timestamp = now < 0 ? 0 : (uint64_t)now};
-    memcpy(payment.hash, pay.address, 32);
-    XslWalletPendingResult reserved = xsl_wallet_reserve_spend(path, &doc, &tx, &payment);
-    if (reserved == XSL_WALLET_PENDING_FROZEN) { result = XSL_DEVNET_SEND_FROZEN; goto done; }
-    if (reserved == XSL_WALLET_PENDING_RESERVED) { result = XSL_DEVNET_SEND_RESERVED; goto done; }
-    if (reserved == XSL_WALLET_PENDING_UNCERTAIN) {
-        hex(tx.ids.txid, 32, out->txid);
-        result = XSL_DEVNET_SEND_SYNC;
-        goto done;
-    }
-    if (reserved != XSL_WALLET_PENDING_OK) { result = XSL_DEVNET_SEND_WALLET; goto done; }
-
-    hex(tx.ids.txid, 32, out->txid);
-    out->rpc = xsl_rpc_pinned_submit(node, raw, out->txid, order->fee, 0);
-    result = out->rpc == XSL_RPC_CALL_OK ? XSL_DEVNET_SEND_OK : XSL_DEVNET_SEND_RETAINED;
+    result = finish(path, &doc, doc.payload, &tx, &pay, order->fee, node, &before, out);
 done:
-    if (raw) xsl_wallet_crypto_wipe(raw, 2 * tx.size + 1);
-    free(raw);
     xsl_sqi_secret_key_wipe(sec);
     xsl_rpc_unpin(node);
     xsl_wallet_signed_tx_free(&tx);
     xsl_wallet_document_wipe(&doc);
+    xsl_wallet_lock_release(&lock);
+    return result;
+}
+
+typedef struct {
+    XslHash hash;
+    uint8_t public_key[XSL_SQISIGN_KEY_BYTES], secret_key[XSL_SQISIGN_SECRET_KEY_BYTES];
+    int loaded;
+} Signer;
+
+static int signer_order(const void *a, const void *b)
+{
+    return memcmp(((const Signer *)a)->hash, ((const Signer *)b)->hash, 32);
+}
+
+static int load_signers(XslJsonView payload, const XslWalletPreview *plan,
+                        Signer *owners, XslWalletTxKey *keys, size_t *count)
+{
+    for (size_t i = 0; i < plan->quote.inputs; ++i)
+        memcpy(owners[i].hash, plan->selected[i].output.address_hash, 32);
+    qsort(owners, plan->quote.inputs, sizeof *owners, signer_order);
+    size_t n = 0;
+    for (size_t i = 0; i < plan->quote.inputs; ++i)
+        if (!n || signer_order(&owners[n-1], &owners[i])) {
+            if (n != i) owners[n] = owners[i];
+            ++n;
+        }
+    static const char *const keys_name[] = {"keys"}, *const secret_name[] = {"secret_key_hex"};
+    XslJsonView f[1], row;
+    XslJsonArray array;
+    if (!xsl_json_fields(payload, keys_name, f, 1) || !xsl_json_array(f[0], &array)) return 0;
+    size_t filled = 0;
+    int next;
+    while ((next = xsl_json_next(&array, &row)) > 0) {
+        XslWalletPublicKey key;
+        if (!xsl_wallet_read_key(row, &key, 0)) return 0;
+        Signer probe;
+        memcpy(probe.hash, key.hash, 32);
+        Signer *found = bsearch(&probe, owners, n, sizeof *owners, signer_order);
+        if (!found) continue;
+        if (found->loaded || !xsl_wallet_unhex(key.pubkey, 2 * sizeof found->public_key, found->public_key) ||
+            !xsl_json_fields(row, secret_name, f, 1)) return 0;
+        char secret[2 * XSL_SQISIGN_SECRET_KEY_BYTES + 1];
+        int valid = xsl_wallet_text(f[0], secret, sizeof secret) && strlen(secret) == sizeof secret - 1 &&
+                    xsl_wallet_unhex(secret, sizeof secret - 1, found->secret_key);
+        xsl_wallet_crypto_wipe(secret, sizeof secret);
+        if (!valid) return 0;
+        found->loaded = 1;
+        ++filled;
+    }
+    if (next != 0 || filled != n) return 0;
+    for (size_t i = 0; i < n; ++i)
+        keys[i] = (XslWalletTxKey){owners[i].public_key, owners[i].secret_key};
+    *count = n;
+    return 1;
+}
+
+typedef struct {
+    const XslRpcPin *node;
+    XslRpcCallResult *error;
+    const uint8_t *recipient; /* Keep recipient and change unambiguous. */
+    struct timespec start;
+} ChangeLookup;
+
+static int used_change(void *ctx, const XslHash hash)
+{
+    ChangeLookup *lookup = ctx;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec - lookup->start.tv_sec >= 30) {
+        *lookup->error = XSL_RPC_CALL_TIMEOUT;
+        return -1;
+    }
+    if (lookup->recipient && !memcmp(lookup->recipient, hash, 32)) return 1;
+    char candidate[65];
+    hex(hash, 32, candidate);
+    const char *const hashes[] = {candidate};
+    XslRpcAnswer answer;
+    *lookup->error = xsl_rpc_pinned_read(lookup->node, XSL_RPC_READ_SEEN, 0, hashes, 1, &answer);
+    if (*lookup->error != XSL_RPC_CALL_OK) return -1;
+    XslJsonArray list;
+    XslJsonView row;
+    int seen = -1;
+    if (xsl_json_array(answer.result, &list)) {
+        int n = xsl_json_next(&list, &row);
+        if (!n) seen = 0;
+        else if (n == 1) {
+            char returned[65];
+            if (xsl_wallet_text(row, returned, sizeof returned) && !strcmp(candidate, returned) &&
+                xsl_json_next(&list, &row) == 0) seen = 1;
+        }
+    }
+    xsl_rpc_answer_free(&answer);
+    if (seen < 0) *lookup->error = XSL_RPC_CALL_RESPONSE;
+    return seen;
+}
+
+XslDevnetSendStatus xsl_wallet_pay_devnet(const char *path, XslWalletPassphrase password,
+                                         void *ctx, const XslRpcClient *client,
+                                         const XslDevnetPayment *order,
+                                         XslDevnetSendReceipt *out, XslWalletQuote *quote)
+{
+    if (!out || !quote) return XSL_DEVNET_SEND_INVALID;
+    *out = (XslDevnetSendReceipt){0};
+    *quote = (XslWalletQuote){0};
+    XslOutput outputs[2] = {{0}, {0}};
+    if (!path || !order || order->amount < 5000 || !order->rate || !order->fee_limit ||
+        !address(order->to, &outputs[0].version, outputs[0].address)) return XSL_DEVNET_SEND_INVALID;
+    XslWalletLock lock;
+    XslWalletLockStatus locked = xsl_wallet_lock_acquire(path, &lock);
+    if (locked != XSL_WALLET_LOCK_OK) return locked == XSL_WALLET_LOCK_BUSY
+        ? XSL_DEVNET_SEND_BUSY : XSL_DEVNET_SEND_WALLET;
+    XslRpcPin *node = NULL;
+    XslWalletDocument doc = {0};
+    XslWalletBytes staged = {0};
+    XslWalletSignedTx tx = {0};
+    XslWalletPreview plan = {0};
+    Signer *owners = NULL;
+    XslWalletTxKey *keys = NULL;
+    XslDevnetSendStatus result = XSL_DEVNET_SEND_RPC;
+    out->rpc = xsl_rpc_pin(client, &node);
+    if (out->rpc != XSL_RPC_CALL_OK) goto done;
+    XslWalletViewResult load = xsl_wallet_document_load(path, 1, password, ctx, &doc);
+    if (load != XSL_WALLET_VIEW_OK) {
+        result = load == XSL_WALLET_VIEW_AUTH ? XSL_DEVNET_SEND_AUTH : XSL_DEVNET_SEND_WALLET;
+        goto done;
+    }
+    result = send_status(xsl_wallet_select_live(doc.payload, node, XSL_DEVNET, outputs[0].version,
+                                                &order->amount, order->rate, 0, &plan));
+    out->rpc = plan.rpc;
+    if (result != XSL_DEVNET_SEND_OK) goto done;
+    *quote = plan.quote;
+    if (quote->fee > order->fee_limit) { result = XSL_DEVNET_SEND_FEE_LIMIT; goto done; }
+
+    XslJsonView payment_payload = doc.payload;
+    outputs[0].amount = quote->send;
+    if (quote->change) {
+        outputs[1].version = 1;
+        outputs[1].amount = quote->change;
+        ChangeLookup lookup = {.node = node, .error = &out->rpc,
+                               .recipient = outputs[0].version == 1 ? outputs[0].address : NULL};
+        if (clock_gettime(CLOCK_MONOTONIC, &lookup.start) ||
+            !xsl_wallet_stage_change(doc.payload, used_change, &lookup, &staged, outputs[1].address)) {
+            result = out->rpc == XSL_RPC_CALL_OK ? XSL_DEVNET_SEND_CHANGE : XSL_DEVNET_SEND_RPC;
+            goto done;
+        }
+        payment_payload = xsl_wallet_span(staged.data, staged.size);
+    }
+    owners = calloc(quote->inputs, sizeof *owners);
+    keys = calloc(quote->inputs, sizeof *keys);
+    size_t n;
+    if (!owners || !keys) { result = XSL_DEVNET_SEND_WALLET; goto done; }
+    if (!load_signers(doc.payload, &plan, owners, keys, &n)) { result = XSL_DEVNET_SEND_OWNER; goto done; }
+    XslWalletTxPlan inputs = {XSL_DEVNET, plan.height + 1, plan.selected, quote->inputs,
+                               outputs, quote->change ? 2u : 1u, keys, n, quote->fee};
+    if (xsl_wallet_sign_tx(&inputs, &tx) != XSL_WALLET_TX_OK || tx.size != quote->bytes) {
+        result = XSL_DEVNET_SEND_SIGN;
+        goto done;
+    }
+    xsl_wallet_crypto_wipe(owners, quote->inputs * sizeof *owners);
+    XslWalletTip before = {.height = plan.height};
+    memcpy(before.id, plan.tip, 32);
+    result = finish(path, &doc, payment_payload, &tx, outputs, quote->fee, node, &before, out);
+done:
+    if (owners) xsl_wallet_crypto_wipe(owners, quote->inputs * sizeof *owners);
+    free(owners);
+    free(keys);
+    xsl_wallet_signed_tx_free(&tx);
+    xsl_wallet_bytes_wipe(staged);
+    xsl_wallet_document_wipe(&doc);
+    xsl_rpc_unpin(node);
     xsl_wallet_lock_release(&lock);
     return result;
 }
