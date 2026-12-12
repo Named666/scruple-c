@@ -2,6 +2,9 @@
 #include "devnet.h"
 #include "ipc.h"
 #include "plugin.h"
+#ifdef SCRUPLE_GUI_WALLET
+#include "wallet_gtk.h"
+#endif
 
 #include <gtk/gtk.h>
 #include <glib-unix.h>
@@ -328,7 +331,14 @@ int main(int argc, char **argv)
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), managed ? "Scruple · managed devnet" : "Scruple");
     gtk_window_set_default_size(GTK_WINDOW(window), 1050, 750);
+#ifdef SCRUPLE_GUI_WALLET
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_pack_start(GTK_BOX(content), scruple_gui_wallet_toolbar(GTK_WINDOW(window)), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), GTK_WIDGET(app.view), TRUE, TRUE, 0);
+    gtk_container_add(GTK_CONTAINER(window), content);
+#else
     gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(app.view));
+#endif
     guint on_term = g_unix_signal_add(SIGTERM, close_on_signal, window);
     guint on_int = g_unix_signal_add(SIGINT, close_on_signal, window);
 

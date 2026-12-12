@@ -64,6 +64,37 @@ printf '%s\n' "$crossweb_pin" > "$stage/assets/vendor/crossweb/UPSTREAM"
 cc=${CC:-cc}
 "$cc" -std=c99 -O2 -c "$stage/crossweb/plug.c" -o "$stage/plug.o"
 "$cc" -std=c99 -O2 -c "$stage/crossweb/ipc.c" -o "$stage/ipc.o"
+# Build the wallet backend separately from the WebKit/CrossWeb bridge. It is
+# opt-in so read-only builds do not require a signing-capable SQIsign backend.
+set --
+wallet_define=
+if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
+    if [ -z "${SQISIGN_INCLUDE_DIR:-}" ] || [ -z "${SQISIGN_LIBRARY:-}" ] ||
+       [ ! -r build/libscruple.a ]; then
+        printf '%s\n' 'Build ./nob build and provide the signing-enabled SQISIGN_INCLUDE_DIR and SQISIGN_LIBRARY.' >&2
+        exit 2
+    fi
+    wallet_define=-DSCRUPLE_GUI_WALLET
+    argon_define=
+    if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then argon_define=-DXSL_WALLET_USE_LIBARGON2; fi
+    for unit in gui/native/wallet.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
+        src/wallet_update.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \
+        vendor/utf8proc/utf8proc.c; do
+        obj="$stage/wallet-$(basename "$unit" .c).o"
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $argon_define \
+            -DENABLE_SIGN -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF \
+            -Isrc -Ivendor/blake3 -Ivendor/utf8proc -I"$SQISIGN_INCLUDE_DIR" -c "$unit" -o "$obj"
+        set -- "$@" "$obj"
+    done
+    # rpc_json is already part of the native host and supplies the document parser.
+    set -- "$@" build/libscruple.a "$SQISIGN_LIBRARY" -lcrypto -lm
+    if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then set -- "$@" -largon2; fi
+    if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+            gui/test/native-wallet.c src/rpc_json.c "$@" -o "$stage/native-wallet-test"
+    fi
+    set -- gui/native/wallet_gtk.c "$@"
+fi
 smoke=
 binary=scruple-c-gui
 if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
@@ -77,16 +108,19 @@ if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
         -o "$stage/native-devnet-test"
 fi
 # pkg-config's argument list is intentionally word-split.
-"$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $smoke -Isrc -I"$stage/crossweb" \
+"$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $smoke $wallet_define -Isrc -I"$stage/crossweb" \
     $(pkg-config --cflags-only-I gtk+-3.0 webkit2gtk-4.1 libsoup-3.0 | sed 's/-I/-isystem /g') \
     $(pkg-config --cflags-only-other gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) \
     gui/native/linux.c gui/native/plugin.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
-    $(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) -o "$stage/$binary"
+    "$@" $(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) -o "$stage/$binary"
 # Stage assets only after the native executable has linked successfully.
 rm -rf "$out/assets"
 mv "$stage/assets" "$out/assets"
 mv "$stage/$binary" "$out/$binary"
 if [ -f "$stage/native-ipc-test" ]; then
     mv "$stage/native-ipc-test" "$stage/native-devnet-test" "$out/"
+fi
+if [ -f "$stage/native-wallet-test" ]; then
+    mv "$stage/native-wallet-test" "$out/"
 fi
 printf 'Built %s/%s\n' "$out" "$binary"
