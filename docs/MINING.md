@@ -174,6 +174,48 @@ shutdown. It logs the C and Rust revisions and exact accepted hashes. The
 regular push and pull-request suite keeps its one-block testnet check.
 None of these runs connects to the public testnet.
 
+## Enable solo mainnet mining
+
+First synchronize the C node and compare recent body-validated active blocks
+by height against an independently synchronized public Rust node. Use the
+[mainnet active-block check](RPC.md#compare-an-active-mainnet-block), including
+after restart. A connected peer alone is not proof that the node is current.
+
+Restart the C node with its existing C-only directory and explicit mining opt-in:
+
+```sh
+./nob node
+build/scruple-c-node node --network mainnet --experimental-mainnet \
+  --enable-mainnet-mining --data-dir ./c-mainnet \
+  --no-listen --rpc 127.0.0.1:18332
+```
+
+This does not start a miner. It enables the private RPC methods
+`get_block_template` and `mine`. Both require a negotiated peer and a
+non-genesis validated tip matching the best header. The C-owned `mine` job
+rechecks that tip between batches and commits only on the still-active
+parent. Removing the flag restores the default validation-only behavior.
+
+After checking public sync, use an address you own on mainnet. For a
+one-block request, the official Rust CLI is only the RPC client; the C
+node does the hashing, validation and relay:
+
+```sh
+scruple mine --network mainnet --rpc 127.0.0.1:18332 \
+  --data-dir ./c-mainnet --to "$MAINNET_PAYOUT" --threads 2 --blocks 1
+```
+
+No Rust runtime is required on the C host. An authenticated local RPC
+client can instead send `mine` with the JSON parameters
+`address`, `threads`, and `blocks`. Keep the RPC cookie private and
+provide an explicit payout address; do not store a wallet in the node's
+data directory just to mine.
+
+The isolated regression compares the exact Rust and C mainnet work
+template after historical block 62. It does not verify a newly mined
+public mainnet block. Confirm any first public result at its original
+height on the separate Rust node before treating it as accepted.
+
 ## Native pool miner
 
 The C work engine in `src/pool_work.c` mirrors the typed job and share rules

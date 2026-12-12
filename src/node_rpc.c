@@ -63,7 +63,7 @@ struct XslRpc {
     pthread_mutex_t mine_lock;
     pthread_cond_t mine_ready;
     RpcMineJob mine_job;
-    int mine_stopping, mine_started;
+    int mine_stopping, mine_started, enable_mainnet_mining;
     char token[XSL_RPC_TOKEN_MAX + 1];
 };
 
@@ -955,7 +955,7 @@ static void submit_block(Exchange *x, const XslRpcParams *params)
             int became_tip;
             failure = rpc->submit_block ?
                 rpc->submit_block(rpc->net, rpc->store, &rpc->block_proof, raw, size, &block,
-                                  &accepted, &became_tip, error) : "block submission unavailable";
+                                  &accepted, &became_tip, 0, error) : "block submission unavailable";
             if (!failure) {
                 char hash[65], result[192];
                 hexstr(accepted.id, XSL_HASH_SIZE, hash);
@@ -1038,6 +1038,18 @@ static const char *payout_address(const XslRpcText *field, XslNetwork net, uint8
     return error;
 }
 
+/* Called within a read snapshot; known headers alone are not a usable tip. */
+static int mainnet_tip_ready(XslRpc *rpc, XslStore *store, const XslIndexedHeader *tip)
+{
+    XslIndexedHeader best;
+    return tip->height > 0 && rpc->peer_count && rpc->peer_count() &&
+           xsl_store_best_header(store, &best, NULL) &&
+           !memcmp(tip->id, best.id, XSL_HASH_SIZE);
+}
+
+static const char mainnet_sync_error[] =
+    "mainnet mining requires a peer and a non-genesis validated tip matching the best header";
+
 static const char *prepare_rpc_template(XslRpc *rpc, XslStore *store, uint8_t version,
                                          const XslHash payout, uint8_t *raw,
                                          XslHeaderContext *context, size_t *len, char error[192])
@@ -1047,9 +1059,14 @@ static const char *prepare_rpc_template(XslRpc *rpc, XslStore *store, uint8_t ve
     time_t now = time(NULL);
     if (raw && rpc->prepare_template && now >= 0 && xsl_store_read_begin(store)) {
         XslIndexedHeader parent;
-        if (xsl_store_tip(store, &parent))
+        if (xsl_store_tip(store, &parent)) {
+            if (rpc->net == XSL_MAINNET && !mainnet_tip_ready(rpc, store, &parent)) {
+                if (!xsl_store_read_end(store)) return "Could not read mining tip";
+                return mainnet_sync_error;
+            }
             *len = rpc->prepare_template(rpc->net, store, &parent, (uint64_t)now,
                                           version, payout, raw, context, &future_min);
+        }
         if (!xsl_store_read_end(store)) { *len = 0; future_min = 0; }
     }
     if (*len) return NULL;
@@ -1065,7 +1082,7 @@ static const char *prepare_rpc_template(XslRpc *rpc, XslStore *store, uint8_t ve
 static void get_block_template(Exchange *x, const XslRpcParams *params)
 {
     XslRpc *rpc = x->server;
-    if (rpc->net == XSL_MAINNET) {
+    if (rpc->net == XSL_MAINNET && !rpc->enable_mainnet_mining) {
         error_reply(x, "200 OK", "", "mainnet mining is not enabled in the C node");
         return;
     }
@@ -1129,6 +1146,33 @@ static int mining_stopped(void *opaque)
     return status != 0;
 }
 
+static int mainnet_parent_current(XslRpc *rpc, const XslHash expected)
+{
+    XslIndexedHeader tip;
+    XslStore *store = rpc->mine_store;
+    if (!xsl_store_read_begin(store)) return 0;
+    int current = xsl_store_tip(store, &tip) && mainnet_tip_ready(rpc, store, &tip) &&
+                  !memcmp(tip.id, expected, XSL_HASH_SIZE);
+    return xsl_store_read_end(store) && current;
+}
+
+static XslMineStatus search_mainnet(XslRpc *rpc, XslRpcPow *miner, XslHeaderContext *context,
+                                    uint64_t *hashes)
+{
+    enum { BATCH = 2048 };
+    XslHeader *header = &context->entry.header;
+    *hashes = 0;
+    while (!mining_stopped(rpc) && mainnet_parent_current(rpc, header->prev_hash)) {
+        uint64_t count = 0;
+        XslMineStatus result = xsl_rpc_pow_search_bounded(miner, context->seed, header,
+                                                           BATCH, &count, mining_stopped, rpc);
+        *hashes = add_saturating(*hashes, count);
+        if (result != XSL_MINE_EXHAUSTED) return result;
+        header->nonce += BATCH;
+    }
+    return XSL_MINE_CANCELLED;
+}
+
 static void mine_request(XslRpc *rpc, const RpcMineJob *job)
 {
     Exchange x = {.server = rpc, .fd = job->fd};
@@ -1150,11 +1194,16 @@ static void mine_request(XslRpc *rpc, const RpcMineJob *job)
                                        raw, &context, &len, err);
         if (failure) break;
         uint64_t hashes;
-        XslMineStatus mined = xsl_rpc_pow_search(miner, context.seed, &context.entry.header,
-                                                 &hashes, mining_stopped, rpc);
+        int mainnet = rpc->net == XSL_MAINNET;
+        XslMineStatus mined = mainnet ? search_mainnet(rpc, miner, &context, &hashes) :
+            xsl_rpc_pow_search(miner, context.seed, &context.entry.header, &hashes, mining_stopped, rpc);
         if (mined != XSL_MINE_FOUND || mining_stopped(rpc)) {
             failure = mined == XSL_MINE_CANCELLED || mining_stopped(rpc) ?
                       "mining cancelled" : "RandomX mining resource unavailable";
+            break;
+        }
+        if (mainnet && !mainnet_parent_current(rpc, context.entry.header.prev_hash)) {
+            failure = "active mining tip changed; retry";
             break;
         }
         xsl_header_encode(&context.entry.header, raw);
@@ -1166,7 +1215,7 @@ static void mine_request(XslRpc *rpc, const RpcMineJob *job)
             break;
         }
         failure = rpc->submit_block(rpc->net, rpc->mine_store, &verification, raw,
-                                    len, &block, &accepted, &became_tip, err);
+                                    len, &block, &accepted, &became_tip, mainnet, err);
         if (!failure) {
             char hash[65];
             hexstr(accepted.id, XSL_HASH_SIZE, hash);
@@ -1213,7 +1262,7 @@ static void *serve_mining(void *opaque)
 static void start_mine_request(Exchange *x, const XslRpcParams *params)
 {
     XslRpc *rpc = x->server;
-    if (rpc->net == XSL_MAINNET) {
+    if (rpc->net == XSL_MAINNET && !rpc->enable_mainnet_mining) {
         error_reply(x, "200 OK", "", "mainnet mining is not enabled in the C node");
         return;
     }
@@ -2367,7 +2416,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
                       XslRpcTemplate prepare_template, XslRpcSeenPool seen_pool,
                       XslRpcPoolHistory pool_history, XslRpcAddPeer add_peer_callback,
                       void *peer_context, const char *static_token,
-                      const char *mirror_cookie, char bound[6])
+                      const char *mirror_cookie, int enable_mainnet_mining, char bound[6])
 {
     XslRpc *rpc = calloc(1, sizeof *rpc);
     if (!rpc) return NULL;
@@ -2381,6 +2430,7 @@ XslRpc *xsl_rpc_start(XslNetwork net, const char *database, const char *host, co
     rpc->wake[0] = rpc->wake[1] = -1;
     rpc->listener = bind_rpc(host, port, bound);
     rpc->net = net;
+    rpc->enable_mainnet_mining = enable_mainnet_mining;
     rpc->peer_count = peer_count;
     rpc->add_peer = add_peer_callback;
     rpc->peer_context = peer_context;

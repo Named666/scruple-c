@@ -13,6 +13,7 @@ import tempfile
 from follow_roundtrip import wait_until
 from rpc_roundtrip import rpc_address
 from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wait_peer
+from template_rpc_roundtrip import normalize
 
 
 @contextmanager
@@ -41,7 +42,8 @@ def main(binary, rust):
         flags = ("--rpc", "127.0.0.1:0", "--data-dir", str(data),
                  "--no-dns-seeds", "--p2p", "127.0.0.1:0", "--network", "devnet")
         for extra in (("--prune", "287"), ("--data-dir", str(data)), ("--network", "mainnet"),
-                      ("--peer", "127.0.0.1:0"), ("--rpc-token", "unsupported")):
+                      ("--peer", "127.0.0.1:0"), ("--rpc-token", "unsupported"),
+                      ("--enable-mainnet-mining",)):
             rejected = subprocess.run([binary, "node", *flags, *extra], capture_output=True, timeout=5)
             assert rejected.returncode == 2 and not data.exists()
 
@@ -90,8 +92,9 @@ def main(binary, rust):
         main_rust.mkdir()
         main_args = ("--network", "mainnet", "--data-dir", str(mainnet),
                      "--no-dns-seeds", "--p2p", "127.0.0.1:0", "--rpc", "127.0.0.1:0")
-        denied = subprocess.run([binary, "node", *main_args], capture_output=True, timeout=5)
-        assert denied.returncode == 2 and not mainnet.exists()
+        for extra in ((), ("--enable-mainnet-mining",)):
+            denied = subprocess.run([binary, "node", *main_args, *extra], capture_output=True, timeout=5)
+            assert denied.returncode == 2 and not mainnet.exists()
         implicit = subprocess.run([binary, "node", "--network", "mainnet",
                                    "--experimental-mainnet", *main_args[4:]],
                                   cwd=root, capture_output=True, text=True, timeout=5)
@@ -123,13 +126,27 @@ def main(binary, rust):
                     else:
                         raise AssertionError(f"{method} unexpectedly enabled mainnet mining")
                 wait_until(lambda: f"port {rust_inbound} connected." in log.read_text())
-            with launched(binary, (*main_args, "--experimental-mainnet"), log) as port:
+            with launched(binary, (*main_args, "--experimental-mainnet",
+                                   "--enable-mainnet-mining", "--peer",
+                                   f"127.0.0.1:{rust_inbound}"), log) as port:
                 token = (mainnet / ".cookie").read_text().strip()
                 assert rpc(port, token, "info")["tip_hash"] == ref_info["tip_hash"]
+                wait_until(lambda: rpc(port, token, "info")["connected_peers"] == 1)
+                expect_mine_denied(port, token, "non-genesis validated tip")
         print("Opt-in mainnet startup matched Rust genesis bytes, loopback HELLO and restart.")
         replay_mainnet_history(binary, rust, root)
 
     print("Named daemon launch created an isolated data directory, stock Rust CLI mined and relayed, and C reopened the tip.")
+
+
+def expect_mine_denied(port, token, message):
+    for method in ("mine", "get_block_template"):
+        try:
+            rpc(port, token, method, address="xsl1:" + "42" * 32)
+        except RuntimeError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError(f"{method} unexpectedly enabled mining")
 
 
 def check_stored_history(database, rust_headers):
@@ -183,7 +200,8 @@ def replay_mainnet_history(binary, rust, root):
         assert len({h["target_bits"] for h in rust_headers["headers"][-3:]}) > 1
         expected_utxos = rust_utxo_set(rp, rt, rust_blocks)
         assert (1, 0, 0) not in {coin[:3] for coin in expected_utxos}
-        port = native.enter_context(launched(binary, (*flags, "--peer", f"127.0.0.1:{source_port}"), log))
+        port = native.enter_context(launched(binary, (*flags, "--enable-mainnet-mining",
+                                                      "--peer", f"127.0.0.1:{source_port}"), log))
         token = (native_dir / ".cookie").read_text().strip()
         wait_until(lambda: rpc(port, token, "info")["tip_hash"] == exact_tip, 90)
         assert rpc(port, token, "get_headers", from_height=0, count=header_limit) == rust_headers
@@ -191,6 +209,22 @@ def replay_mainnet_history(binary, rust, root):
             assert rpc(port, token, "get_block", height=block["height"], verbose=True) == block
         check_stored_history(native_dir / "chain.sqlite3", rust_headers["headers"])
         assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
+        payout = "xsl1:" + "42" * 32
+        for _ in range(10):
+            expected = rpc(rp, rt, "get_block_template", address=payout)
+            actual = rpc(port, token, "get_block_template", address=payout)
+            if actual["timestamp"] == expected["timestamp"]:
+                break
+        else:
+            raise AssertionError("could not capture mainnet templates in the same second")
+        assert normalize(actual) == normalize(expected)
+        assert actual["height"] == 63 and actual["prev_hash"] == exact_tip
+        try:
+            rpc(port, token, "mine", address=payout, blocks=0)
+        except RuntimeError as error:
+            assert "'blocks' must be an integer between 1 and 100" in str(error)
+        else:
+            raise AssertionError("invalid mainnet mining request was accepted")
         native_port = int(re.search(r"Serving stored headers and blocks on 127\.0\.0\.1:(\d+)",
                                     log.read_text()).group(1))
         source.close()
@@ -202,9 +236,15 @@ def replay_mainnet_history(binary, rust, root):
     with launched(binary, flags, log) as port:
         token = (native_dir / ".cookie").read_text().strip()
         assert rpc(port, token, "info")["tip_hash"] == exact_tip
+        expect_mine_denied(port, token, "mainnet mining is not enabled")
         assert rpc(port, token, "get_headers", from_height=0, count=header_limit) == rust_headers
         check_stored_history(native_dir / "chain.sqlite3", rust_headers["headers"])
         assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
+    with launched(binary, (*flags, "--enable-mainnet-mining"), log) as port:
+        token = (native_dir / ".cookie").read_text().strip()
+        assert rpc(port, token, "info")["height"] == 62
+        expect_mine_denied(port, token, "requires a peer")
+    print("Opt-in mainnet mining template matched the Rust reference at height 63; genesis and disconnected guards passed.")
     print("Historical mainnet blocks 1–62 cross the full LWMA window: independently validated by Rust, "
           "synced and served by C, adopted by fresh Rust, and persisted with identical work and UTXOs.")
 

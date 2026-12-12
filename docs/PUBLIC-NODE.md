@@ -2,7 +2,7 @@
 
 The C validating daemon supports devnet and testnet. Named launch can
 opt into experimental mainnet validation, with genesis and peer startup
-verified on loopback only. Mainnet mining is still disabled. The stock Rust
+verified on loopback only. Mainnet mining is off by default. The stock Rust
 daemon supports all three networks. The C node has validated, served and
 mined blocks against independent Rust peers on isolated testnet; no C
 public-testnet result is recorded here.
@@ -79,7 +79,8 @@ separate check and requires an intentionally reachable listener.
 
 Only after these checks, use the [one-block public testnet mining
 procedure](MINING.md#operate-a-standalone-c-miner-on-testnet). Mainnet
-enablement remains a separate software and verification milestone.
+solo mining has a [separate, opt-in runbook](MINING.md#enable-solo-mainnet-mining)
+and still needs public acceptance evidence.
 
 [rust]: https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210
 
