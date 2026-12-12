@@ -408,7 +408,21 @@ def main():
         alice, bob = root / "alice.json", root / "bob.json"
         payout, recipient = wallet(binary, alice), wallet(binary, bob)
         with node(binary, data) as (port, cookie):
-            genesis_hash = rpc(port, cookie, "info")["tip_hash"]
+            fixture = subprocess.run([oracle], input="invalid_version_block fixture\\n",
+                                     text=True, capture_output=True, check=True, timeout=60)
+            tag, invalid_block_hex = fixture.stdout.strip().split()
+            assert tag == "bad-version"
+            before_rejection = rpc(port, cookie, "info")
+            try:
+                rpc(port, cookie, "submit_block", block_hex=invalid_block_hex)
+            except RuntimeError as error:
+                assert "invalid block header version" in str(error), str(error)
+            else:
+                raise AssertionError("C accepted a Rust-generated invalid-version block")
+            after_rejection = rpc(port, cookie, "info")
+            assert after_rejection["height"] == before_rejection["height"] == 0
+            assert after_rejection["tip_hash"] == before_rejection["tip_hash"]
+            genesis_hash = before_rejection["tip_hash"]
             history = mine(port, data, payout, miner, 3)
             assert [b["height"] for b in history] == [1, 2, 3]
             prefix = [rpc(port, cookie, "get_block", height=i, verbose=True) for i in range(1, 4)]
