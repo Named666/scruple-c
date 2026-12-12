@@ -2402,6 +2402,14 @@ int main(int argc, char **argv)
         fputs("Could not open chain store.\n", stderr);
         return 1;
     }
+    XslStoreStatus verified_store = xsl_store_check_retained_active(setup_store);
+    if (verified_store != XSL_STORE_OK) {
+        fputs(verified_store == XSL_STORE_FORMAT ?
+              "Retained active chain is incomplete; refusing to start.\n" :
+              "Could not verify retained active chain.\n", stderr);
+        xsl_store_close(setup_store);
+        return 1;
+    }
 #ifdef XSL_FOLLOW_ENABLED
     char saved_peers[256][129];
     size_t saved_peer_count = 0;

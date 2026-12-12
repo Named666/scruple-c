@@ -134,3 +134,20 @@ cargo build --manifest-path upstream/Cargo.toml --locked --release -p scruple --
 python3 tests/p2p/prune_rpc_roundtrip.py upstream/target/release/scruple \
   build/scruple-c-node build/scruple-c-sync upstream/target/release/examples/c_prune_fixture
 ```
+
+### Retained active state at startup
+
+Before opening network services, the C daemon checks one committed chain
+snapshot for a contiguous retained active range through the tip and
+requires nonempty, size-bounded block bodies at those heights. A legitimate
+pruning tombstone below the retention floor is not a missing body.
+The check reads row structure and body lengths, not a full consensus
+replay, and runs once at daemon startup rather than on every database
+handle. An incomplete retained chain stops startup without attempting
+automatic repair. Check the datadir, recover from a known-good backup,
+or resync using a separate datadir.
+
+This is the C SQLite counterpart to the current Rust requirement that
+missing bodies in unpruned history cannot be silently accepted while
+reconciling storage. C retains headers and bodies in one row; its gate
+does not imply a port of every Rust redb consistency test.
