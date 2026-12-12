@@ -168,3 +168,28 @@ jobs:
         with:
           node-version: 22
       - run: npm run deps && npm test && npm run build
+  pool-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: curl/curl
+          ref: e84766b621302deca6061aa5687a24e73bfaabbe # curl 8.24.0
+          path: curl-ws
+          persist-credentials: false
+      - run: |
+          cmake -S curl-ws -B curl-ws/build \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/curl-ws" \
+            -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DBUILD_CURL_EXE=OFF \
+            -DBUILD_TESTING=OFF -DCURL_USE_OPENSSL=ON -DCURL_DISABLE_WEBSOCKETS=OFF \
+            -DCURL_USE_LIBPSL=OFF -DCURL_DISABLE_LDAP=ON -DUSE_LIBIDN2=OFF
+          cmake --build curl-ws/build --parallel 2
+          cmake --install curl-ws/build
+          cc -std=c99 -O2 nob.c -o nob
+          export CURL_INCLUDE_DIR="$RUNNER_TEMP/curl-ws/include"
+          export CURL_LIBRARY="$RUNNER_TEMP/curl-ws/lib/libcurl.so"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/curl-ws/lib"
+          ./nob pool-ws-probe
+          python3 tests/pool/ws_loopback.py
