@@ -170,7 +170,7 @@ jobs:
       - run: npm run deps && npm test && npm run build
   pool-transport:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -179,6 +179,13 @@ jobs:
           ref: e84766b621302deca6061aa5687a24e73bfaabbe # curl 8.24.0
           path: curl-ws
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: scruple-money/scruple
+          ref: 153f59f5d04aca57f52b8c549892c8d08be22210
+          path: upstream
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - run: |
           cmake -S curl-ws -B curl-ws/build \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/curl-ws" \
@@ -193,3 +200,12 @@ jobs:
           export LD_LIBRARY_PATH="$RUNNER_TEMP/curl-ws/lib"
           ./nob pool-ws-probe
           python3 tests/pool/ws_loopback.py
+          mkdir -p upstream/examples
+          cp tests/pool/oracle.rs upstream/examples/c_pool_oracle.rs
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_pool_oracle
+          rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -print -quit)
+          test -n "$rx_header"
+          rx_dir=$(dirname "$(dirname "$rx_header")")
+          RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob pool-mine
+          python3 tests/pool/runner_loopback.py build/scruple-c-pool-mine upstream/target/release/examples/c_pool_oracle light
+          python3 tests/pool/runner_loopback.py build/scruple-c-pool-mine upstream/target/release/examples/c_pool_oracle full
