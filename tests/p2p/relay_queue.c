@@ -1,9 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
 #include "peer_relay.h"
 #include "p2p_wire.h"
 
 #include <assert.h>
 #include <poll.h>
 #include <string.h>
+#include <sys/random.h>
+#include <time.h>
 
 static int awake(XslRelayPeer *peer)
 {
@@ -11,8 +14,61 @@ static int awake(XslRelayPeer *peer)
     return poll(&p, 1, 0) == 1 && (p.revents & POLLIN);
 }
 
+static uint64_t test_ms, random_sample;
+static int test_clock;
+int __real_clock_gettime(clockid_t, struct timespec *);
+ssize_t __real_getrandom(void *, size_t, unsigned int);
+
+int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
+{
+    if (!test_clock || clock != CLOCK_MONOTONIC) return __real_clock_gettime(clock, ts);
+    ts->tv_sec = (time_t)(test_ms / 1000);
+    ts->tv_nsec = (long)((test_ms % 1000) * 1000000);
+    return 0;
+}
+
+ssize_t __wrap_getrandom(void *buf, size_t len, unsigned int flags)
+{
+    if (!test_clock) return __real_getrandom(buf, len, flags);
+    assert(len == sizeof random_sample);
+    memcpy(buf, &random_sample, len);
+    return (ssize_t)len;
+}
+
+static void embargo_at_bounds(void)
+{
+    /* Originate two transactions without peers, then attach one receiver.
+     * Deliberately sample both extremes without sleeping or using network time. */
+    uint8_t first[37] = {1, 1, 1, 1, [35] = 0xa0, [36] = 1};
+    uint8_t second[37] = {1, 1, 1, 1, [35] = 0xa1, [36] = 1};
+    test_clock = 1;
+    test_ms = 12345;
+    random_sample = 0;
+    xsl_relay_tx(0, XSL_P2P_MSG_TX_STEM, first, sizeof first, 0);
+    random_sample = 20000;
+    xsl_relay_tx(0, XSL_P2P_MSG_TX_STEM, second, sizeof second, 0);
+    XslRelayPeer *peer = xsl_relay_open();
+    assert(peer);
+    xsl_relay_hello(peer, 0, NULL);
+    XslRelayTx item;
+    for (unsigned i = 0; i < 2; ++i) {
+        test_ms = 12345 + (i ? 30000 : 10000) - 1;
+        xsl_relay_tick();
+        assert(xsl_relay_take_txs(peer, &item, 1) == 0);
+        ++test_ms;
+        xsl_relay_tick();
+        assert(xsl_relay_take_txs(peer, &item, 1) == 1);
+        assert(item.kind == XSL_P2P_MSG_TX_FLUFF && item.len == sizeof first);
+        assert(memcmp(item.bytes, i ? second : first, sizeof first) == 0);
+        xsl_relay_tx_free(&item);
+    }
+    xsl_relay_close(peer);
+    test_clock = 0;
+}
+
 int main(void)
 {
+    embargo_at_bounds();
     XslRelayPeer *source = xsl_relay_open(), *ahead = xsl_relay_open();
     XslRelayPeer *behind = xsl_relay_open(), *not_ready = xsl_relay_open();
     assert(source && ahead && behind && not_ready);

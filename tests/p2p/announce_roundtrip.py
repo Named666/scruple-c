@@ -148,13 +148,13 @@ def main(rust, binary, sync):
                     rust_cli(port, "send", "--wallet", str(alice), "--to", payee, "--amount", "0.25",
                              "--coin", "1:0:0")
                     # Rust first forwards a stem to one epoch peer, then
-                    # fluffs it at the 20-second embargo unless another fluff
+                    # fluffs it after the randomized embargo unless another fluff
                     # arrives first. Observe that exact two-phase contract.
                     mined_later = rpc(port, cookie, "mempool")["txs"]
                     assert len(mined_later) == 1
                     txid = mined_later[0]["txid"]
                     signed = bytes.fromhex(rpc(port, cookie, "get_tx", txid=txid)["raw_hex"])
-                    witness_socket.settimeout(30)
+                    witness_socket.settimeout(40)
                     kind, relayed = receive(witness)
                     assert relayed == signed and kind in (6, 7)
                     if kind == 6:
