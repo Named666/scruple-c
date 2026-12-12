@@ -1,6 +1,10 @@
 # Official Scruple GUI parity
 
-Release target: [Scruple Rust v0.0.6 GUI at 153f59f](https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210/gui/src). Current Rust `master` (`7129a64`) is reviewed separately for forward-porting.
+Release target: [official Scruple v0.0.7](https://github.com/scruple-money/scruple/releases/tag/v0.0.7),
+with [GUI source at `653b6e8`](https://github.com/scruple-money/scruple/tree/653b6e82b6c9fb75383ddeda6c4c2bcf0b4570a1/gui/src).
+This is behavioral parity, not a requirement to use the Rust UI toolkit.
+The [new-user guide](../docs/GETTING-STARTED.md) distinguishes the native
+CrossWeb toolchain from the optional Node.js browser preview.
 
 ## Scope boundary
 
@@ -17,7 +21,7 @@ implementing the underlying node capability.
 | Official area | Source | Web status and gate |
 | --- | --- | --- |
 | Workspace sidebar, network identity, responsive chrome and dark/light themes | `views.rs`, `theme.rs`, `ui_kit.rs`, `icons.rs` | Implemented for the current read-only sections. Desktop keyboard shortcuts and full component/icon parity remain open. |
-| Overview: chain, header and peer/sync presentation | `views.rs`, `snapshot.rs` | Implemented read-only: node identity, tip, header height, peers, mempool count, UTXO count, next target, pruning. Wallet balances, UTXO economics, and saved-session state remain open. The GUI renders node-provided values; it does not calculate consensus state. |
+| Portfolio: spendable balance, immature rewards, pending/locked funds, active coins, ledger, and node sync | `views.rs`, `snapshot.rs`, `ledger_ui.rs` | Partial. The Overview shows the node identity, tip, peers, mempool, UTXO count, target, and pruning. It has no wallet portfolio, ledger, or saved-session state. |
 | Node screen: peer and sync presentation | `views.rs`, `snapshot.rs` | Implemented read-only: addresses, direction, heights and RTT. GUI controls for add/remove peer, bans, diagnostics, configuration, node lifecycle and sync are not ported. These controls depend on the C node RPC/daemon API; networking and ban logic remain node-owned and are not counted here. |
 | Explorer screens: recent headers, block and transaction lookup | `explorer.rs`, `views.rs` | Implemented read-only: recent headers and block height/hash or transaction-ID lookup through the current bridge; Block results open indexed transaction details locally, showing input outpoints, resolved prevouts, outputs and confirmation counts. The dual-backend browser smoke verifies the genesis coinbase drill-down and missing-transaction state. Advanced browsing, previous-output navigation, wallet-to-explorer links, complete raw details, and the official external-link behavior remain open. RPC implementation belongs to node/core parity. |
 | Mempool screen and fee presentation | `views.rs`, `fees.rs`, `snapshot.rs` | Implemented read-only count, bytes and transaction fee details. Live fee presets, visualization/analytics, and wallet-specific pending actions remain open. Mempool admission, eviction and replacement are node-owned. |
@@ -27,7 +31,27 @@ implementing the underlying node capability.
 | Send UI: review/confirm, recipients, send-max and fee choice | `views.rs`, `dialogs.rs`, `fees.rs` | Not ported. Gate: exact integer display, complete preview, explicit confirmation, receipts and truthful error states. Transaction construction, change selection, fee calculation, signing and broadcast remain node/core responsibilities. |
 | Activity and coin-control screens: history, maturity, labels, freeze/lock, RBF | `views.rs`, `snapshot.rs` | Not ported. Gate: reconcile confirmed/pending history and clearly present maturity, locks, labels, selected inputs and fee-bump outcomes. UTXO selection, locking and RBF policy are node/core responsibilities. |
 | Mining screens: start/stop, status, mode, payout and power behavior | `miner.rs`, `views.rs`, `power.rs` | Not ported. Gate: controls and status must reflect native worker state, show network/payout, cancellation and reward accounting. Mining engine, pool protocol and worker lifecycle belong to node/core parity. |
+| Pool miner and dashboard: profile, start/stop, worker, hashrate, blocks, payouts, and fleet | `pool_view.rs`, `miner.rs`, `views.rs` | Not ported. Match solo/pool state transitions, worker and payout selection, delayed/error states, and the explicit wallet-stats opt-in. A passing native pool CLI test does not count as GUI parity. |
 | Multisig setup UI: vault creation, pairing, backup and recovery | `multisig.rs`, `multisig_view.rs`, `pairing.rs` | Not ported. Gate: user journey and cosigner reconciliation over compatible native wallet APIs. Descriptor derivation, validation and persistence belong to node/core parity. |
 | Multisig cosigning UI: partial transaction exchange and QR/webcam | `multisig_view.rs`, `webcam_qr.rs` | Not ported. Gate: offline/animated transport, clear cosigner status, malformed/wrong-network rejection, finalization prompts and explicit camera permission. Partial signing and finalization are node/core responsibilities. |
 | Visualizer screens: network/chain, rich list, supply and miner analytics | `visualizer.rs`, `snapshot.rs` | Partial. Network difficulty and implied hashrate use a matching active-tip snapshot and the official compact-target arithmetic. The chart shows up to 32 validated headers, versus 60 points in the official view. Cadence, epoch, rich list, supply and miner analytics remain open. |
 | Desktop/mobile host, launcher and packaging | CrossWeb host (separate repository) | Pinned CrossWeb IPC client integrated. The development host can use loopback browser transport; Scruple native plug-in and desktop/mobile packages are not implemented or tested. Packaging must launch/connect to the C node service; it does not own or reimplement node behavior. |
+
+## Acceptance before WSL
+
+First prove these workflows on a supported native desktop with the C node and
+synthetic devnet wallets. The browser smoke test already covers live reads
+against the C daemon and Rust v0.0.7; it does not exercise a packaged app.
+
+1. Build and launch from a fresh checkout through CrossWeb's C-based build,
+   without Node.js at runtime. Start and stop the bundled C daemon and reflect
+   its real sync status, including errors and reconnects.
+2. Create, open, lock, recover and restore wallets, then receive and send on a
+   disposable chain. Match confirmation, spend preview, recovery, and vault
+   workflows. Keep keys, recovery phrases and node credentials in the native
+   service rather than persistent web storage.
+3. Start and stop solo and pool mining; verify job status, payout selection,
+   share accounting, and cancellation with isolated fixtures. Test chain
+   and wallet inspection, pool privacy controls, and multisig pairing.
+4. Exercise the packaged app and record exact artifacts, platforms, and
+   remaining differences. WSL testing is deferred until GUI parity is verified.

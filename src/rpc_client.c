@@ -263,12 +263,20 @@ static char *request(XslRpcReadMethod method, uint64_t height, const char *const
     char *body = malloc(capacity);
     if (!body) return NULL;
     int n;
-    if (method == XSL_RPC_READ_INFO && !count)
-        n = snprintf(body, capacity, "{\"method\":\"info\",\"params\":{}}");
+    if ((method == XSL_RPC_READ_INFO || method == XSL_RPC_READ_PEERS ||
+         method == XSL_RPC_READ_MEMPOOL) && !count) {
+        const char *name = method == XSL_RPC_READ_INFO ? "info" :
+                           method == XSL_RPC_READ_PEERS ? "peers" : "mempool";
+        n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{}}", name);
+    } else if (method == XSL_RPC_READ_HEADERS && !count && height >= 1 && height <= 32)
+        n = snprintf(body, capacity, "{\"method\":\"get_headers\",\"params\":{\"count\":%" PRIu64 "}}", height);
     else if (method == XSL_RPC_READ_BLOCK_HEIGHT && !count)
         n = snprintf(body, capacity, "{\"method\":\"get_block\",\"params\":{\"height\":%" PRIu64 "}}", height);
-    else if (method == XSL_RPC_READ_TX && count == 1 && xsl_rpc_client_hash(hashes[0]))
-        n = snprintf(body, capacity, "{\"method\":\"get_tx\",\"params\":{\"txid\":\"%s\"}}", hashes[0]);
+    else if ((method == XSL_RPC_READ_TX || method == XSL_RPC_READ_BLOCK_HASH) &&
+             count == 1 && xsl_rpc_client_hash(hashes[0]))
+        n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{\"%s\":\"%s\"}}",
+                     method == XSL_RPC_READ_TX ? "get_tx" : "get_block",
+                     method == XSL_RPC_READ_TX ? "txid" : "hash", hashes[0]);
     else if (method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS) {
         n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{\"addr_hashes\":[",
                      method == XSL_RPC_READ_SEEN ? "seen_addresses" : "utxos");
@@ -376,7 +384,8 @@ static XslRpcCallResult rpc_read(const XslRpcClient *client, const XslRpcPin *pi
     size_t size;
     char *body = request(method, height, hashes, count, &size);
     if (!body) return XSL_RPC_CALL_INVALID;
-    unsigned char shape = method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS ? '[' : '{';
+    unsigned char shape = (method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS ||
+                           method == XSL_RPC_READ_PEERS) ? '[' : '{';
     XslRpcCallResult result = exchange(client, pin, body, size, shape, 0, answer);
     free(body);
     return result;

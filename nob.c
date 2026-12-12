@@ -13,6 +13,10 @@ int main(int argc, char **argv)
     Nob_Cmd cmd = {0};
     const char *cc = getenv("CC");
     const char *task = argc > 1 ? argv[1] : "test";
+    if (argc == 2 && strcmp(task, "gui-native") == 0) {
+        nob_cmd_append(&cmd, "sh", "gui/native/build.sh");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     bool sanitize = strcmp(task, "sanitize") == 0;
     bool test = strcmp(task, "test") == 0 || sanitize;
     bool parity = strcmp(task, "parity-probe") == 0;
@@ -69,7 +73,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (argc > 2 || (!test && !parity && !proof && !pool_probe && !pool_json && !pool_ws && !pool_mine && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_quote && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|pool-probe|pool-json-probe|pool-ws-probe|pool-mine|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-quote-probe|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
+        nob_log(NOB_ERROR, "usage: %s [build|gui-native|test|sanitize|parity-probe|proof-probe|pool-probe|pool-json-probe|pool-ws-probe|pool-mine|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-quote-probe|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;

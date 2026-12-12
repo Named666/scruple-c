@@ -3,7 +3,8 @@
 #include "json_view.h"
 
 typedef enum {
-    XSL_RPC_READ_INFO, XSL_RPC_READ_BLOCK_HEIGHT, XSL_RPC_READ_SEEN, XSL_RPC_READ_UTXOS, XSL_RPC_READ_TX
+    XSL_RPC_READ_INFO, XSL_RPC_READ_BLOCK_HEIGHT, XSL_RPC_READ_SEEN, XSL_RPC_READ_UTXOS, XSL_RPC_READ_TX,
+    XSL_RPC_READ_PEERS, XSL_RPC_READ_MEMPOOL, XSL_RPC_READ_HEADERS, XSL_RPC_READ_BLOCK_HASH
 } XslRpcReadMethod;
 
 typedef struct {
@@ -24,8 +25,9 @@ typedef enum {
 } XslRpcCallResult;
 
 /* No arbitrary method/params. Wallet queries take 0..1000 address hashes;
- * READ_TX takes one transaction ID. All are 64 hex characters. Height
- * selects an active block for READ_BLOCK_HEIGHT. */
+ * READ_TX and READ_BLOCK_HASH take one 64-hex selector. Height selects an
+ * active block for READ_BLOCK_HEIGHT, or gives the bounded READ_HEADERS count
+ * (1..32). PEERS and MEMPOOL take no arguments. */
 XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *, XslRpcReadMethod, uint64_t height,
                                      const char *const hashes[], size_t count, XslRpcAnswer *);
 /* Deliver exact, already-signed hex once, only to an authenticated loopback
