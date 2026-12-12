@@ -18,7 +18,7 @@ typedef struct XslFollowLink {
     XslFollow *manager;
     XslFollowPeer address, replacement;
     pthread_t worker;
-    int socket, dns_seed, hello, retire, parked, seed_idle;
+    int socket, dns_seed, explicit_peer, hello, retire, parked, seed_idle;
     int64_t connected_ms;
     long connected_subms_ns;
 } Connection;
@@ -242,6 +242,20 @@ void xsl_follow_hello(XslFollowLink *p)
 
 /* Only the connection thread closes its socket. Shutdown interrupts I/O
  * without racing a later dial that could reuse the descriptor. */
+/* Count unsuccessful attempts until HELLO, but only a failed TCP dial
+ * may release a learned slot. A rejection after TCP needs its backoff. */
+static unsigned retry_seconds(const Connection *p, unsigned *failures,
+                               int tcp_failed, int negotiated)
+{
+    if (negotiated) {
+        *failures = 0;
+        return p->dns_seed ? SEED_RECONNECT_SECONDS : 30;
+    }
+    if (*failures < 5) ++*failures;
+    if (tcp_failed && !p->explicit_peer && !p->dns_seed && *failures >= 3) return 0;
+    return 15u << *failures;
+}
+
 static void *follow(void *arg)
 {
     Connection *p = arg;
@@ -256,6 +270,7 @@ static void *follow(void *arg)
         const char *host = p->address.host, *port = p->address.port;
         pthread_mutex_unlock(&m->lock);
         int fd = xsl_peer_connect(host, port);
+        int tcp_failed = fd < 0;
         pthread_mutex_lock(&m->lock);
         if (m->stop) {
             if (fd >= 0) close(fd);
@@ -289,28 +304,26 @@ static void *follow(void *arg)
                 p->address = p->replacement;
                 p->replacement = (XslFollowPeer){0};
                 p->dns_seed = 0;
+                p->explicit_peer = 0;
                 fprintf(stderr, "Scheduled verified peer %s port %s after DNS graduation.\n",
                         p->address.host, p->address.port);
             } else p->parked = 1;
             failures = 0;
             continue;
         }
-        int delay;
-        if (negotiated && p->dns_seed) {
-            /* A seed can rotate a healthy session out. Rust does not treat
-             * this as a failed handshake and waits one seed peer TTL. */
+        unsigned delay = retry_seconds(p, &failures, tcp_failed, negotiated);
+        if (!delay) {
+            fprintf(stderr, "Released unreachable learned peer %s port %s.\n", host, port);
+            p->parked = 1;
             failures = 0;
-            delay = SEED_RECONNECT_SECONDS;
-            fprintf(stderr, "DNS seed %s port %s disconnected; cooling down for %d seconds.\n",
-                    host, port, delay);
-        } else {
-            if (negotiated) failures = 0;
-            if (failures < 5) ++failures;
-            delay = 15 << failures; /* Scruple Rust failed-dial schedule: 30–480s. */
-            if (failures == 1)
-                fprintf(stderr, "Sync peer %s port %s %s; retrying in %d seconds.\n",
-                        host, port, negotiated ? "disconnected" : "unavailable", delay);
+            continue;
         }
+        if (negotiated && p->dns_seed)
+            fprintf(stderr, "DNS seed %s port %s disconnected; cooling down for %u seconds.\n",
+                    host, port, delay);
+        else if (negotiated || failures == 1)
+            fprintf(stderr, "Sync peer %s port %s %s; retrying in %u seconds.\n",
+                    host, port, negotiated ? "disconnected" : "unavailable", delay);
         struct timespec until;
         if (clock_gettime(CLOCK_MONOTONIC, &until) != 0) break;
         until.tv_sec += delay;
@@ -329,7 +342,9 @@ static Connection *available_slot(XslFollow *m)
     return m->started < XSL_FOLLOW_MAX ? &m->peers[m->started] : NULL;
 }
 
-static int spawn_peer(XslFollow *m, const XslFollowPeer *address, int dns_seed)
+typedef enum { LEARNED_PEER, EXPLICIT_PEER, DNS_SEED_PEER } PeerSource;
+
+static int spawn_peer(XslFollow *m, const XslFollowPeer *address, PeerSource source)
 {
     Connection *p = available_slot(m);
     if (!p) return 0;
@@ -337,7 +352,8 @@ static int spawn_peer(XslFollow *m, const XslFollowPeer *address, int dns_seed)
     p->manager = m;
     p->address = *address;
     p->socket = -1;
-    p->dns_seed = dns_seed;
+    p->dns_seed = source == DNS_SEED_PEER;
+    p->explicit_peer = source == EXPLICIT_PEER;
     if (reuse) {
         p->parked = 0;
         pthread_cond_broadcast(&m->changed);
@@ -388,7 +404,7 @@ static int new_automatic_candidate(const XslFollow *m, const XslFollowPeer *addr
 static int start_saved_peers(XslFollow *m, const XslFollowPeer *saved, size_t count)
 {
     for (size_t i = 0; i < count && available_slot(m); ++i) {
-        if (new_automatic_candidate(m, &saved[i]) && !spawn_peer(m, &saved[i], 0)) return 0;
+        if (new_automatic_candidate(m, &saved[i]) && !spawn_peer(m, &saved[i], LEARNED_PEER)) return 0;
     }
     return 1;
 }
@@ -434,7 +450,7 @@ static void schedule_seed_answers(XslFollow *m, const SeedAnswers *answers)
         for (size_t i = 0; i < m->seed_count && available_slot(m); ++i) {
             if (row >= answers[i].count) continue;
             const XslFollowPeer *peer = &answers[i].addresses[row];
-            if (!new_automatic_candidate(m, peer) || !spawn_peer(m, peer, 1)) continue;
+            if (!new_automatic_candidate(m, peer) || !spawn_peer(m, peer, DNS_SEED_PEER)) continue;
             fprintf(stderr, "Bootstrap endpoint %s port %s.\n", peer->host, peer->port);
         }
     }
@@ -490,10 +506,10 @@ XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
     if (!cond_ready) goto mutex;
     pthread_mutex_lock(&m->lock);
     int ready = 1;
-    for (size_t i = 0; i < count && ready; ++i) ready = spawn_peer(m, &peers[i], 0);
+    for (size_t i = 0; i < count && ready; ++i) ready = spawn_peer(m, &peers[i], EXPLICIT_PEER);
     if (ready) ready = start_saved_peers(m, saved, saved_count);
     m->defer_seed = m->started >= SEED_COMMUNITY_MIN;
-    if (ready && seed_count && m->started < XSL_FOLLOW_MAX) {
+    if (ready && seed_count) {
         m->resolver_started = pthread_create(&m->resolver, NULL, bootstrap, m) == 0;
         ready = m->resolver_started;
     }
@@ -522,7 +538,11 @@ static XslFollowAdd add_peer(XslFollow *m, const XslFollowPeer *address, int dis
         else if (i == m->started && discovered && !discovered_slot_allowed(m, address))
             result = XSL_FOLLOW_UNAVAILABLE;
         else if (save && !save(context)) result = XSL_FOLLOW_SAVE;
-        else if (i < m->started || spawn_peer(m, address, 0)) result = XSL_FOLLOW_ADDED;
+        else if (i < m->started) {
+            if (!discovered) m->peers[i].explicit_peer = 1;
+            result = XSL_FOLLOW_ADDED;
+        } else if (spawn_peer(m, address, discovered ? LEARNED_PEER : EXPLICIT_PEER))
+            result = XSL_FOLLOW_ADDED;
     }
     pthread_mutex_unlock(&m->lock);
     return result;
