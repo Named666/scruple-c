@@ -32,7 +32,7 @@ fn run(rx: &mut RandomXEngine, mode: &str, input: &str) -> Result<String, CodecE
             Err(error) => panic!("invalid-version fixture rejected for wrong Rust reason: {error}"),
             Ok(_) => panic!("Rust accepted an invalid-version block"),
         }
-        return Ok(format!("bad-version {}", hex::encode(block.to_bytes())));
+        return Ok(format!("bad-version {} {}", invalid_version, hex::encode(block.to_bytes())));
     }
     if mode == "headers_devnet" {
         let mut chain = ChainState::new_in_memory(NetworkParams::for_network(Network::Devnet));
