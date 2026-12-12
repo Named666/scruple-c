@@ -191,6 +191,10 @@ It uses the existing same-source-IP feeler, holds one candidate for up to
 60 seconds, rejects banned/duplicate endpoints or occupied non-loopback
 IPv4 /16 and IPv6 /32 subnets, and reassigns the slot only after the seed
 owner closes its connection. Plain gossip does not trigger a takeover.
+If a DNS seed disconnects after HELLO without local retirement, C waits 45
+seconds before dialing it again, matching the Rust seed cooldown. A failed
+dial or incomplete HELLO keeps the exponential retry schedule. This does not
+persist retry state or change the retry policy for ordinary peers.
 Rust can also choose a ready entry from a broader known peer book; the
 C trigger covers the reachability-verified subset, not full peer-book parity.
 An explicit `--external-addr IP:PORT` is included in
