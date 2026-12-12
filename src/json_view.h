@@ -4,6 +4,9 @@
 
 /* Borrowed, syntax-checked spans. No source bytes are copied or retained. */
 typedef XslRpcText XslJsonView;
+/* Decode one complete string as UTF-8. NULL/zero is a size query.
+ * The byte count excludes the terminator and may include embedded NUL. */
+int xsl_json_utf8(XslJsonView, char *, size_t, size_t *);
 int xsl_json_object(const unsigned char *, size_t, XslJsonView *);
 int xsl_json_fields(XslJsonView, const char *const names[], XslJsonView fields[], size_t);
 /* Initialize with a checked array; next returns 1=item, 0=end, -1=invalid. */

@@ -50,7 +50,7 @@ static int hex4(Json *j, uint32_t *out)
 
 /* Match ASCII identifiers after unescaping, while validating arbitrary
  * UTF-8 JSON strings without allocating or copying them. */
-static int string_with_size(Json *j, char *out, size_t capacity, size_t *size)
+static int read_string(Json *j, char *out, size_t capacity, size_t *size, int utf8)
 {
     if (!take(j, '"')) return 0;
     size_t written = 0;
@@ -86,13 +86,45 @@ static int string_with_size(Json *j, char *out, size_t capacity, size_t *size)
                 (c == 0xe0 && *j->p < 0xa0) || (c == 0xed && *j->p >= 0xa0) ||
                 (c == 0xf0 && *j->p < 0x90) || (c == 0xf4 && *j->p >= 0x90))
                 return 0;
-            while (n--) if ((*j->p++ & 0xc0) != 0x80) return 0;
-            c = 0x80;
+            c &= (1u << (6 - n)) - 1u;
+            while (n--) {
+                unsigned char next = *j->p++;
+                if ((next & 0xc0) != 0x80) return 0;
+                c = (c << 6) | (next & 0x3f);
+            }
         }
-        if (written + 1 < capacity) out[written] = c && c < 128 ? (char)c : '\1';
-        ++written;
+        if (!utf8) {
+            if (written + 1 < capacity) out[written] = c && c < 128 ? (char)c : '\1';
+            ++written;
+        } else {
+            unsigned n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+            if (written + n < capacity) {
+                if (n == 1) out[written] = (char)c;
+                else {
+                    out[written] = (char)((0xffu << (8 - n)) | (c >> (6 * (n - 1))));
+                    for (unsigned k = 1; k < n; ++k)
+                        out[written + k] = (char)(0x80 | ((c >> (6 * (n - k - 1))) & 0x3f));
+                }
+            }
+            written += n;
+        }
     }
     return 0;
+}
+
+static int string_with_size(Json *j, char *out, size_t capacity, size_t *size)
+{
+    return read_string(j, out, capacity, size, 0);
+}
+
+int xsl_json_utf8(XslJsonView view, char *out, size_t capacity, size_t *size)
+{
+    if (!view.start || (capacity && !out)) return 0;
+    Json j = {view.start, view.end};
+    size_t len;
+    if (!read_string(&j, out, capacity, &len, 1) || j.p != j.end) return 0;
+    if (size) *size = len;
+    return !out || len < capacity;
 }
 
 static int string(Json *j, char *out, size_t capacity)
