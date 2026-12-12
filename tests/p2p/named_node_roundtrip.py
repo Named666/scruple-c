@@ -1,5 +1,6 @@
 """Rust-style daemon arguments, native data directory, and stock wallet RPC."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import json
 import os
 from pathlib import Path
 import re
@@ -10,7 +11,7 @@ import tempfile
 
 from follow_roundtrip import wait_until
 from rpc_roundtrip import rpc_address
-from sync_roundtrip import node, rpc, wait_peer
+from sync_roundtrip import disk_utxos, node, rpc, rust_utxo_set, wait_peer
 
 
 @contextmanager
@@ -113,8 +114,57 @@ def main(binary, rust):
                 token = (mainnet / ".cookie").read_text().strip()
                 assert rpc(port, token, "info")["tip_hash"] == ref_info["tip_hash"]
         print("Opt-in mainnet startup matched Rust genesis bytes, loopback HELLO and restart.")
+        replay_mainnet_history(binary, rust, root)
 
     print("Named daemon launch created an isolated data directory, stock Rust CLI mined and relayed, and C reopened the tip.")
+
+
+def replay_mainnet_history(binary, rust, root):
+    fixture_path = Path(__file__).with_name("fixtures") / "mainnet-prefix.json"
+    fixture = json.loads(fixture_path.read_text())
+    source_dir, native_dir, observer_dir = (root / name for name in ("source-history", "c-history", "rust-fresh"))
+    source_dir.mkdir()
+    observer_dir.mkdir()
+    flags = ("--network", "mainnet", "--experimental-mainnet", "--no-dns-seeds",
+             "--data-dir", str(native_dir), "--p2p", "127.0.0.1:0", "--rpc", "127.0.0.1:0")
+    log = root / "historical-mainnet.log"
+    exact_tip = fixture[-1]["hash"]
+
+    with ExitStack() as source, ExitStack() as native:
+        rp, rt = source.enter_context(node(rust, source_dir, network="mainnet", p2p=True))
+        source_port = wait_peer(source_dir)
+        # The explorer supplies bytes, not validation. No block is used until
+        # a pinned stock Rust node accepts it independently from genesis.
+        rust_blocks = []
+        for record in fixture:
+            accepted = rpc(rp, rt, "submit_block", block_hex=record["raw_hex"])
+            assert accepted["hash"] == record["hash"] and accepted["became_tip"], accepted
+            rust_blocks.append(rpc(rp, rt, "get_block", height=record["height"], verbose=True))
+        rust_headers = rpc(rp, rt, "get_headers", from_height=0, count=4)
+        expected_utxos = rust_utxo_set(rp, rt, rust_blocks)
+        assert len(expected_utxos) == 3
+        port = native.enter_context(launched(binary, (*flags, "--peer", f"127.0.0.1:{source_port}"), log))
+        token = (native_dir / ".cookie").read_text().strip()
+        wait_until(lambda: rpc(port, token, "info")["tip_hash"] == exact_tip, 35)
+        assert rpc(port, token, "get_headers", from_height=0, count=4) == rust_headers
+        for block in rust_blocks:
+            assert rpc(port, token, "get_block", height=block["height"], verbose=True) == block
+        assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
+        native_port = int(re.search(r"Serving stored headers and blocks on 127\.0\.0\.1:(\d+)",
+                                    log.read_text()).group(1))
+        source.close()
+
+        with node(rust, observer_dir, network="mainnet", peer=f"127.0.0.1:{native_port}") as (op, ot):
+            wait_until(lambda: rpc(op, ot, "info")["tip_hash"] == exact_tip, 35)
+            assert rpc(op, ot, "get_headers", from_height=0, count=4) == rust_headers
+            assert rust_utxo_set(op, ot, rust_blocks) == expected_utxos
+    with launched(binary, flags, log) as port:
+        token = (native_dir / ".cookie").read_text().strip()
+        assert rpc(port, token, "info")["tip_hash"] == exact_tip
+        assert rpc(port, token, "get_headers", from_height=0, count=4) == rust_headers
+        assert disk_utxos(native_dir / "chain.sqlite3") == expected_utxos
+    print("Historical mainnet blocks 1–3: independently validated by Rust, synced and served by C, "
+          "adopted by fresh Rust, and persisted with identical UTXOs.")
 
 
 if __name__ == "__main__":

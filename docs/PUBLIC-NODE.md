@@ -82,3 +82,15 @@ procedure](MINING.md#operate-a-standalone-c-miner-on-testnet). Mainnet
 enablement remains a separate software and verification milestone.
 
 [rust]: https://github.com/scruple-money/scruple/tree/153f59f5d04aca57f52b8c549892c8d08be22210
+
+## Offline historical mainnet evidence
+
+The named-node test includes [historical blocks 1–3](../tests/p2p/fixtures/mainnet-prefix.json).
+The inputs are canonical bytes and IDs from the official explorer's
+[block endpoint](https://explorer.scruple.money/api/block/1). CI does not
+contact the explorer or any live peer. The pinned Rust node first validates
+the blocks from genesis. A fresh C node syncs them over loopback, serves them
+to a second Rust node after the original source stops, and reopens the same
+tip. The test compares exact block bytes, cumulative work, and coinbase UTXOs.
+This is a small early-chain fixture, not proof of public mainnet sync, signed
+mainnet spends, or readiness to mine.
