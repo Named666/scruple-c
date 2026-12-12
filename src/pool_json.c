@@ -146,6 +146,30 @@ static const unsigned char *trim(const unsigned char *p, size_t *n)
     return p;
 }
 
+int xsl_pool_json_welcome(XslJsonView protocol, XslJsonView network, XslNetwork expected)
+{
+    static const char *const names[] = {"mainnet", "testnet", "devnet"};
+    char version[sizeof XSL_POOL_PROTOCOL];
+    size_t n;
+    if ((unsigned)expected >= N(names) || !xsl_json_utf8(protocol, version, sizeof version, &n) ||
+        n != sizeof version - 1 || memcmp(version, XSL_POOL_PROTOCOL, n) ||
+        !xsl_json_utf8(network, NULL, 0, &n) || n > XSL_POOL_JSON_LIMIT) return 0;
+    char *buf = malloc(n + 1);
+    if (!buf) return 0;
+    int same = xsl_json_utf8(network, buf, n + 1, &n);
+    if (same) {
+        const unsigned char *p = trim((const unsigned char *)buf, &n);
+        same = n == strlen(names[expected]);
+        for (size_t i = 0; same && i < n; ++i) {
+            unsigned c = p[i];
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            same = c == (unsigned char)names[expected][i];
+        }
+    }
+    free(buf);
+    return same;
+}
+
 static int nibble(unsigned char c)
 {
     if (c >= '0' && c <= '9') return c - '0';

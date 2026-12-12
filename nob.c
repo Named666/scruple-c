@@ -405,5 +405,13 @@ int main(int argc, char **argv)
     nob_cmd_append(&cmd, "tests/pool/work_test.c", "build/libscruple.a", "-o", "build/pool-work-test");
     if (!nob_cmd_run(&cmd)) return 1;
     nob_cmd_append(&cmd, "build/pool-work-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                   "-Wextra", "-Werror", "-Isrc");
+    if (sanitize) nob_cmd_append(&cmd, "-fsanitize=address,undefined");
+    nob_cmd_append(&cmd, "tests/pool/session_test.c", "src/pool_session.c", "src/pool_json.c",
+                   "src/rpc_json.c", "build/libscruple.a", "-o", "build/pool-session-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, "build/pool-session-test");
     return nob_cmd_run(&cmd) ? 0 : 1;
 }

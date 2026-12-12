@@ -197,6 +197,14 @@ defaults, optional fields, and malformed frames against pinned Rust serde.
 Run `./nob pool-json-probe` and `tests/pool/compare_json.py` with the built Rust
 example to exercise the codec. This is not a connection or trust decision.
 
-WebSocket/TLS, the welcome/registration state machine, share acknowledgement
-handling, reconnection, worker scheduling and the pool CLI remain open. No
-public pools are contacted by these tests.
+The transport-independent session gate follows Rust's Welcome, VarDiff,
+clean/non-clean jobs, share accounting, and reconnect timers. It only
+authorizes a share while its job ticket is still live; a clean job or
+disconnect invalidates all older tickets even if a pool reuses their string
+IDs. It bounds outstanding IDs to 128 and 1 MiB of ID bytes; when the bound
+is reached it reports a resource event without replacing current work.
+The socket adapter must reconnect or wait for a clean job on that event.
+The application owns writes, queue ordering, and the actual worker lifecycle.
+
+WebSocket/TLS, transport-level reconnect, worker scheduling, and the pool CLI
+remain open. No public pools are contacted by these tests.

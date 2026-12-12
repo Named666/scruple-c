@@ -45,6 +45,9 @@ typedef struct {
 /* String spans borrow the original frame. An absent default string has a
  * zero span and means "". For an optional string, zero means None. */
 int xsl_pool_server_json(const unsigned char *, size_t, XslPoolServerMessage *);
+/* Match the expected network using the reference's trim and ASCII-case rules. */
+int xsl_pool_json_welcome(XslJsonView protocol, XslJsonView network, XslNetwork);
+
 /* Apply Rust's parse_job checks once the session admits a decoded job. */
 int xsl_pool_json_job(const XslPoolServerMessage *, XslPoolJob *);
 
