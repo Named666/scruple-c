@@ -9,6 +9,10 @@ int xsl_target_from_bits(uint32_t bits, XslHash target);
 uint32_t xsl_target_bits(const XslHash target);
 int xsl_work_from_bits(uint32_t bits, XslHash work);
 
+/* floor((2^256 - 1) / difficulty), clamped at the network block target.
+ * Zero difficulty or invalid bits fail without modifying out. */
+int xsl_pool_share_target(uint64_t difficulty, uint32_t bits, XslHash out);
+
 /* Add two big-endian cumulative-work values with saturation. out can alias inputs. */
 void xsl_add_chain_work(const XslHash a, const XslHash b, XslHash out);
 

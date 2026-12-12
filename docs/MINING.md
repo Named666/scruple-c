@@ -173,3 +173,23 @@ blocks on both Rust nodes, the UTXOs, the native RPC verifier, and graceful
 shutdown. It logs the C and Rust revisions and exact accepted hashes. The
 regular push and pull-request suite keeps its one-block testnet check.
 None of these runs connects to the public testnet.
+
+## Pool work engine (not a network client)
+
+The C work engine in `src/pool_work.c` mirrors the typed job and share rules
+in Rust v0.0.6 `src/pool.rs` and `RandomXMiner::mine_pool_range`. It validates
+the declared target against the header and treats the pool share target
+as difficulty-derived, clamped so a valid block candidate always qualifies
+as a share. It interleaves disjoint inclusive nonce lanes, scans them in
+bounded cancellable chunks, and can change the share target between chunks
+without replaying work. This uses the official RandomX backend in the parity
+fixture; it does not replace RandomX or change solo mining.
+
+`./nob test` exercises job validation, target disagreement, cancellation,
+retargeting, and nonce overflow. In Rust parity CI, `./nob pool-probe` and
+`tests/pool/compare.py` compare exact targets plus share nonces, hashes and
+block-candidate flags against the pinned Rust miner.
+
+WebSocket/TLS, protocol registration and JSON messages, share acknowledgements,
+reconnection, production worker scheduling and the pool CLI are not implemented
+by this engine. It does not connect to public pools.

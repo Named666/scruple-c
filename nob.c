@@ -17,6 +17,7 @@ int main(int argc, char **argv)
     bool test = strcmp(task, "test") == 0 || sanitize;
     bool parity = strcmp(task, "parity-probe") == 0;
     bool proof = strcmp(task, "proof-probe") == 0;
+    bool pool_probe = strcmp(task, "pool-probe") == 0;
     bool miner = strcmp(task, "mine") == 0;
     bool solo = strcmp(task, "solo-probe") == 0;
     bool headers = strcmp(task, "header-probe") == 0;
@@ -60,12 +61,12 @@ int main(int argc, char **argv)
     const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
     const char *rx_library = getenv("RANDOMX_LIBRARY");
     const char *cxx = getenv("CXX");
-    if ((proof || miner || headers || solo || store) && (!rx_include || !rx_library)) {
+    if ((proof || pool_probe || miner || headers || solo || store) && (!rx_include || !rx_library)) {
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_quote && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-quote-probe|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !pool_probe && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_quote && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|pool-probe|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-quote-probe|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -149,18 +150,18 @@ int main(int argc, char **argv)
     }
     const char *sources[] = {
         "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/mempool.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c", "src/wallet_hd.c", "src/address.c", "src/wallet_entropy.c", "src/wallet_file.c", "src/wallet_quote.c",
-        "vendor/blake3/blake3.c",
+        "src/pool_work.c", "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
         "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/mempool.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o", "build/wallet_hd.o", "build/address.o", "build/wallet_entropy.o", "build/wallet_file.o", "build/wallet_quote.o",
-        "build/blake3.o",
+        "build/pool_work.o", "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
     for (size_t i = 0; i < sizeof sources / sizeof sources[0]; ++i) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-Wall", "-Wextra",
                        "-Werror", "-O2", "-Isrc", "-Ivendor/blake3");
-        if (i < 17) nob_cmd_append(&cmd, "-pedantic");
+        if (strncmp(sources[i], "vendor/blake3/", sizeof "vendor/blake3/" - 1)) nob_cmd_append(&cmd, "-pedantic");
         else nob_cmd_append(&cmd, "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41",
                             "-DBLAKE3_NO_AVX2", "-DBLAKE3_NO_AVX512", "-DBLAKE3_USE_NEON=0");
         if (sanitize)
@@ -267,7 +268,7 @@ int main(int argc, char **argv)
                        "build/libscruple.a", sqi_library, "-o", output);
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
-    if (proof || miner || headers || solo || store) {
+    if (proof || pool_probe || miner || headers || solo || store) {
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-O2", "-Isrc", "-I", rx_include,
                        "-c", "src/proof.c", "-o", "build/proof.o");
@@ -361,7 +362,7 @@ int main(int argc, char **argv)
         nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
                        "-Wall", "-Wextra", "-Werror", "-Isrc", "-c",
                        miner ? "tools/mine.c" : solo ? "tests/devnet/solo_probe.c" :
-                       headers ? "tests/devnet/header_probe.c" :
+                       headers ? "tests/devnet/header_probe.c" : pool_probe ? "tests/pool/probe.c" :
                        "tests/parity/proof_probe.c",
                        "-o", "build/proof-main.o");
         if (!nob_cmd_run(&cmd)) return 1;
@@ -370,7 +371,7 @@ int main(int argc, char **argv)
         if (miner || solo) nob_cmd_append(&cmd, "build/mining.o");
         nob_cmd_append(&cmd, "build/libscruple.a", rx_library, "-o",
                        miner ? "build/scruple-c-mine" : solo ? "build/solo-probe" :
-                       headers ? "build/header-probe" :
+                       headers ? "build/header-probe" : pool_probe ? "build/pool-probe" :
                        "build/proof-probe");
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
@@ -390,5 +391,12 @@ int main(int argc, char **argv)
     nob_cmd_append(&cmd, "tests/p2p/wire_test.c", "build/libscruple.a", "-o", "build/p2p-wire-test");
     if (!nob_cmd_run(&cmd)) return 1;
     nob_cmd_append(&cmd, "build/p2p-wire-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                   "-Wextra", "-Werror", "-Isrc");
+    if (sanitize) nob_cmd_append(&cmd, "-fsanitize=address,undefined");
+    nob_cmd_append(&cmd, "tests/pool/work_test.c", "build/libscruple.a", "-o", "build/pool-work-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, "build/pool-work-test");
     return nob_cmd_run(&cmd) ? 0 : 1;
 }

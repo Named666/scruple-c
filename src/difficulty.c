@@ -112,6 +112,16 @@ int xsl_target_from_bits(uint32_t bits, XslHash out)
     return 1;
 }
 
+int xsl_pool_share_target(uint64_t difficulty, uint32_t bits, XslHash out)
+{
+    XslHash bytes;
+    if (!difficulty || !xsl_target_from_bits(bits, bytes)) return 0;
+    Wide divisor = {{(uint32_t)difficulty, (uint32_t)(difficulty >> 32)}};
+    Wide share = difficulty == 1 ? maximum : divide(maximum, divisor);
+    save(max(share, load(bytes)), out);
+    return 1;
+}
+
 uint32_t xsl_target_bits(const XslHash target)
 {
     size_t start = 0;
