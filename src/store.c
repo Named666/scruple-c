@@ -1,4 +1,5 @@
 #include "store.h"
+#include "difficulty.h"
 #include "wire_internal.h"
 
 #include <sqlite3.h>
@@ -866,19 +867,33 @@ XslStoreStatus xsl_store_check_retained_active(XslStore *s)
     if (!retention_read(s, &keep, &below) || !xsl_store_tip(s, &tip)) goto done;
     /* Disconnects may leave the tip immediately below the first retained height. */
     if (below && below - 1 > tip.height) { status = XSL_STORE_FORMAT; goto done; }
-    uint64_t expected = below ? below : 1;
-    uint8_t first[HEIGHT];
-    encode_be(first, HEIGHT, expected);
-    const Bytes args[] = {{first, HEIGHT}};
-    sqlite3_stmt *q = query(s, "SELECT h,length(body) FROM active WHERE h>=?1 ORDER BY h",
-                            args, 1);
+    sqlite3_stmt *q = query(s, "SELECT h,id,header,length(body) FROM active ORDER BY h",
+                            NULL, 0);
     if (!q) goto done;
-    int step, reached = expected > tip.height;
+    uint64_t expected = 0;
+    int step, reached = 0;
+    XslHash previous_id = {0}, previous_work = {0}, work = {0};
+    uint32_t work_bits = 0; /* Zero is not a valid compact target. */
     while ((step = sqlite3_step(q)) == SQLITE_ROW) {
-        uint8_t height[HEIGHT];
-        sqlite3_int64 length = sqlite3_column_int64(q, 1);
-        if (reached || !blob(q, 0, height, HEIGHT) || decode_be(height, HEIGHT) != expected ||
-            length <= XSL_HEADER_SIZE || length > XSL_MAX_BLOCK_BYTES) break;
+        XslIndexedHeader row;
+        sqlite3_int64 length = sqlite3_column_int64(q, 3);
+        if (reached || !header_row(q, &row) || row.height != expected ||
+            (expected >= below &&
+             (length <= XSL_HEADER_SIZE || length > XSL_MAX_BLOCK_BYTES))) break;
+        if (expected != 0) {
+            if (row.header.version != 1 || memcmp(row.header.prev_hash, previous_id, XSL_HASH_SIZE)) break;
+            if (row.header.target_bits != work_bits) {
+                if (!xsl_work_from_bits(row.header.target_bits, work)) break;
+                work_bits = row.header.target_bits;
+            }
+            if (!work_bits) break;
+            xsl_add_chain_work(previous_work, work, previous_work);
+            if (memcmp(row.chain_work, previous_work, XSL_HASH_SIZE)) break;
+        } else {
+            /* Open already checked the selected network's genesis and work. */
+            memcpy(previous_work, row.chain_work, XSL_HASH_SIZE);
+        }
+        memcpy(previous_id, row.id, XSL_HASH_SIZE);
         if (expected == tip.height) reached = 1;
         else ++expected;
     }

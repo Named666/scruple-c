@@ -21,7 +21,7 @@ def flags(path):
 
 def snapshot(db):
     with sqlite3.connect(db) as con:
-        return (con.execute("SELECT h,id,length(body) FROM active ORDER BY h").fetchall(),
+        return (con.execute("SELECT h,id,header,length(body) FROM active ORDER BY h").fetchall(),
                 con.execute("SELECT * FROM prune_state").fetchall(),
                 con.execute("SELECT count(*) FROM utxo").fetchone())
 
@@ -66,7 +66,17 @@ def main(node, store_probe):
         rejected("missing-retained-height", "DELETE FROM active WHERE h=?", (height(3),))
         rejected("floor-past-tip", "UPDATE prune_state SET below=? WHERE id=0", (height(6),))
         rejected("unexplained-tombstone", "UPDATE prune_state SET below=? WHERE id=0", (height(0),))
-    print("C node starts on a valid pruned chain and rejects unavailable retained state")
+        rejected("missing-pruned-header", "DELETE FROM active WHERE h=?", (height(1),))
+        rejected("wrong-header-id", "UPDATE active SET id=zeroblob(32) WHERE h=?", (height(1),))
+        rejected("wrong-accumulated-work",
+                 "UPDATE active SET header=CAST(substr(header,1,85)||zeroblob(32) AS BLOB) WHERE h=?",
+                 (height(1),))
+        # The trusted storage fixture also has one legitimate detached
+        # height-3 header. It cannot replace the active parent of height 4.
+        rejected("detached-parent",
+                 "UPDATE active SET (id,header,body)=(SELECT id,header,body FROM side WHERE h=?) WHERE h=?",
+                 (height(3), height(3)))
+    print("C node starts on a valid pruned chain and rejects inconsistent active state")
 
 
 if __name__ == "__main__":
