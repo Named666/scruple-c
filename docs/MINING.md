@@ -190,6 +190,13 @@ retargeting, and nonce overflow. In Rust parity CI, `./nob pool-probe` and
 `tests/pool/compare.py` compare exact targets plus share nonces, hashes and
 block-candidate flags against the pinned Rust miner.
 
-WebSocket/TLS, protocol registration and JSON messages, share acknowledgements,
-reconnection, production worker scheduling and the pool CLI are not implemented
-by this engine. It does not connect to public pools.
+The `scruple-pool-v1` JSON codec has all six server messages and the three
+client messages. It keeps work validation separate from frame decoding,
+preserves opaque job IDs (including UTF-8 and escaping), and compares
+defaults, optional fields, and malformed frames against pinned Rust serde.
+Run `./nob pool-json-probe` and `tests/pool/compare_json.py` with the built Rust
+example to exercise the codec. This is not a connection or trust decision.
+
+WebSocket/TLS, the welcome/registration state machine, share acknowledgement
+handling, reconnection, worker scheduling and the pool CLI remain open. No
+public pools are contacted by these tests.
