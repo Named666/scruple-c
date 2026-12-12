@@ -26,6 +26,12 @@ const lookUp = async (kind, value) => {
 
 await wait('native injection', () => window.scrupleDesktop === true && typeof window.external.invoke === 'function');
 await wait('overview', () => heading('Overview') && text('DEVNET'));
+const height = await wait('validated height', () => {
+  const metric = [...document.querySelectorAll('.metric')].find(el =>
+    el.querySelector('.eyebrow')?.textContent === 'Validated height');
+  const shown = metric?.querySelector('.metric-value')?.textContent.replaceAll(',', '');
+  return /^[0-9]+$/.test(shown ?? '') ? { tip: Number(shown) } : null;
+});
 await click('/node', 'Node & peers');
 await wait('peers via IPC', () => text('The node reports no connected peers.'));
 await click('/explorer', 'Explorer');
@@ -42,9 +48,17 @@ await wait('missing transaction', () => document.querySelector('[role=alert]')?.
 await click('/mempool', 'Mempool');
 await wait('mempool via IPC', () => text('The node reports an empty mempool.'));
 await click('/visualizer', 'Visualizer');
-await wait('difficulty via IPC', () => heading('Network difficulty & implied hashrate') &&
-  document.querySelector('svg[aria-label="History and next projected mining difficulty"]') &&
-  text('Validated blocks 0–0'));
+// Managed devnet starts at genesis; the wallet-rescan fixture mines one block
+// on each external daemon first. Verify the chart against the observed tip.
+await wait('difficulty via IPC', () => {
+  const chart = document.querySelector('figure.difficulty-chart');
+  const caption = chart?.querySelector('figcaption')?.textContent;
+  const lastHeight = document.querySelector('tbody tr:last-child td')?.textContent.replaceAll(',', '');
+  return heading('Network difficulty & implied hashrate') &&
+    chart?.querySelector('svg[aria-label="History and next projected mining difficulty"]') &&
+    caption?.includes(`–${height.tip} · dashed: next block #${height.tip + 1}`) &&
+    lastHeight === String(height.tip);
+});
 await click('/wallet', 'Wallet');
 await wait('wallet gate', () => heading('Wallet not available in this build'));
 const theme = await wait('theme', () =>
