@@ -6,7 +6,9 @@
 `153f59f5d04aca57f52b8c549892c8d08be22210` (2026-12-09). Use this immutable
 revision for reproducible parity fixtures and release gates. On 2026-12-11,
 upstream `master` was checked at `7129a6406dcb6ca9a7a28adaac98c83ef7188ac6`,
-newer than the release target.
+newer than the release target. The remote `master` tip was rechecked on
+2026-12-12 at `1dd62a2289fd60c5990e08ca2973e41cf7a36bca`; the audit below
+still uses the pinned release as the behavioral reference.
 That moving branch is a forward-port watch, not the parity gate. Recheck it
 when starting a new audit and record the exact observed SHA; do not silently
 move release fixtures. The protocol spec remains the source for intended
@@ -65,17 +67,26 @@ The pinned Rust commit is the executable compatibility reference. The protocol s
 
 ## Full v0.0.6 node/core audit and remaining work
 
-This inventory compares the C tree at the time of this audit with the pinned
-Rust release. Audit snapshot (2026-12-11): main is at
-`33c4a980a5a573b7aec764d1e7aab3d95b54e0ca`, including PR #58's authenticated
-read-only wallet payment previews. Full CI run `48779303473` passed. PR #35's
-per-IP scoring, one-hour bans, and `ban_list` RPC are integrated; the verified
-framing-policy cases have Rust/C loopback coverage. Consensus and signature
-penalty parity remains open. “Implemented” means source exists; “tested” means
-the named cross-language or behavioral gate exists. A feature is **not** marked
-parity complete merely because it compiles or has a C-only unit test. For
-consensus, wire behavior, wallet derivation, and P2P interoperability, the Rust
-executable at the pinned commit remains the oracle.
+Audited C baseline (2026-12-12): `5993462944c17fa96a4ef4f586a0eceecf17e6bc`
+(PR #61), compared to pinned Rust v0.0.6 and the consensus spec. PR #61's exact
+head passed GitHub runs [495](https://github.com/Named666/scruple-c/actions/runs/48923805594)
+and [496](https://github.com/Named666/scruple-c/actions/runs/48923818079).
+Browser-to-daemon reads also passed locally against both clients; this was not
+a native CrossWeb or public-network test.
+
+**Remaining gates, traced to code:**
+
+| Gate | Rust reference vs. C implementation | Proof still needed |
+| --- | --- | --- |
+| Standalone public testnet | Rust's `tests/testnet_vps.rs` and `src/p2p.rs` exercise operator and peer paths. C's `tools/mine.c` and `src/node_miner.c` mine standalone; two independent Rust nodes accepted consecutive C-mined blocks at unchanged testnet difficulty in isolation. PR #60 adds a manual workflow option, not a public test. | Sync on public testnet, mine and relay as C, and check that a separate Rust node returns the exact C block hash at its original active-chain height. |
+| Pool mining | Rust `src/main.rs` dispatches pool mode to `src/pool.rs` (`scruple-pool-v1` over WebSocket/TLS). C standalone/solo mining does not implement the pool protocol. | Local Rust-compatible mock pool covering registration, job replacement, accepted/rejected shares, and reconnect, before claiming pool support. |
+| Wallet sends and recovery | Rust `src/main.rs`'s `Send` and `src/wallet.rs` combine selection, batch recipients, change address allocation, signing, persistence, and broadcast. C `tools/wallet.c` supports read-only preview and restricted `send-devnet` for one explicit v1 input with no change. C can rescan and recover BIP-39 wallets; that does not cover full spend history or multisig backup/recovery. | First match a native single-recipient devnet payment with fee-aware selection and durably reserved change. Test restart, positive rejection, and uncertain RPC separately; retain the lock on ambiguous delivery. Then cover batch/sweep, fee-bump UX and the Rust vault/cosigning suite (`tests/multisig.rs`). |
+| Peer lifecycle and consensus coverage | Rust `src/p2p.rs` and `src/chain.rs` govern policy and active state. C already has loopback sync/relay/reorg tests, peer score/ban RPC, and selected discovery fixtures; the bounded C peer-policy implementation and differential corpus do not cover every Rust penalty, retry, or admission path. | Complete peer lifecycle differential coverage and map the pinned consensus/state tests to accept/reject outcomes, tip/UTXO equality, and restart behavior. |
+| GUI | Rust `gui/src/views.rs` and `explorer.rs` wire the official explorer links; C provides a read-only local explorer through the C/Rust-compatible RPC, not the Rust external explorer launcher. | Keep the [GUI inventory](../gui/PARITY.md) separate. Wallet and mining controls need native services; browser smoke does not verify desktop/mobile packaging. |
+
+“Implemented” means the code exists. “Verified” names a specific fixture or
+workflow. Neither passing selected differentials nor a passing Rust-only suite
+proves full v0.0.6 equivalence.
 
 ### Node/core boundary
 

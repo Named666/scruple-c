@@ -29,7 +29,7 @@ const temp = await mkdtemp(join(tmpdir(), 'scruple-gui-node-'));
 const data = join(temp, 'node'); await mkdir(data);
 const cookieFile = join(data, '.cookie');
 const rpcPort = await port(), guiPort = await port();
-const daemon = spawn(resolve(binary), ['node', '--network', 'devnet', '--data-dir', data, '--rpc', '127.0.0.1:' + rpcPort, '--no-listen', '--no-dns-seeds'], { stdio: 'ignore' });
+const daemon = spawn(resolve(binary), ['node', '--network', 'devnet', '--data-dir', data, '--rpc', '127.0.0.1:' + rpcPort, '--no-listen', '--no-dns-seeds', '--txindex'], { stdio: 'ignore' });
 let browser, web, spawnError;
 daemon.on('error', error => { spawnError = error; });
 const exited = new Promise(resolveExit => daemon.once('close', resolveExit));
@@ -46,8 +46,8 @@ try {
   browser = await pw.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', e => errors.push({ text: e.message }));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push({ text: msg.text(), url: msg.location().url }); });
   const address = 'http://127.0.0.1:' + guiPort;
   await page.goto(address + '/');
   await page.getByRole('heading', { name: 'Overview' }).waitFor();
@@ -59,6 +59,22 @@ try {
   await page.getByLabel('Height or hash').fill('0');
   await page.getByRole('button', { name: 'Look up' }).click();
   await page.getByRole('heading', { name: 'Block 0' }).waitFor();
+  const genesisTx = page.getByRole('button', { name: /^[0-9a-f]{64}$/ });
+  const txid = await genesisTx.textContent();
+  await genesisTx.click();
+  await page.getByRole('heading', { name: 'Transaction details' }).waitFor();
+  await page.getByText(txid, { exact: true }).first().waitFor();
+  await page.getByText('Coinbase transaction: no previous outputs.').waitFor();
+  await page.getByRole('cell', { name: /^xsl1:/ }).waitFor();
+  await page.getByRole('combobox').selectOption('transaction');
+  await page.getByLabel('Height or hash').fill('0'.repeat(64));
+  const missingReply = page.waitForResponse(response =>
+    response.url() === address + '/api/node' &&
+    response.request().postDataJSON()?.params?.txid === '0'.repeat(64));
+  await page.getByRole('button', { name: 'Look up' }).click();
+  assert.equal((await missingReply).status(), 404);
+  await page.getByRole('alert').waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Transaction details' }).count(), 0);
   await page.getByRole('link', { name: 'Mempool' }).click();
   await page.getByText('The node reports an empty mempool.').waitFor();
   await page.getByRole('link', { name: 'Wallet' }).click();
@@ -69,8 +85,11 @@ try {
   await page.getByRole('link', { name: 'Explorer' }).click();
   await page.getByRole('heading', { name: 'Recent headers' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  assert.deepEqual(errors, []);
-  console.log(`Headless Chromium + isolated ${label} devnet: Overview, Peers, headers, block 0, Mempool, Wallet gate, theme, and 390px layout passed.`);
+  assert.deepEqual(errors, [{
+    text: 'Failed to load resource: the server responded with a status of 404 (Not Found)',
+    url: address + '/api/node',
+  }]);
+  console.log(`Headless Chromium + isolated ${label} devnet: Overview, Peers, headers, block 0, indexed transaction drill-down, unknown transaction, Mempool, Wallet gate, theme, and 390px layout passed.`);
 } finally {
   await browser?.close();
   web?.close();

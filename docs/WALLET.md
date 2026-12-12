@@ -185,6 +185,33 @@ may already be visible; the caller must not broadcast. This writer does not
 send transactions or release reservations.
 
 
+## Pay one recipient with automatic change on devnet
+
+Use a dedicated local devnet and synthetic funds. `pay-devnet` (built by
+`./nob wallet-write`) selects mature v1 coins with the same fee-aware policy
+as `preview`. It accepts one devnet Bech32m recipient and a fixed amount.
+Set a maximum fee in grains; dust change absorbed into the fee counts against
+that maximum.
+
+```sh
+build/scruple-c-wallet pay-devnet --wallet ./wallet.json \
+  --rpc 127.0.0.1:18332 --cookie ./devnet/.cookie \
+  --to "$DXSL_TO" --amount-grains 150000000 --fee-rate 3 --max-fee-grains 3000
+```
+
+The command excludes saved frozen or reserved inputs, pins a private local
+RPC credential and checks the chain tip before saving. The change key,
+complete signed transaction, and input reservations are saved in one durable
+wallet write before the one permitted submit. HD changes use the odd
+derivation chain; already used candidates are retained in the wallet and
+skipped for this payment. A failed or malformed address lookup does not
+permit allocation. With no dust-free change output, no change key is derived.
+
+Use `pending-status` below if a submit did not return an exact receipt.
+Like `send-devnet`, this command retains the reservation on any unconfirmed
+submission and never retries automatically. It does not implement batch
+sends, send-max, vault inputs, automatic reconciliation, or public-network sends.
+
 ## Send one explicit coin on devnet
 
 `send-devnet` is an intentionally limited command from `./nob wallet-write`.
