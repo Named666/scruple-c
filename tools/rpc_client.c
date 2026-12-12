@@ -30,7 +30,8 @@ static int failed(XslRpcCallResult result)
     return 1;
 }
 
-static int verify(const XslRpcClient *client, uint64_t height, const char *expected)
+static int verify(const XslRpcClient *client, const char *required_network,
+                  uint64_t height, const char *expected)
 {
     XslRpcAnswer answer;
     XslRpcCallResult status = xsl_rpc_client_read(client, XSL_RPC_READ_INFO, 0, NULL, 0, &answer);
@@ -38,11 +39,11 @@ static int verify(const XslRpcClient *client, uint64_t height, const char *expec
     static const char *const info_names[] = {"network"};
     XslJsonView f[2];
     char network[16];
-    int testnet = xsl_json_fields(answer.result, info_names, f, 1) &&
-                  text(f[0], network, sizeof network) && !strcmp(network, "testnet");
+    int correct_network = xsl_json_fields(answer.result, info_names, f, 1) &&
+                          text(f[0], network, sizeof network) && !strcmp(network, required_network);
     xsl_rpc_answer_free(&answer);
-    if (!testnet) {
-        fputs("Verification failed: observer is not on testnet.\n", stderr);
+    if (!correct_network) {
+        fprintf(stderr, "Verification failed: observer is not on %s.\n", required_network);
         return 1;
     }
     status = xsl_rpc_client_read(client, XSL_RPC_READ_BLOCK_HEIGHT, height, NULL, 0, &answer);
@@ -60,7 +61,8 @@ static int verify(const XslRpcClient *client, uint64_t height, const char *expec
         return 1;
     }
     for (char *p = hash; *p; ++p) if (*p >= 'A' && *p <= 'F') *p += 'a' - 'A';
-    printf("{\"network\":\"testnet\",\"height\":%" PRIu64 ",\"active_hash\":\"%s\"}\n", height, hash);
+    printf("{\"network\":\"%s\",\"height\":%" PRIu64 ",\"active_hash\":\"%s\"}\n",
+           required_network, height, hash);
     return fflush(stdout) ? 1 : 0;
 }
 
@@ -94,9 +96,10 @@ int main(int argc, char **argv)
     if (!strcmp(action, "info") && i == argc) method = XSL_RPC_READ_INFO;
     else if (!strcmp(action, "get-block") && argc - i == 1 && number(argv[i], &height))
         method = XSL_RPC_READ_BLOCK_HEIGHT;
-    else if (!strcmp(action, "verify-testnet-block") && argc - i == 2 &&
-             number(argv[i], &height) && height && xsl_rpc_client_hash(argv[i + 1]))
-        return verify(&client, height, argv[i + 1]);
+    else if ((!strcmp(action, "verify-testnet-block") || !strcmp(action, "verify-mainnet-block")) &&
+             argc - i == 2 && number(argv[i], &height) && height && xsl_rpc_client_hash(argv[i + 1]))
+        return verify(&client, !strcmp(action, "verify-mainnet-block") ? "mainnet" : "testnet",
+                      height, argv[i + 1]);
     else if (!strcmp(action, "seen-addresses") || !strcmp(action, "utxos")) {
         method = !strcmp(action, "utxos") ? XSL_RPC_READ_UTXOS : XSL_RPC_READ_SEEN;
         if (argc - i > 1000) goto usage;
@@ -115,7 +118,8 @@ int main(int argc, char **argv)
     return ok ? 0 : 1;
 usage:
     fputs("usage: scruple-c-rpc --rpc LOOPBACK:PORT [--cookie-file FILE] [--timeout-ms MS]\n"
-          "       info | get-block HEIGHT | verify-testnet-block HEIGHT HASH\n"
+          "       info | get-block HEIGHT\n"
+          "       verify-testnet-block HEIGHT HASH | verify-mainnet-block HEIGHT HASH\n"
           "       seen-addresses [HASH ...] | utxos [HASH ...]\n", stderr);
     return 2;
 }

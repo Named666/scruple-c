@@ -327,3 +327,21 @@ request may have reached the server but the receipt is missing or does not
 match, the result is **unconfirmed**, not rejected. Check that exact txid
 before any retry. The CLI remains read-only. A wallet caller still needs to
 bind the node to the intended network and reserve selected inputs safely.
+
+## Compare an active mainnet block
+
+The read-only native RPC client accepts `verify-mainnet-block HEIGHT HASH`.
+Choose a non-genesis height and obtain its active hash from a separately
+synchronized Rust mainnet node using that node's own loopback RPC and cookie.
+Then on the C node's host:
+
+```sh
+./nob rpc-client
+build/scruple-c-rpc --rpc 127.0.0.1:18332 --cookie-file ./c-mainnet/.cookie \
+  verify-mainnet-block "$HEIGHT" "$HASH"
+```
+
+The verifier checks the network and the block returned **by height**, not
+whether a matching header or a side-chain block exists. Use the actual
+ports and data directory, and keep both RPC listeners private. Matching one
+block does not by itself prove that the C node can stay synchronized or mine.
