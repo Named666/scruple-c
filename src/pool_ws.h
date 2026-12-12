@@ -4,7 +4,7 @@
 
 typedef struct XslPoolWs XslPoolWs;
 typedef enum {
-    XSL_WS_TEXT, XSL_WS_AGAIN, XSL_WS_CONTROL, XSL_WS_CLOSED, XSL_WS_LIMIT, XSL_WS_ERROR
+    XSL_WS_TEXT, XSL_WS_AGAIN, XSL_WS_PROGRESS, XSL_WS_CONTROL, XSL_WS_CLOSED, XSL_WS_LIMIT, XSL_WS_ERROR
 } XslPoolWsResult;
 
 /* Caller owns curl_global_init/cleanup. Each connection has a single owner.
@@ -15,7 +15,8 @@ void xsl_pool_ws_close(XslPoolWs *);
 /* Sends one nonempty text message, with a bounded write deadline. A failed
  * send is terminal for this connection: a partial frame may be on the wire. */
 int xsl_pool_ws_send(XslPoolWs *, const char *, size_t, long timeout_ms);
-/* Attempts one nonblocking read. TEXT borrows bytes until the next call;
- * binary messages are discarded without disturbing text reassembly. */
+/* Attempts one nonblocking read. Automatic pong writes are bounded to 500 ms. TEXT borrows bytes until the next call;
+ * PROGRESS means a chunk was consumed but no complete message is ready.
+ * AGAIN means no progress. Binary messages are discarded as control events. */
 XslPoolWsResult xsl_pool_ws_recv(XslPoolWs *, const unsigned char **, size_t *);
 #endif

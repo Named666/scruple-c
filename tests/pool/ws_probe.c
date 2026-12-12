@@ -30,6 +30,7 @@ int main(int argc, char **argv)
     for (uint64_t t = 0; t < 1500; ++t) {
         const unsigned char *text;
         XslPoolWsResult r = xsl_pool_ws_recv(ws, &text, &n);
+        if (r == XSL_WS_PROGRESS) continue;
         if (r == XSL_WS_AGAIN || r == XSL_WS_CONTROL) {
             if (r == XSL_WS_CONTROL) xsl_pool_session_received(s, t);
             nanosleep(&sleep_for, NULL);

@@ -18,6 +18,7 @@ int main(int argc, char **argv)
     bool parity = strcmp(task, "parity-probe") == 0;
     bool proof = strcmp(task, "proof-probe") == 0;
     bool pool_probe = strcmp(task, "pool-probe") == 0;
+    bool pool_mine = strcmp(task, "pool-mine") == 0;
     bool pool_ws = strcmp(task, "pool-ws-probe") == 0;
     bool pool_json = strcmp(task, "pool-json-probe") == 0;
     bool miner = strcmp(task, "mine") == 0;
@@ -63,12 +64,12 @@ int main(int argc, char **argv)
     const char *rx_include = getenv("RANDOMX_INCLUDE_DIR");
     const char *rx_library = getenv("RANDOMX_LIBRARY");
     const char *cxx = getenv("CXX");
-    if ((proof || pool_probe || miner || headers || solo || store) && (!rx_include || !rx_library)) {
+    if ((proof || pool_probe || pool_mine || miner || headers || solo || store) && (!rx_include || !rx_library)) {
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !pool_probe && !pool_json && !pool_ws && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_quote && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
-        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|pool-probe|pool-json-probe|pool-ws-probe|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-quote-probe|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
+    if (argc > 2 || (!test && !parity && !proof && !pool_probe && !pool_json && !pool_ws && !pool_mine && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_quote && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
+        nob_log(NOB_ERROR, "usage: %s [build|test|sanitize|parity-probe|proof-probe|pool-probe|pool-json-probe|pool-ws-probe|pool-mine|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-quote-probe|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
         return 2;
     }
     if (!nob_mkdir_if_not_exists("build")) return 1;
@@ -176,15 +177,35 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
-    if (pool_ws) {
+    if (pool_ws || pool_mine) {
         const char *include = getenv("CURL_INCLUDE_DIR");
         const char *lib = getenv("CURL_LIBRARY");
-        nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
-                       "-Wextra", "-Werror", "-Isrc");
-        if (include && *include) nob_cmd_append(&cmd, "-I", include);
-        nob_cmd_append(&cmd, "tests/pool/ws_probe.c", "src/pool_ws.c", "src/pool_session.c",
-                       "src/pool_json.c", "src/rpc_json.c", "build/libscruple.a",
-                       lib && *lib ? lib : "-lcurl", "-o", "build/pool-ws-probe");
+        if (pool_mine) {
+            const char *pool_src[] = {"tools/pool_mine.c", "src/pool_workers.c", "src/pool_ws.c",
+                                     "src/pool_session.c", "src/pool_json.c", "src/rpc_json.c"};
+            const char *pool_obj[] = {"build/pool-main.o", "build/pool-workers.o", "build/pool-ws.o",
+                                     "build/pool-session.o", "build/pool-json.o", "build/pool-rpc-json.o"};
+            for (size_t i = 0; i < sizeof pool_src / sizeof pool_src[0]; ++i) {
+                nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                               "-Wall", "-Wextra", "-Werror", "-O2", "-pthread", "-Isrc",
+                               "-I", rx_include);
+                if (include && *include) nob_cmd_append(&cmd, "-I", include);
+                nob_cmd_append(&cmd, "-c", pool_src[i], "-o", pool_obj[i]);
+                if (!nob_cmd_run(&cmd)) return 1;
+            }
+            nob_cmd_append(&cmd, cxx && *cxx ? cxx : "c++", "-pthread");
+            for (size_t i = 0; i < sizeof pool_obj / sizeof pool_obj[0]; ++i)
+                nob_cmd_append(&cmd, pool_obj[i]);
+            nob_cmd_append(&cmd, "build/libscruple.a", rx_library, lib && *lib ? lib : "-lcurl",
+                           "-o", "build/scruple-c-pool-mine");
+        } else {
+            nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                           "-Wextra", "-Werror", "-Isrc");
+            if (include && *include) nob_cmd_append(&cmd, "-I", include);
+            nob_cmd_append(&cmd, "tests/pool/ws_probe.c", "src/pool_ws.c", "src/pool_session.c",
+                           "src/pool_json.c", "src/rpc_json.c", "build/libscruple.a",
+                           lib && *lib ? lib : "-lcurl", "-o", "build/pool-ws-probe");
+        }
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     if (pool_json) {
