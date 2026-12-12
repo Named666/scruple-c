@@ -75,5 +75,5 @@ oracle stays reproducible while these are enumerated and tested separately.
 5. Maintain public testnet and current-upstream hardening as separate release
    gates. No public readiness claim based on isolated fixtures.
 
-See [detailed implementation parity](PARITY.md), [mining and testnet gates](MINING.md),
+See the [upstream test inventory](PARITY-TEST-INVENTORY.md), [detailed implementation parity](PARITY.md), [mining and testnet gates](MINING.md),
 and the [GUI checklist](../gui/PARITY.md).
