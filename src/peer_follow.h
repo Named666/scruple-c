@@ -20,9 +20,10 @@ int xsl_follow_community(const XslFollowLink *);
  * Only an eligible oldest idle seed may ask to retire itself. */
 int xsl_follow_seed_due(XslFollowLink *, int64_t now, int idle);
 int xsl_follow_seed_retire(XslFollowLink *, int64_t now);
+/* Operator seeds are the first operator_seed_count entries; other answers must be public. */
 XslFollow *xsl_follow_start(const XslFollowPeer *explicit_peers, size_t explicit_count,
                            const XslFollowPeer *saved_peers, size_t saved_count,
-                           const XslFollowPeer *seeds, size_t seed_count,
+                           const XslFollowPeer *seeds, size_t seed_count, size_t operator_seed_count,
                            XslFollowSession, void *context);
 /* Add a discovered endpoint only if a diverse outbound slot is available.
  * Returns nonzero for an existing or newly scheduled endpoint. */

@@ -3,6 +3,7 @@
 #endif
 
 #include "peer_sync.h"
+#include "peer_address_scope.h"
 #include "p2p_wire.h"
 
 #include <arpa/inet.h>
@@ -121,29 +122,7 @@ static int loopback(const char *host)
 int xsl_peer_gossip_scope(const XslNumericPeer *target, const XslNumericPeer *source)
 {
     if (strtoul(target->port, NULL, 10) < 1024 || !source->host[0]) return 0;
-    if (loopback(source->host)) return 1;
-    struct in_addr v4;
-    if (inet_pton(AF_INET, target->host, &v4) == 1) {
-        uint32_t ip = ntohl(v4.s_addr);
-        unsigned a = ip >> 24, b = (ip >> 16) & 255U;
-        return a != 0 && a != 10 && a != 127 && a < 224 &&
-               !(a == 172 && b >= 16 && b <= 31) && !(a == 192 && b == 168) &&
-               !(a == 169 && b == 254) && !(a == 100 && b >= 64 && b <= 127) &&
-               !(a == 198 && (b == 18 || b == 19));
-    }
-    struct in6_addr v6;
-    if (inet_pton(AF_INET6, target->host, &v6) != 1 ||
-        IN6_IS_ADDR_LOOPBACK(&v6) || IN6_IS_ADDR_UNSPECIFIED(&v6) ||
-        IN6_IS_ADDR_MULTICAST(&v6)) return 0;
-    static const uint8_t discard[8] = {1, 0, 0, 0, 0, 0, 0, 0};
-    static const uint8_t bench[6] = {0x20, 1, 0, 2, 0, 0};
-    static const uint8_t siit[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0};
-    static const uint8_t translation[6] = {0, 0x64, 0xff, 0x9b, 0, 1};
-    const uint8_t *b = v6.s6_addr;
-    return (b[0] & 0xfeU) != 0xfc &&
-           !(b[0] == 0xfe && (b[1] & 0xc0U) >= 0x80) &&
-           memcmp(b, discard, sizeof discard) && memcmp(b, bench, sizeof bench) &&
-           memcmp(b, siit, sizeof siit) && memcmp(b, translation, sizeof translation);
+    return loopback(source->host) || xsl_peer_public_ip(target->host);
 }
 
 static int64_t now_ms(void)

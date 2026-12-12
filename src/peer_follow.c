@@ -3,6 +3,7 @@
 #endif
 
 #include "peer_follow.h"
+#include "peer_address_scope.h"
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -25,7 +26,7 @@ typedef struct XslFollowLink {
 
 struct XslFollow {
     Connection peers[XSL_FOLLOW_MAX];
-    size_t started, seed_count, community_online;
+    size_t started, seed_count, operator_seed_count, community_online;
     int defer_seed;
     int64_t next_retire_ms, verified_until;
     XslFollowPeer verified;
@@ -416,7 +417,7 @@ typedef struct {
     size_t count;
 } SeedAnswers;
 
-static SeedAnswers resolve_seed(const XslFollowPeer *seed)
+static SeedAnswers resolve_seed(const XslFollowPeer *seed, int require_public)
 {
     SeedAnswers answers = {0};
     struct addrinfo hints = {0}, *list = NULL;
@@ -426,7 +427,8 @@ static SeedAnswers resolve_seed(const XslFollowPeer *seed)
     if (getaddrinfo(seed->host, seed->port, &hints, &list) != 0) return answers;
     for (const struct addrinfo *a = list; a && answers.count < SEED_ANSWER_MAX; a = a->ai_next) {
         XslFollowPeer peer;
-        if (!numeric_endpoint(a->ai_addr, &peer)) continue;
+        if (!numeric_endpoint(a->ai_addr, &peer) ||
+            (require_public && !xsl_peer_public_ip(peer.host))) continue;
         size_t i = 0;
         while (i < answers.count && !same_peer(&peer, &answers.addresses[i])) ++i;
         if (i == answers.count) answers.addresses[answers.count++] = peer;
@@ -471,7 +473,7 @@ static void *bootstrap(void *opaque)
         SeedAnswers answers[XSL_FOLLOW_SEEDS_MAX];
         for (size_t i = 0; i < m->seed_count && !m->stop; ++i) {
             pthread_mutex_unlock(&m->lock);
-            answers[i] = resolve_seed(&m->seeds[i]);
+            answers[i] = resolve_seed(&m->seeds[i], i >= m->operator_seed_count);
             pthread_mutex_lock(&m->lock);
         }
         if (m->stop) break;
@@ -486,16 +488,18 @@ done:
 
 XslFollow *xsl_follow_start(const XslFollowPeer *peers, size_t count,
                            const XslFollowPeer *saved, size_t saved_count,
-                           const XslFollowPeer *seeds, size_t seed_count,
+                           const XslFollowPeer *seeds, size_t seed_count, size_t operator_seed_count,
                            XslFollowSession session, void *context)
 {
     if (!session || count > XSL_FOLLOW_MAX || seed_count > XSL_FOLLOW_SEEDS_MAX ||
+        operator_seed_count > seed_count ||
         (count && !peers) || (saved_count && !saved) || (seed_count && !seeds)) return NULL;
     XslFollow *m = calloc(1, sizeof *m);
     if (!m) return NULL;
     m->session = session;
     m->context = context;
     m->seed_count = seed_count;
+    m->operator_seed_count = operator_seed_count;
     if (seed_count) memcpy(m->seeds, seeds, seed_count * sizeof *seeds);
     if (pthread_mutex_init(&m->lock, NULL) != 0) goto fail;
     pthread_condattr_t attr;
