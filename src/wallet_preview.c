@@ -1,4 +1,4 @@
-#include "wallet_preview.h"
+#include "wallet_payment_internal.h"
 #include "wallet_document.h"
 #include "wallet_rpc_coin.h"
 #include "network_internal.h"
@@ -9,7 +9,6 @@
 enum { MAX_KEYS = 8192, HASH_BATCH = 1000, MAX_ROWS = 250000 };
 typedef struct { XslOutPoint *points; size_t count, cap; } Locks;
 typedef struct { XslUtxo *coins; size_t count, cap, received; } Coins;
-typedef struct { XslHash id; uint64_t height; } Tip;
 
 static int hash_order(const void *a, const void *b) { return memcmp(a, b, XSL_HASH_SIZE); }
 static int point_order(const void *a, const void *b) { return xsl_wallet_rpc_point_order(a, b); }
@@ -70,11 +69,12 @@ static XslPreviewStatus load_public(XslJsonView payload, XslHash *keys, size_t *
     return XSL_PREVIEW_OK;
 }
 
-static XslPreviewStatus read_tip(const XslRpcPin *pin, XslNetwork network, Tip *tip,
+XslPreviewStatus xsl_wallet_read_tip(const XslRpcPin *pin, XslNetwork network, XslWalletTip *tip,
                                   XslRpcCallResult *error)
 {
     static const char *const names[] = {"height", "tip_hash", "network"};
     static const char *const network_names[] = {"mainnet", "testnet", "devnet"};
+    if ((unsigned)network > XSL_DEVNET) return XSL_PREVIEW_INVALID;
     XslRpcAnswer answer;
     *error = xsl_rpc_pinned_read(pin, XSL_RPC_READ_INFO, 0, NULL, 0, &answer);
     if (*error != XSL_RPC_CALL_OK) return XSL_PREVIEW_RPC;
@@ -121,7 +121,7 @@ static XslPreviewStatus append_coins(XslJsonView result, Coins *set, const Locks
     return next == 0 ? XSL_PREVIEW_OK : XSL_PREVIEW_RESPONSE;
 }
 
-static XslPreviewStatus fetch(const XslRpcPin *pin, XslHash *keys, size_t count, const Tip *tip,
+static XslPreviewStatus fetch(const XslRpcPin *pin, XslHash *keys, size_t count, const XslWalletTip *tip,
                               unsigned maturity, const Locks *locks, Coins *coins,
                               XslRpcCallResult *error)
 {
@@ -155,43 +155,29 @@ static XslPreviewStatus fetch(const XslRpcPin *pin, XslHash *keys, size_t count,
     return XSL_PREVIEW_OK;
 }
 
-XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase password, void *ctx,
-                                   const XslRpcClient *rpc, XslNetwork network, const char *recipient,
-                                   const uint64_t *amount, uint64_t rate, uint64_t floor,
-                                   XslWalletPreview *out)
+XslPreviewStatus xsl_wallet_select_live(XslJsonView payload, const XslRpcPin *pin,
+                                        XslNetwork network, uint8_t version, const uint64_t *amount,
+                                        uint64_t rate, uint64_t floor, XslWalletPreview *out)
 {
-    XslHash recipient_hash;
-    uint8_t version;
-    int recipient_network;
     const XslNetworkParams *params = xsl_network_params(network);
-    if (!out || !path || !params || !recipient ||
-        !xsl_address_parse(recipient, &recipient_network, &version, recipient_hash) ||
-        recipient_network != (int)network) return XSL_PREVIEW_INVALID;
-    *out = (XslWalletPreview){0};
-    XslWalletDocument doc;
-    out->wallet = xsl_wallet_document_load(path, 0, password, ctx, &doc);
-    if (out->wallet != XSL_WALLET_VIEW_OK) return XSL_PREVIEW_WALLET;
+    if (!params) return XSL_PREVIEW_INVALID;
     XslHash *keys = malloc(MAX_KEYS * sizeof *keys);
     size_t count = 0;
     Locks locks = {0};
     Coins coins = {0};
-    XslRpcPin *pin = NULL;
-    XslPreviewStatus r = keys ? load_public(doc.payload, keys, &count, &locks) : XSL_PREVIEW_LIMIT;
-    xsl_wallet_document_wipe(&doc);
+    XslPreviewStatus r = keys ? load_public(payload, keys, &count, &locks) : XSL_PREVIEW_LIMIT;
     if (r != XSL_PREVIEW_OK) goto done;
     if (!count) {
         out->selection = XSL_WALLET_QUOTE_INSUFFICIENT;
         r = XSL_PREVIEW_QUOTE;
         goto done;
     }
-    out->rpc = xsl_rpc_pin(rpc, &pin);
-    if (out->rpc != XSL_RPC_CALL_OK) { r = XSL_PREVIEW_RPC; goto done; }
-    Tip first, last;
-    r = read_tip(pin, network, &first, &out->rpc);
+    XslWalletTip first, last;
+    r = xsl_wallet_read_tip(pin, network, &first, &out->rpc);
     if (r != XSL_PREVIEW_OK) goto done;
     r = fetch(pin, keys, count, &first, params->coinbase_maturity, &locks, &coins, &out->rpc);
     if (r != XSL_PREVIEW_OK) goto done;
-    r = read_tip(pin, network, &last, &out->rpc);
+    r = xsl_wallet_read_tip(pin, network, &last, &out->rpc);
     if (r != XSL_PREVIEW_OK) goto done;
     if (first.height != last.height || hash_order(first.id, last.id)) { r = XSL_PREVIEW_CHAIN; goto done; }
     size_t picked[XSL_MAX_TX_IO];
@@ -203,9 +189,33 @@ XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase passwo
     out->height = first.height;
     memcpy(out->tip, first.id, XSL_HASH_SIZE);
 done:
-    xsl_rpc_unpin(pin);
     free(coins.coins);
     free(locks.points);
     free(keys);
+    return r;
+}
+
+XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase password, void *ctx,
+                                   const XslRpcClient *rpc, XslNetwork network, const char *recipient,
+                                   const uint64_t *amount, uint64_t rate, uint64_t floor,
+                                   XslWalletPreview *out)
+{
+    XslHash recipient_hash;
+    uint8_t version;
+    int recipient_network;
+    if (!out || !path || !xsl_network_params(network) || !recipient ||
+        !xsl_address_parse(recipient, &recipient_network, &version, recipient_hash) ||
+        recipient_network != (int)network) return XSL_PREVIEW_INVALID;
+    *out = (XslWalletPreview){0};
+    XslWalletDocument doc;
+    out->wallet = xsl_wallet_document_load(path, 0, password, ctx, &doc);
+    if (out->wallet != XSL_WALLET_VIEW_OK) return XSL_PREVIEW_WALLET;
+    XslRpcPin *pin = NULL;
+    out->rpc = xsl_rpc_pin(rpc, &pin);
+    XslPreviewStatus r = out->rpc == XSL_RPC_CALL_OK
+        ? xsl_wallet_select_live(doc.payload, pin, network, version, amount, rate, floor, out)
+        : XSL_PREVIEW_RPC;
+    xsl_rpc_unpin(pin);
+    xsl_wallet_document_wipe(&doc);
     return r;
 }
