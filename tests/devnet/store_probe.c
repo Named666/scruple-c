@@ -93,7 +93,7 @@ static int eligibility(const char *path)
     return 0;
 }
 
-static int retention(const char *path)
+static int retention(const char *path, int keep_tip)
 {
     XslStore *store, *other;
     assert(xsl_store_open(path, XSL_DEVNET, &store) == XSL_STORE_OK);
@@ -152,6 +152,8 @@ static int retention(const char *path)
     assert(xsl_store_tip(store, &parent) && !memcmp(parent.id, blocks[4].id, 32));
     xsl_store_close(other);
     xsl_store_close(store);
+
+    if (keep_tip) return 0;
 
     assert(xsl_store_open(path, XSL_DEVNET, &store) == XSL_STORE_OK);
     assert(xsl_store_prune_configure(store, 0) == XSL_STORE_OK);
@@ -245,10 +247,18 @@ int main(int argc, char **argv)
     if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "eligibility"))
         return eligibility(argv[1]);
     if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "retention"))
-        return retention(argv[1]);
+        return retention(argv[1], 0);
+    if (argc == 4 && net == XSL_DEVNET && !strcmp(argv[3], "retained-chain"))
+        return retention(argv[1], 1);
     XslStore *s = NULL;
     XslStoreStatus status = xsl_store_open(argv[1], net, &s);
     if (status != XSL_STORE_OK) { fprintf(stderr, "open %d\n", (int)status); return 1; }
+    if (argc == 4 && !strcmp(argv[3], "check-retained")) {
+        XslStoreStatus checked = xsl_store_check_retained_active(s);
+        xsl_store_close(s);
+        fprintf(stderr, "retained active %d\n", (int)checked);
+        return checked == XSL_STORE_OK ? 0 : 1;
+    }
     if (net == XSL_DEVNET && !strcmp(argv[3], "template")) {
         int result = template_fixture(s, argc == 5 ? argv[4] : NULL);
         xsl_store_close(s);

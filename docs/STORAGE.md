@@ -134,3 +134,28 @@ cargo build --manifest-path upstream/Cargo.toml --locked --release -p scruple --
 python3 tests/p2p/prune_rpc_roundtrip.py upstream/target/release/scruple \
   build/scruple-c-node build/scruple-c-sync upstream/target/release/examples/c_prune_fixture
 ```
+
+### Retained active state at startup
+
+Before opening network services, the C daemon checks one committed chain
+snapshot. It verifies active header identities, parent links and cumulative
+work from genesis to tip, even where old bodies have been pruned. It also
+requires nonempty, size-bounded bodies at retained heights. This detects
+inconsistent database indexes; it does not replay RandomX or recalculate
+block commitments. A legitimate pruning tombstone below the floor is not
+a missing body. The check runs once per daemon startup, not for each
+database handle. The store does check its independently recorded active tip
+(height and hash) on every open, analogous to the Rust chain-tip metadata.
+Schema 10 seeds the marker only after inspecting retained state during migration.
+Extensions, disconnects, and reorgs update it in the same SQLite transaction
+as the UTXO and active-height indexes. This detects a lost active suffix even
+when the surviving rows still form a valid prefix. It cannot reconstruct a
+coherently truncated legacy database without an independent trusted tip.
+An incomplete retained chain stops startup without attempting
+automatic repair. Check the datadir, recover from a known-good backup,
+or resync using a separate datadir.
+
+This is the C SQLite counterpart to the current Rust requirement that
+missing bodies in unpruned history cannot be silently accepted while
+reconciling storage. C retains headers and bodies in one row; its gate
+does not imply a port of every Rust redb consistency test.
