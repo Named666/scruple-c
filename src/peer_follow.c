@@ -93,6 +93,7 @@ static int duplicate_socket(const XslFollow *m, int fd)
 
 enum { SEED_GRACE_SECONDS = 12, SEED_COMMUNITY_MIN = 4,
        SEED_MIN_AGE_MS = 20000, SEED_RETIRE_PERIOD_MS = 5000,
+       SEED_RECONNECT_SECONDS = 45,
        VERIFIED_FRESH_MS = 60000 };
 
 typedef struct { unsigned char prefix[4]; size_t bytes; } Subnet;
@@ -294,12 +295,22 @@ static void *follow(void *arg)
             failures = 0;
             continue;
         }
-        if (negotiated) failures = 0;
-        if (failures < 5) ++failures;
-        int delay = 15 << failures; /* Scruple Rust failed-dial schedule: 30–480s. */
-        if (failures == 1)
-            fprintf(stderr, "Sync peer %s port %s %s; retrying in %d seconds.\n",
-                    host, port, negotiated ? "disconnected" : "unavailable", delay);
+        int delay;
+        if (negotiated && p->dns_seed) {
+            /* A seed can rotate a healthy session out. Rust does not treat
+             * this as a failed handshake and waits one seed peer TTL. */
+            failures = 0;
+            delay = SEED_RECONNECT_SECONDS;
+            fprintf(stderr, "DNS seed %s port %s disconnected; cooling down for %d seconds.\n",
+                    host, port, delay);
+        } else {
+            if (negotiated) failures = 0;
+            if (failures < 5) ++failures;
+            delay = 15 << failures; /* Scruple Rust failed-dial schedule: 30–480s. */
+            if (failures == 1)
+                fprintf(stderr, "Sync peer %s port %s %s; retrying in %d seconds.\n",
+                        host, port, negotiated ? "disconnected" : "unavailable", delay);
+        }
         struct timespec until;
         if (clock_gettime(CLOCK_MONOTONIC, &until) != 0) break;
         until.tv_sec += delay;
