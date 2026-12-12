@@ -5,13 +5,14 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #define PASS "native-wallet-fixture-only"
 int main(int argc, char **argv)
 {
-    assert(argc == 3 || argc == 5);
+    assert(argc == 3 || argc == 5 || argc == 7);
     XslWalletReceive first, current;
     int encrypted;
     if (!strcmp(argv[1], "create")) {
@@ -40,6 +41,27 @@ int main(int argc, char **argv)
         xsl_wallet_crypto_wipe(words, sizeof words);
         assert(scruple_gui_wallet_open(argv[2], PASS, &current, &encrypted) == XSL_WALLET_VIEW_OK);
         assert(current.index == 38 && encrypted && current.address[0]);
+    } else if (!strcmp(argv[1], "desktop-stale")) {
+        assert(argc == 5);
+        XslRpcClient rpc = {argv[3], argv[4], 2000};
+        XslWalletBalance b;
+        assert(scruple_gui_wallet_balance(argv[2], PASS, &rpc, &b) == XSL_WALLET_BALANCE_STALE);
+        assert(!b.spendable && !b.frozen && !b.pending && !b.immature);
+        return 0;
+    } else if (!strcmp(argv[1], "desktop-balance")) {
+        assert(argc == 7);
+        XslRpcClient rpc = {argv[3], argv[4], 2000};
+        uint64_t expected_height = (uint64_t)strtoull(argv[5], NULL, 10);
+        uint64_t spend = (uint64_t)strtoull(argv[6], NULL, 10);
+        XslWalletBalance b;
+        assert(scruple_gui_wallet_balance(argv[2], "wrong", &rpc, &b) == XSL_WALLET_BALANCE_LOAD);
+        assert(b.wallet_error == XSL_WALLET_VIEW_AUTH);
+        assert(scruple_gui_wallet_balance(argv[2], PASS, &rpc, &b) == XSL_WALLET_BALANCE_OK);
+        assert(b.height == expected_height);
+        assert(b.output_count == (b.height ? 1 : 0));
+        assert(b.spendable == spend && b.frozen == 0 && b.pending == 0);
+        assert(b.immature == (b.height == 1 ? UINT64_C(100000000) : 0));
+        return 0;
     } else if (!strcmp(argv[1], "rescan") || !strcmp(argv[1], "funded-rescan")) {
         assert(argc == 5);
         XslRpcClient rpc = {argv[3], argv[4], 2000};

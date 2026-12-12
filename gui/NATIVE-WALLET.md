@@ -22,3 +22,11 @@ long-lived exclusive lock, backup review/export, existing-file migration,
 BYOE, network-specific receive QR, balance and history, freeze/coin control,
 send/receipt/reconciliation, and multisig. No WSL or public network test is
 part of these checks.
+
+The desktop Balance action reports confirmed, owned outputs from one observed
+local tip. It mirrors the official GUI's mature-only frozen bucket and lists
+locally reserved inputs separately. It does not include the official GUI's
+unconfirmed incoming, mempool-only spent, or ledger-history views. Private
+funded devnets test tip 0 (empty), tip 1 (one immature reward), and tip 2
+(the same reward becomes spendable). A same-height reorg fixture tests that
+a mixed-tip result is discarded and that the cookie is pinned across reads.

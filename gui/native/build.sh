@@ -78,7 +78,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     argon_define=
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then argon_define=-DXSL_WALLET_USE_LIBARGON2; fi
     for unit in gui/native/wallet.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
-        src/wallet_scan.c src/wallet_rescan.c src/wallet_rpc_coin.c \
+        src/wallet_scan.c src/wallet_rescan.c src/wallet_rpc_coin.c src/wallet_balance.c \
         src/wallet_update.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \
         vendor/utf8proc/utf8proc.c; do
         obj="$stage/wallet-$(basename "$unit" .c).o"

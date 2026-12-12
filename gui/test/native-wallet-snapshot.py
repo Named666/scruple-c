@@ -1,0 +1,59 @@
+"""A private synthetic node changes tip and rotates its cookie mid-read."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+
+with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
+    root = Path(temp)
+    wallet = root / "wallet.json"
+    cookie = root / ".cookie"
+    original_token = "8" * 64
+    cookie.touch(mode=0o600)
+    cookie.write_text(original_token)
+    binary = str(Path(sys.argv[1]).resolve())
+    subprocess.run([binary, "create", wallet], stdout=subprocess.DEVNULL, check=True, timeout=45)
+    original_wallet = wallet.read_bytes()
+    seen = []
+
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            assert self.headers["X-Scruple-Cookie"] == original_token
+            q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(q["method"])
+            if len(seen) == 1:
+                assert q["method"] == "info"
+                data = {"height": 2, "tip_hash": "1" * 64}
+                cookie.write_text("9" * 64)
+            elif len(seen) == 2:
+                assert q["method"] == "utxos" and len(q["params"]["addr_hashes"]) == 2
+                data = []
+            else:
+                assert q["method"] == "info"
+                data = {"height": 2, "tip_hash": "2" * 64}  # Same-height reorg.
+            body = json.dumps({"ok": True, "result": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with HTTPServer(("127.0.0.1", 0), Fixture) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            subprocess.run([binary, "desktop-stale", wallet, f"127.0.0.1:{server.server_port}", cookie],
+                           check=True, timeout=30)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert seen == ["info", "utxos", "info"]
+    assert wallet.read_bytes() == original_wallet
+print("Desktop balance refuses a mixed tip and never reloads a rotated cookie.")
