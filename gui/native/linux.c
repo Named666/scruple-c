@@ -360,6 +360,9 @@ int main(int argc, char **argv)
         scruple_gui_configure(node.endpoint, node.cookie);
     } else scruple_gui_configure(argv[2], argv[3]);
 
+#ifdef SCRUPLE_GUI_WALLET
+    scruple_gui_wallet_rpc(managed ? node.endpoint : argv[2], managed ? node.cookie : argv[3]);
+#endif
     ipc_init(app.view);
     plug_init(app.view);
     ipc_register_platform_response_fns(responding_id, NULL);
@@ -390,6 +393,9 @@ int main(int argc, char **argv)
     gtk_main();
     remove_signal(on_term);
     remove_signal(on_int);
+#ifdef SCRUPLE_GUI_WALLET
+    scruple_gui_wallet_drain();
+#endif
     int stopped = scruple_devnet_stop(&node);
     if (!stopped) g_printerr("Could not stop the owned devnet process.\n");
 #ifdef SCRUPLE_GUI_SMOKE

@@ -115,10 +115,13 @@ receive index 0. Write the words down offline when prompted. **Open wallet**
 opens an existing private file (mode 0600); **New receive address** writes the
 next receive address back to that file. The UI prompts again for a passphrase
 on each operation; it does not keep a decrypted wallet open in memory. These
-controls are native GTK, not WebView IPC. The browser preview cannot create,
+controls are native GTK, not WebView IPC. **Recover wallet** restores from
+BIP-39 words with the official 20-address gap, then scans the attached local
+node. **Rescan wallet** retries independently if the node is unavailable. A
+scan is a view of that node's current tip, not proof that it is synchronized. The browser preview cannot create,
 open, or modify a wallet.
 
 The toolbar is not yet the full official Wallet view. Its address display is
-legacy notation. Wallet discovery, recovery/import, BYOE, balance/history,
+legacy notation. Wallet discovery, wallet-file migration, BYOE, balance/history,
 network-specific receive formatting/QR, persistent writer lock while a wallet
 is selected, and sending are still open.
