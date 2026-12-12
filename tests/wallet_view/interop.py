@@ -55,6 +55,21 @@ def test(c, rust, root):
     damaged.write_text(json.dumps(blob))
     reject("pubkey", damaged, use_env=locked)
 
+    repeated = root / "duplicate-hd.json"
+    envelope = json.loads(plain.read_bytes())
+    envelope["wallet"]["keys"].append(envelope["wallet"]["keys"][0])
+    repeated.write_text(json.dumps(envelope))
+    before = repeated.read_bytes()
+    # Older Rust builds did not impose this validation on all CLI loads.
+    version = sp.check_output([rust[0], "--version"], timeout=5).strip()
+    if version != b"scruple 0.0.6":
+        expected = call(rust, "list", repeated)
+        assert expected.returncode != 0 and not expected.stdout
+        assert b"duplicate HD derivation index" in expected.stderr
+    for action in ("list", "pubkey", "balance"):
+        reject(action, repeated)
+    assert repeated.read_bytes() == before
+
     wallet = json.loads(plain.read_bytes())["wallet"]
     wallet.pop("master_seed_hex", None)
     wallet.pop("mnemonic_entropy_hex", None)
