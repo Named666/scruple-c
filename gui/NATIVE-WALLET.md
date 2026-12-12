@@ -30,3 +30,11 @@ unconfirmed incoming, mempool-only spent, or ledger-history views. Private
 funded devnets test tip 0 (empty), tip 1 (one immature reward), and tip 2
 (the same reward becomes spendable). A same-height reorg fixture tests that
 a mixed-tip result is discarded and that the cookie is pinned across reads.
+
+**Payment preview** is a read-only estimate at the minimum relay rate with
+a checked network-specific address, an exact decimal XSL amount, or explicit
+Send Max. The private devnet fixture verifies that an immature reward cannot
+be selected, then checks the mature reward's size, fee, recipient amount and
+change against the v0.0.7 quote oracle. The wallet file is unchanged. This
+does not sign, reserve coins, broadcast, or implement the official wallet's
+fee presets, coin control, or send workflow.

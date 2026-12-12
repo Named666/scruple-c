@@ -195,10 +195,10 @@ done:
     return r;
 }
 
-XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase password, void *ctx,
+static XslPreviewStatus preview(const char *path, XslWalletPassphrase password, void *ctx,
                                    const XslRpcClient *rpc, XslNetwork network, const char *recipient,
                                    const uint64_t *amount, uint64_t rate, uint64_t floor,
-                                   XslWalletPreview *out)
+                                   XslWalletPreview *out, int private_only)
 {
     XslHash recipient_hash;
     uint8_t version;
@@ -208,7 +208,7 @@ XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase passwo
         recipient_network != (int)network) return XSL_PREVIEW_INVALID;
     *out = (XslWalletPreview){0};
     XslWalletDocument doc;
-    out->wallet = xsl_wallet_document_load(path, 0, password, ctx, &doc);
+    out->wallet = xsl_wallet_document_load(path, private_only, password, ctx, &doc);
     if (out->wallet != XSL_WALLET_VIEW_OK) return XSL_PREVIEW_WALLET;
     XslRpcPin *pin = NULL;
     out->rpc = xsl_rpc_pin(rpc, &pin);
@@ -218,4 +218,21 @@ XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase passwo
     xsl_rpc_unpin(pin);
     xsl_wallet_document_wipe(&doc);
     return r;
+}
+
+
+XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase password, void *ctx,
+                                   const XslRpcClient *rpc, XslNetwork network, const char *recipient,
+                                   const uint64_t *amount, uint64_t rate, uint64_t floor,
+                                   XslWalletPreview *out)
+{
+    return preview(path, password, ctx, rpc, network, recipient, amount, rate, floor, out, 0);
+}
+
+XslPreviewStatus xsl_wallet_preview_private(const char *path, XslWalletPassphrase password, void *ctx,
+                                           const XslRpcClient *rpc, XslNetwork network, const char *recipient,
+                                           const uint64_t *amount, uint64_t rate, uint64_t floor,
+                                           XslWalletPreview *out)
+{
+    return preview(path, password, ctx, rpc, network, recipient, amount, rate, floor, out, 1);
 }

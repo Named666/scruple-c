@@ -3,6 +3,7 @@
 #include "wallet_document.h"
 
 #include <openssl/rand.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *passphrase(void *ctx)
@@ -92,4 +93,52 @@ XslWalletBalanceResult scruple_gui_wallet_balance(const char *path, const char *
     const XslRpcClient *rpc, XslWalletBalance *balance)
 {
     return xsl_wallet_balance_desktop(path, passphrase, &password, rpc, balance);
+}
+
+
+static int parse_xsl(const char *s, uint64_t *grains)
+{
+    const uint64_t unit = UINT64_C(100000000);
+    uint64_t whole = 0, fraction = 0, place = unit;
+    if (*s < '0' || *s > '9') return 0;
+    do {
+        unsigned digit = (unsigned)(*s++ - '0');
+        if (whole > (UINT64_MAX - digit) / 10) return 0;
+        whole = whole * 10 + digit;
+    } while (*s >= '0' && *s <= '9');
+    if (*s == '.') {
+        ++s;
+        if (*s < '0' || *s > '9') return 0;
+        while (*s >= '0' && *s <= '9') {
+            if (place == 1) return 0;
+            fraction += (place /= 10) * (unsigned)(*s++ - '0');
+        }
+    }
+    if (*s || whole > (UINT64_MAX - fraction) / unit) return 0;
+    *grains = whole * unit + fraction;
+    return *grains != 0;
+}
+
+XslPreviewStatus scruple_gui_wallet_payment_preview(const char *path, const char *password,
+    const XslRpcClient *rpc, const char *recipient, const char *amount_xsl, ScruplePaymentPreview *out)
+{
+    int network;
+    uint8_t version;
+    uint64_t amount;
+    XslHash address;
+    *out = (ScruplePaymentPreview){0};
+    if (!recipient || !xsl_address_parse(recipient, &network, &version, address) || network < 0 ||
+        (amount_xsl && !parse_xsl(amount_xsl, &amount))) return XSL_PREVIEW_INVALID;
+    XslWalletPreview *full = calloc(1, sizeof *full);
+    if (!full) return XSL_PREVIEW_LIMIT;
+    XslPreviewStatus status = xsl_wallet_preview_private(path, passphrase, &password, rpc,
+        (XslNetwork)network, recipient, amount_xsl ? &amount : NULL, 0, 0, full);
+    out->selection = full->selection;
+    if (status == XSL_PREVIEW_OK) {
+        out->quote = full->quote;
+        out->height = full->height;
+        out->network = (XslNetwork)network;
+    }
+    free(full);
+    return status;
 }

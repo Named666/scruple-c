@@ -45,10 +45,16 @@ if [ "${SCRUPLE_GUI_TEST_RESCAN:-0}" = 1 ]; then
             "127.0.0.1:$port" "$temp/node/.cookie" >/dev/null
         build/gui-native/native-wallet-test desktop-balance "$temp/synthetic-wallet.json" \
             "127.0.0.1:$port" "$temp/node/.cookie" 1 0
+        build/gui-native/native-wallet-test payment-preview "$temp/synthetic-wallet.json" \
+            "127.0.0.1:$port" "$temp/node/.cookie" immature
         "$SCRUPLE_GUI_TEST_MINER" mine --network devnet --rpc "127.0.0.1:$port" --data-dir "$temp/node" \
             --blocks 1 --to "xsl1:1111111111111111111111111111111111111111111111111111111111111111" >/dev/null
         build/gui-native/native-wallet-test desktop-balance "$temp/synthetic-wallet.json" \
             "127.0.0.1:$port" "$temp/node/.cookie" 2 100000000
+        before=$(sha256sum "$temp/synthetic-wallet.json")
+        build/gui-native/native-wallet-test payment-preview "$temp/synthetic-wallet.json" \
+            "127.0.0.1:$port" "$temp/node/.cookie" mature
+        test "$before" = "$(sha256sum "$temp/synthetic-wallet.json")"
     fi
 fi
 if [ "$desktop" = 1 ]; then
