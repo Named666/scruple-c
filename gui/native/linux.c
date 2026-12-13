@@ -1,5 +1,8 @@
 /* GTK/WebKitGTK platform adapter for the pinned CrossWeb IPC/plug runtime. */
 #include "devnet.h"
+#ifdef SCRUPLE_GUI_SOLO
+#include "solo_gtk.h"
+#endif
 #include "ipc.h"
 #include "plugin.h"
 #ifdef SCRUPLE_GUI_WALLET
@@ -331,9 +334,18 @@ int main(int argc, char **argv)
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), managed ? "Scruple · managed devnet" : "Scruple");
     gtk_window_set_default_size(GTK_WINDOW(window), 1050, 750);
-#ifdef SCRUPLE_GUI_WALLET
+#if defined(SCRUPLE_GUI_WALLET) || defined(SCRUPLE_GUI_SOLO)
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+#ifdef SCRUPLE_GUI_WALLET
     gtk_box_pack_start(GTK_BOX(content), scruple_gui_wallet_toolbar(GTK_WINDOW(window), managed), FALSE, FALSE, 0);
+#endif
+#ifdef SCRUPLE_GUI_SOLO
+    if (managed) {
+        GtkWidget *mine = scruple_gui_solo_button(GTK_WINDOW(window), &node);
+        gtk_widget_set_halign(mine, GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(content), mine, FALSE, FALSE, 6);
+    }
+#endif
     gtk_box_pack_start(GTK_BOX(content), GTK_WIDGET(app.view), TRUE, TRUE, 0);
     gtk_container_add(GTK_CONTAINER(window), content);
 #else
@@ -396,6 +408,9 @@ int main(int argc, char **argv)
     remove_signal(on_int);
 #ifdef SCRUPLE_GUI_WALLET
     scruple_gui_wallet_drain();
+#endif
+#ifdef SCRUPLE_GUI_SOLO
+    scruple_gui_solo_drain();
 #endif
     int stopped = scruple_devnet_stop(&node);
     if (!stopped) g_printerr("Could not stop the owned devnet process.\n");

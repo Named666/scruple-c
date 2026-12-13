@@ -1,7 +1,7 @@
 # Managed desktop solo mining: private block-job foundation
 
-This native backend is not a button, a background miner, or a mainnet feature.
-It prepares and verifies one block job for an app-owned, isolated devnet.
+This optional Linux desktop control starts one bounded block job for an
+app-owned, isolated devnet. It is not a continuous miner or a mainnet feature.
 No job or submitting method is on the BaseDOM/CrossWeb JavaScript RPC allowlist.
 
 The behavior oracle is official Rust v0.0.7 at
@@ -26,10 +26,10 @@ for worker cancellation, active payout and rotation after acceptance.
   and check the full bytes before reporting success. Never automatically
   resend an uncertain submission or rotate payout on an unverified result.
 
-The GUI job lifecycle still has to wire these operations to an app-owned
-worker, provide explicit payout review, and join before closing the owned
-daemon. Rotation, address labeling, continuous and full-memory worker
-controls, resource limits and live telemetry remain open. No public network
+The desktop control uses an app-owned background worker, requires an
+explicit payout, and drains the job before closing the node. Rotation,
+address labeling, continuous and full-memory worker controls and live
+telemetry remain open. No public network
 can be selected by this job. The official long-running UX is not yet ported.
 
 The parity fixture is runnable after `./nob build` with the pinned RandomX
@@ -48,11 +48,32 @@ plus refusal of stale, canceled, malformed and wrong-network work.
 
 The native job runner owns one pinned node and one bounded, light-mode
 RandomX search. It exposes preparing, hashing, checking, submitting and
-finished phases for the eventual GTK adapter. Use it from a background
+finished phases for the GTK adapter. Use it from a background
 thread, not from the GTK event loop. Cancel and the final send transition
 share one lock: a successful cancel guarantees nothing will be submitted;
 once the job enters submission, the UI must show that stopping is no longer
 guaranteed and wait for its result. The job is never reusable. Uncertain
 results are not retried and only an exact active block yields a height and
-identifier. GTK payout review, progress display and shutdown wiring remain
-future work.
+identifier.
+
+## Enable the Linux desktop control
+
+With the pinned RandomX SDK configured as above:
+
+```sh
+./nob build
+SCRUPLE_GUI_SOLO=1 ./nob gui-native
+build/gui-native/scruple-c-gui build/gui-native/assets --devnet build/scruple-c-node
+```
+
+Choose **Mine one devnet block**, paste and review a checksummed devnet
+receive address, then approve. One light-mode job attempts at most 4,096
+nonces; it does not automatically restart. A verified result shows the
+height and exact block hash. It does not select or rotate a wallet
+address, change wallet files, or award spendable mainnet funds. The
+button does not exist when attached to an external endpoint.
+
+The hosted GTK fixture opens the actual dialog, rejects a mainnet address,
+mines one active devnet block, cancels a second review, and checks that the
+owned daemon is reaped. The separate native worker fixture covers the
+before-send cancellation and uncertain-receipt boundaries.
