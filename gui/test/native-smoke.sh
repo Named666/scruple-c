@@ -35,14 +35,23 @@ if [ -z "$port" ] || [ ! -s "$temp/node/.cookie" ]; then cat "$temp/node.log" >&
 build/gui-native/native-ipc-test "127.0.0.1:$port" "$temp/node/.cookie" "$temp/rejected-cookie"
 if [ "${SCRUPLE_GUI_TEST_RESCAN:-0}" = 1 ]; then
     payout=$(build/gui-native/native-wallet-test recover "$temp/synthetic-wallet.json")
+    next_receive() {
+        before=$(sha256sum "$temp/synthetic-wallet.json")
+        build/gui-native/native-wallet-test next-receive "$temp/synthetic-wallet.json" \
+            "127.0.0.1:$port" "$temp/node/.cookie" "$1" "$2"
+        test "$before" = "$(sha256sum "$temp/synthetic-wallet.json")"
+    }
+    next_receive 0 fresh
     build/gui-native/native-wallet-test rescan "$temp/synthetic-wallet.json" "127.0.0.1:$port" "$temp/node/.cookie" >/dev/null
     build/gui-native/native-wallet-test desktop-balance "$temp/synthetic-wallet.json" \
         "127.0.0.1:$port" "$temp/node/.cookie" 0 0
     if [ -n "${SCRUPLE_GUI_TEST_MINER:-}" ]; then
         "$SCRUPLE_GUI_TEST_MINER" mine --network devnet --rpc "127.0.0.1:$port" --data-dir "$temp/node" \
             --blocks 1 --to "$payout" >/dev/null
+        next_receive 38 fallback
         build/gui-native/native-wallet-test funded-rescan "$temp/synthetic-wallet.json" \
             "127.0.0.1:$port" "$temp/node/.cookie" >/dev/null
+        next_receive 40 fresh
         build/gui-native/native-wallet-test desktop-balance "$temp/synthetic-wallet.json" \
             "127.0.0.1:$port" "$temp/node/.cookie" 1 0
         build/gui-native/native-wallet-test payment-preview "$temp/synthetic-wallet.json" \

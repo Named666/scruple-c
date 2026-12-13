@@ -87,5 +87,13 @@ the same network-neutral address used by the v0.0.7 receive screen. If an
 attached node cannot confirm its network, the dialog does not offer a QR or
 copy action. Wallet files and address allocation are unchanged. QR rendering
 is offline, with a pinned C99 encoder; the test uses independent ZBar decoding
-and the exact v0.0.7 address formatter. The official address book, labels,
-next-unused selection rules and explorer links remain open.
+and the exact v0.0.7 address formatter. The official address book, labels and explorer links remain open.
+
+**Next unused receive** is read-only. It follows the official v0.0.7
+ordering: even HD indexes before legacy keys, skip addresses already seen
+and any even index at or below the highest used receiving index. Its RPC
+checks include addresses the local node has seen in confirmed outputs
+(even spent ones) or in the mempool. It discards a result after a tip change.
+When the reference falls back to an existing or change key because none
+is fresh, the C dialog instead gives an explicit warning and directs the
+user to derive a new address. It never advertises a fallback as unused.

@@ -205,9 +205,9 @@ static void receive_format(GtkToggleButton *button, ReceiveView *view)
     gtk_button_set_label(view->copy, "Copy address");
 }
 
-static void show_address(GtkWindow *parent, const char *title, const XslWalletReceive *receive)
+static void show_address_on_network(GtkWindow *parent, const char *title,
+                                    const XslWalletReceive *receive, int network)
 {
-    int network = receive_network();
     ScrupleReceiveCode normal, legacy;
     ReceiveView view = {0};
     gboolean usable = network >= 0 &&
@@ -250,6 +250,11 @@ static void show_address(GtkWindow *parent, const char *title, const XslWalletRe
     g_object_unref(d);
     g_clear_object(&view.pixels[0]);
     g_clear_object(&view.pixels[1]);
+}
+
+static void show_address(GtkWindow *parent, const char *title, const XslWalletReceive *receive)
+{
+    show_address_on_network(parent, title, receive, receive_network());
 }
 
 static void create_wallet(GtkButton *button, GtkWindow *parent)
@@ -334,7 +339,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE } WalletAction;
 
 typedef struct {
     char *path, *password, *phrase;
@@ -354,6 +359,9 @@ typedef struct {
     char txid[65];
     XslPendingStatus observation_status;
     XslPendingObservation observation;
+    int receive_net;
+    ScrupleNextReceive next_receive;
+    ScrupleReceiveStatus receive_status;
 } WalletScan;
 
 static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -378,7 +386,12 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
     else if (op->action == PAYMENT_STATUS)
         op->observation_status = scruple_gui_wallet_observe(op->path, pass, &wallet_rpc,
             op->txid, &op->observation);
-    else if (op->action == BALANCE)
+    else if (op->action == NEXT_RECEIVE) {
+        op->receive_net = receive_network();
+        op->receive_status = op->receive_net < 0 ? SCRUPLE_RECEIVE_UNAVAILABLE :
+            scruple_gui_wallet_next_receive(op->path, pass, &wallet_rpc,
+                (XslNetwork)op->receive_net, &op->next_receive);
+    } else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
         op->scan = scruple_gui_wallet_rescan(op->path, pass, &wallet_rpc, &op->summary);
@@ -587,6 +600,26 @@ static void show_observation(GtkWindow *parent, const WalletScan *op)
     g_free(confirmed);
 }
 
+static void show_next_receive(GtkWindow *parent, const WalletScan *op)
+{
+    if (op->receive_status == SCRUPLE_RECEIVE_OK) {
+        char *title = op->next_receive.indexed ?
+            g_strdup_printf("Next unused receive address · HD #%u", (unsigned)op->next_receive.key.index) :
+            g_strdup("Next unused receive address · legacy key");
+        show_address_on_network(parent, title, &op->next_receive.key, op->receive_net);
+        g_free(title);
+        return;
+    }
+    const char *title = "Receive address unavailable";
+    const char *detail = "Check the wallet file, passphrase and local node.";
+    if (op->receive_status == SCRUPLE_RECEIVE_FALLBACK || op->receive_status == SCRUPLE_RECEIVE_EMPTY) {
+        title = "No unused receive address available";
+        detail = "Choose New receive address to derive a fresh one.";
+    } else if (op->receive_status == SCRUPLE_RECEIVE_STALE)
+        detail = "The chain changed while checking recent use. Try again.";
+    notice(parent, GTK_MESSAGE_INFO, title, detail);
+}
+
 static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
 {
     (void)unused;
@@ -599,6 +632,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         else if (op->action == PAYMENT_REVIEW) show_review(parent, op);
         else if (op->action == PAYMENT_CONFIRM) show_submission(parent, op);
         else if (op->action == PAYMENT_STATUS) show_observation(parent, op);
+        else if (op->action == NEXT_RECEIVE) show_next_receive(parent, op);
         else if (op->action == BALANCE) show_balance(parent, op);
         else if (op->creation != XSL_WALLET_CREATE_OK) {
             notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
@@ -650,7 +684,8 @@ static void start_scan(GtkWindow *parent, WalletAction action)
     }
     char *words = NULL;
     char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" :
-                                action == BALANCE ? "Read wallet balance" : "Rescan wallet",
+                                action == BALANCE ? "Read wallet balance" :
+                                action == NEXT_RECEIVE ? "Find next unused receive address" : "Rescan wallet",
                                 recovery, recovery ? &words : NULL);
     if (!pass) { g_free(path); return; }
     WalletScan *op = g_new0(WalletScan, 1);
@@ -668,6 +703,12 @@ static void rescan_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
     start_scan(parent, RESCAN);
+}
+
+static void next_receive_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, NEXT_RECEIVE);
 }
 
 static void balance_wallet(GtkButton *button, GtkWindow *parent)
@@ -792,6 +833,7 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *rescan = gtk_button_new_with_mnemonic("_Rescan wallet");
     GtkWidget *balance = gtk_button_new_with_mnemonic("Wallet _balance");
     GtkWidget *preview = gtk_button_new_with_mnemonic("_Payment preview");
+    GtkWidget *next = gtk_button_new_with_mnemonic("Next _unused receive");
     g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
@@ -799,7 +841,9 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_box_pack_start(GTK_BOX(bar), recover, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), rescan, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), balance, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(payments), next, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(payments), preview, FALSE, FALSE, 0);
+    g_signal_connect(next, "clicked", G_CALLBACK(next_receive_wallet), window);
     if (owns_devnet) {
         GtkWidget *send = gtk_button_new_with_mnemonic("Send on private _devnet");
         gtk_box_pack_start(GTK_BOX(payments), send, FALSE, FALSE, 0);

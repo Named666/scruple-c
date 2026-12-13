@@ -19,6 +19,7 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
     subprocess.run([binary, "create", wallet], stdout=subprocess.DEVNULL, check=True, timeout=45)
     original_wallet = wallet.read_bytes()
     seen = []
+    query_method = "utxos"
 
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -30,14 +31,14 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
             seen.append(q["method"])
             if len(seen) == 1:
                 assert q["method"] == "info"
-                data = {"height": 2, "tip_hash": "1" * 64}
+                data = {"height": 2, "tip_hash": "1" * 64, "network": "devnet"}
                 cookie.write_text("9" * 64)
             elif len(seen) == 2:
-                assert q["method"] == "utxos" and len(q["params"]["addr_hashes"]) == 2
+                assert q["method"] == query_method and len(q["params"]["addr_hashes"]) == 2
                 data = []
             else:
                 assert q["method"] == "info"
-                data = {"height": 2, "tip_hash": "2" * 64}  # Same-height reorg.
+                data = {"height": 2, "tip_hash": "2" * 64, "network": "devnet"}  # Same-height reorg.
             body = json.dumps({"ok": True, "result": data}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -45,15 +46,18 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
             self.end_headers()
             self.wfile.write(body)
 
-    with HTTPServer(("127.0.0.1", 0), Fixture) as server:
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            subprocess.run([binary, "desktop-stale", wallet, f"127.0.0.1:{server.server_port}", cookie],
-                           check=True, timeout=30)
-        finally:
-            server.shutdown()
-            thread.join()
-    assert seen == ["info", "utxos", "info"]
-    assert wallet.read_bytes() == original_wallet
-print("Desktop balance refuses a mixed tip and never reloads a rotated cookie.")
+    for command, query_method in [("desktop-stale", "utxos"), ("receive-stale", "seen_addresses")]:
+        seen.clear()
+        cookie.write_text(original_token)
+        with HTTPServer(("127.0.0.1", 0), Fixture) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                subprocess.run([binary, command, wallet, f"127.0.0.1:{server.server_port}", cookie],
+                               check=True, timeout=30)
+            finally:
+                server.shutdown()
+                thread.join()
+        assert seen == ["info", query_method, "info"]
+        assert wallet.read_bytes() == original_wallet
+print("Desktop balance and next receive refuse mixed tips and never reload a rotated cookie.")

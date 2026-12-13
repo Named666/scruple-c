@@ -164,3 +164,9 @@ XslPendingStatus scruple_gui_wallet_observe(const char *path, const char *passwo
 {
     return xsl_wallet_pending_status_private(path, txid, XSL_DEVNET, passphrase, &password, rpc, obs);
 }
+
+ScrupleReceiveStatus scruple_gui_wallet_next_receive(const char *path, const char *password,
+    const XslRpcClient *rpc, XslNetwork network, ScrupleNextReceive *out)
+{
+    return scruple_wallet_next_receive(path, passphrase, &password, rpc, network, out);
+}
