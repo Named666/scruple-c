@@ -2,6 +2,8 @@
 #include "wallet_send_devnet.h"
 #include "wallet_balance.h"
 #include "wallet_pending_status.h"
+#include "wallet_pending_internal.h"
+#include "sqi_verify_ref.h"
 #include "wallet_history.h"
 #include "wallet_reservations.h"
 
@@ -54,6 +56,32 @@ int main(int argc, char **argv)
             assert(h.rows[1].direction == SCRUPLE_HISTORY_MINED);
             if (!strcmp(argv[6], "mempool")) assert(r->pending && !r->confirmations);
             else assert(!strcmp(argv[6], "confirmed") && !r->pending && r->height == h.height && r->confirmations == 1);
+        }
+        return 0;
+    }
+    if (argc == 7 && (!strcmp(argv[4], "bump-witness") || !strcmp(argv[4], "bump-inputs"))) {
+        XslPendingBumpWitness w;
+        XslBlockDelta *delta = NULL;
+        int inputs = !strcmp(argv[4], "bump-inputs");
+        XslPendingStatus status = inputs
+            ? xsl_wallet_pending_bump_inputs(argv[1], argv[5], password, NULL, &rpc,
+                                              xsl_verify_signature_reference, NULL, &w, &delta)
+            : xsl_wallet_pending_bump_witness(argv[1], argv[5], password, NULL, &rpc, &w);
+        if (!strcmp(argv[6], "mempool")) {
+            assert(status == XSL_PENDING_STATUS_MEMPOOL && w.raw.size == 341 && w.fee == 341 && w.height);
+            assert((delta != NULL) == inputs);
+            if (inputs) {
+                size_t count;
+                const XslUtxo *coin = xsl_block_spent(delta, &count);
+                assert(coin && count == 1 && coin[0].point.height == 1 && coin[0].coinbase &&
+                       coin[0].output.amount == 100000000 && xsl_block_fees(delta) == 341);
+                xsl_block_delta_free(delta);
+            }
+            xsl_wallet_bytes_wipe(w.raw);
+        } else {
+            XslPendingStatus expected = !strcmp(argv[6], "stale") ? XSL_PENDING_STATUS_STALE :
+                !strcmp(argv[6], "mismatch") ? XSL_PENDING_STATUS_MISMATCH : XSL_PENDING_STATUS_UNKNOWN;
+            assert(status == expected && !w.raw.data && !w.raw.size && !w.fee && !w.height && !delta);
         }
         return 0;
     }

@@ -1,6 +1,8 @@
 #include "wallet_pending_status.h"
 #include "wallet_pending_internal.h"
 #include "wallet_payment_internal.h"
+#include "wallet_rpc_coin.h"
+#include "network_internal.h"
 #include "block.h"
 #include "wire_internal.h"
 
@@ -111,14 +113,15 @@ done:
 }
 
 static XslPendingStatus check_node(const XslRpcPin *node, const char *txid, const XslWalletBytes *local,
-                                    XslPendingObservation *obs)
+                                    XslPendingObservation *obs, uint64_t *bump_fee)
 {
     XslRpcAnswer answer;
     const char *const hashes[] = {txid};
     obs->rpc = xsl_rpc_pinned_read(node, XSL_RPC_READ_TX, 0, hashes, 1, &answer);
     if (obs->rpc == XSL_RPC_CALL_REJECTED) return XSL_PENDING_STATUS_UNKNOWN;
     if (obs->rpc != XSL_RPC_CALL_OK) return XSL_PENDING_STATUS_RPC;
-    const char *const names[] = {"txid", "status", "raw_hex", "block_height", "block_hash", "tx_index"};
+    const char *const names[] = {"txid", "status", "raw_hex", "block_height", "block_hash", "tx_index",
+                                "fee", "bytes", "double_spend_detected"};
     XslJsonView f[COUNT(names)];
     XslWalletBytes remote = {0};
     XslHash got, want, bh;
@@ -133,15 +136,27 @@ static XslPendingStatus check_node(const XslRpcPin *node, const char *txid, cons
         r = XSL_PENDING_STATUS_MISMATCH;
         goto done;
     }
-    if (!strcmp(state, "mempool") && xsl_json_null(f[3]) && xsl_json_null(f[4]) && xsl_json_null(f[5]))
+    if (!strcmp(state, "mempool") && xsl_json_null(f[3]) && xsl_json_null(f[4]) && xsl_json_null(f[5])) {
+        uint64_t fee, bytes;
+        int flagged;
+        if (bump_fee && (!xsl_json_uint(f[6], &fee) || !xsl_json_uint(f[7], &bytes) ||
+            bytes != local->size || fee < bytes || !xsl_json_bool(f[8], &flagged) || flagged)) goto done;
+        if (bump_fee) *bump_fee = fee;
         r = XSL_PENDING_STATUS_MEMPOOL;
-    else if (!strcmp(state, "confirmed") && xsl_json_uint(f[3], &height) && height &&
+    } else if (!bump_fee && !strcmp(state, "confirmed") && xsl_json_uint(f[3], &height) && height &&
              sha(f[4], bh) && xsl_json_uint(f[5], &index) && index > 0 && index < XSL_MAX_BLOCK_TX)
         r = active_block(node, local, bh, height, index, obs);
 done:
     xsl_wallet_bytes_wipe(remote);
     xsl_rpc_answer_free(&answer);
     return r;
+}
+
+static void lower_id(const char *txid, char normalized[static 65])
+{
+    for (unsigned i = 0; i < 64; ++i)
+        normalized[i] = txid[i] >= 'A' && txid[i] <= 'F' ? (char)(txid[i] + ('a' - 'A')) : txid[i];
+    normalized[64] = 0;
 }
 
 static XslPendingStatus pending_status(const char *path, const char *txid, XslNetwork network,
@@ -155,9 +170,7 @@ static XslPendingStatus pending_status(const char *path, const char *txid, XslNe
     if (!path || !xsl_rpc_client_hash(txid) || (unsigned)network >= COUNT(networks))
         return XSL_PENDING_STATUS_BAD_REQUEST;
     char normalized[65];
-    for (unsigned i = 0; i < 64; ++i)
-        normalized[i] = txid[i] >= 'A' && txid[i] <= 'F' ? (char)(txid[i] + ('a' - 'A')) : txid[i];
-    normalized[64] = 0;
+    lower_id(txid, normalized);
     XslRpcPin *node = NULL;
     XslWalletBytes local = {0};
     XslPendingStatus r = local_tx(path, normalized, password, ctx, &local, obs, private_only);
@@ -171,7 +184,7 @@ static XslPendingStatus pending_status(const char *path, const char *txid, XslNe
             r = status == XSL_PREVIEW_CHAIN ? XSL_PENDING_STATUS_WRONG_NETWORK : XSL_PENDING_STATUS_RPC;
             goto done;
         }
-        r = check_node(node, normalized, &local, obs);
+        r = check_node(node, normalized, &local, obs, NULL);
         if (r == XSL_PENDING_STATUS_RPC) goto done;
         status = xsl_wallet_read_tip(node, network, &after, &obs->rpc);
         if (status != XSL_PREVIEW_OK || before.height != after.height ||
@@ -192,7 +205,7 @@ static XslPendingStatus pending_status(const char *path, const char *txid, XslNe
     int correct = xsl_json_fields(info.result, fields, f, 1) &&
                   xsl_wallet_text(f[0], name, sizeof name) && !strcmp(name, networks[network]);
     xsl_rpc_answer_free(&info);
-    r = correct ? check_node(node, normalized, &local, obs) : XSL_PENDING_STATUS_WRONG_NETWORK;
+    r = correct ? check_node(node, normalized, &local, obs, NULL) : XSL_PENDING_STATUS_WRONG_NETWORK;
 done:
     xsl_wallet_bytes_wipe(local);
     xsl_rpc_unpin(node);
@@ -209,4 +222,180 @@ XslPendingStatus xsl_wallet_pending_status_private(const char *path, const char 
     XslWalletPassphrase password, void *ctx, const XslRpcClient *client, XslPendingObservation *obs)
 {
     return pending_status(path, txid, network, password, ctx, client, obs, 1);
+}
+
+typedef struct {
+    XslOutPoint points[XSL_MAX_TX_IO];
+    XslWireAuth auth[XSL_MAX_TX_IO];
+    XslUtxo coins[XSL_MAX_TX_IO];
+    XslHash owners[XSL_MAX_TX_IO];
+    char hex[XSL_MAX_TX_IO][65];
+    const char *refs[XSL_MAX_TX_IO];
+    size_t count;
+} BumpInputs;
+
+static size_t point_index(const BumpInputs *in, const XslOutPoint *point)
+{
+    size_t lo = 0, hi = in->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int order = xsl_wallet_rpc_point_order(point, in->points + mid);
+        if (!order) return mid;
+        if (order < 0) hi = mid;
+        else lo = mid + 1;
+    }
+    return in->count;
+}
+
+static int lookup_input(void *ctx, const XslOutPoint *point, XslUtxo *out)
+{
+    const BumpInputs *in = ctx;
+    size_t i = point_index(in, point);
+    if (i == in->count || !in->coins[i].point.height) return 0;
+    *out = in->coins[i];
+    return 1;
+}
+
+static int hash_order(const void *a, const void *b) { return memcmp(a, b, XSL_HASH_SIZE); }
+
+static XslPendingStatus read_inputs(const XslRpcPin *node, const XslWalletBytes *local,
+    uint64_t height, uint64_t fee, XslVerifySignature verify, void *ctx, XslBlockDelta **out)
+{
+    BumpInputs *in = calloc(1, sizeof *in);
+    if (!in) return XSL_PENDING_STATUS_UNKNOWN;
+    XslPendingStatus r = XSL_PENDING_STATUS_MISMATCH;
+    XslTxFields f = {in->points, NULL, in->auth};
+    XslTxWire tx;
+    if (xsl_read_tx_fields(local->data, local->size, &f, &tx) != XSL_WIRE_OK ||
+        tx.is_coinbase || !tx.input_count || !tx.auth_count || tx.auth_count > 1000) goto done;
+    in->count = tx.input_count;
+    for (size_t i = 0; i < in->count; ++i)
+        if (!in->points[i].height || in->points[i].height > height ||
+            (i && xsl_wallet_rpc_point_order(in->points + i - 1, in->points + i) >= 0)) goto done;
+    for (size_t i = 0; i < tx.auth_count; ++i) {
+        if (in->auth[i].version != 1) goto done;
+        xsl_wire_auth_hash(in->auth + i, in->owners[i]);
+    }
+    qsort(in->owners, tx.auth_count, sizeof *in->owners, hash_order);
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < tx.auth_count; ++i) {
+        if (i && !hash_order(in->owners[i - 1], in->owners[i])) goto done;
+        for (size_t j = 0; j < XSL_HASH_SIZE; ++j) {
+            unsigned b = in->owners[i][j];
+            in->hex[i][2 * j] = digits[b >> 4];
+            in->hex[i][2 * j + 1] = digits[b & 15];
+        }
+        in->refs[i] = in->hex[i];
+    }
+    XslRpcAnswer answer;
+    if (xsl_rpc_pinned_read(node, XSL_RPC_READ_UTXOS, 0, in->refs, tx.auth_count, &answer)
+        != XSL_RPC_CALL_OK) { r = XSL_PENDING_STATUS_RPC; goto done; }
+    XslJsonArray array;
+    XslJsonView row;
+    int next = -1;
+    size_t rows = 0, found = 0;
+    const unsigned maturity = xsl_network_params(XSL_DEVNET)->coinbase_maturity;
+    if (xsl_json_array(answer.result, &array)) {
+        while ((next = xsl_json_next(&array, &row)) > 0) {
+            XslWalletRpcCoin c;
+            if (rows++ == 250000 || !xsl_wallet_rpc_coin(row, &c) || !c.amount ||
+                !c.point.height || c.point.height > height ||
+                !bsearch(c.hash, in->owners, tx.auth_count, sizeof *in->owners, hash_order) ||
+                c.mature != (!c.coinbase || height + 1 - c.point.height >= maturity)) break;
+            size_t i = point_index(in, &c.point);
+            if (i == in->count) continue;
+            if (in->coins[i].point.height || c.version != 1 || !c.mature) break;
+            XslUtxo *coin = in->coins + i;
+            coin->point = c.point;
+            coin->coinbase = c.coinbase;
+            coin->output.amount = c.amount;
+            coin->output.address_version = c.version;
+            memcpy(coin->output.address_hash, c.hash, XSL_HASH_SIZE);
+            memcpy(coin->output.creating_txid, c.txid, XSL_HASH_SIZE);
+            ++found;
+        }
+    }
+    xsl_rpc_answer_free(&answer);
+    if (next != 0 || found != tx.input_count) goto done;
+    /* The original signatures commit to every creating txid, owner and value.
+     * Reuse the exact C admission rules instead of trusting the RPC fee alone. */
+    XslBlockDelta *checked = NULL;
+    if (xsl_validate_mempool_tx(XSL_DEVNET, local->data, local->size, height + 1,
+                                lookup_input, in, verify, ctx, &checked) == XSL_BLOCK_OK &&
+        xsl_block_fees(checked) == fee) {
+        *out = checked;
+        r = XSL_PENDING_STATUS_MEMPOOL;
+    } else xsl_block_delta_free(checked);
+done:
+    free(in);
+    return r;
+}
+
+static XslPendingStatus bump_snapshot(const char *path, const char *txid,
+    XslWalletPassphrase password, void *ctx, const XslRpcClient *client,
+    XslVerifySignature verify, void *verify_ctx, XslPendingBumpWitness *out, XslBlockDelta **spent)
+{
+    if (!out) return XSL_PENDING_STATUS_BAD_REQUEST;
+    *out = (XslPendingBumpWitness){0};
+    if (!path || !xsl_rpc_client_hash(txid)) return XSL_PENDING_STATUS_BAD_REQUEST;
+    char normalized[65];
+    lower_id(txid, normalized);
+    XslPendingObservation obs = {0};
+    XslWalletBytes local = {0};
+    XslRpcPin *node = NULL;
+    XslBlockDelta *checked = NULL;
+    XslPendingStatus result = local_tx(path, normalized, password, ctx, &local, &obs, 1);
+    if (result != XSL_PENDING_STATUS_UNKNOWN) goto done;
+    if (xsl_rpc_pin(client, &node) != XSL_RPC_CALL_OK) { result = XSL_PENDING_STATUS_RPC; goto done; }
+    XslWalletTip before, after;
+    XslPreviewStatus status = xsl_wallet_read_tip(node, XSL_DEVNET, &before, &obs.rpc);
+    if (status != XSL_PREVIEW_OK) {
+        result = status == XSL_PREVIEW_CHAIN ? XSL_PENDING_STATUS_WRONG_NETWORK : XSL_PENDING_STATUS_RPC;
+        goto done;
+    }
+    uint64_t fee = 0;
+    result = check_node(node, normalized, &local, &obs, &fee);
+    if (result != XSL_PENDING_STATUS_MEMPOOL) goto done;
+    if (spent) {
+        result = read_inputs(node, &local, before.height, fee, verify, verify_ctx, &checked);
+        if (result != XSL_PENDING_STATUS_MEMPOOL) goto done;
+        uint64_t latest_fee = 0;
+        result = check_node(node, normalized, &local, &obs, &latest_fee);
+        if (result != XSL_PENDING_STATUS_MEMPOOL) goto done;
+        if (latest_fee != fee) { result = XSL_PENDING_STATUS_MISMATCH; goto done; }
+    }
+    status = xsl_wallet_read_tip(node, XSL_DEVNET, &after, &obs.rpc);
+    if (status != XSL_PREVIEW_OK || before.height != after.height || memcmp(before.id, after.id, sizeof before.id)) {
+        result = status == XSL_PREVIEW_RPC ? XSL_PENDING_STATUS_RPC : XSL_PENDING_STATUS_STALE;
+        goto done;
+    }
+    out->raw = local;
+    local = (XslWalletBytes){0};
+    out->height = before.height;
+    out->fee = fee;
+    memcpy(out->tip, before.id, sizeof out->tip);
+    if (spent) { *spent = checked; checked = NULL; }
+done:
+    xsl_block_delta_free(checked);
+    xsl_wallet_bytes_wipe(local);
+    xsl_rpc_unpin(node);
+    return result;
+}
+
+XslPendingStatus xsl_wallet_pending_bump_witness(const char *path, const char *txid,
+    XslWalletPassphrase password, void *ctx, const XslRpcClient *client, XslPendingBumpWitness *out)
+{
+    return bump_snapshot(path, txid, password, ctx, client, NULL, NULL, out, NULL);
+}
+
+XslPendingStatus xsl_wallet_pending_bump_inputs(const char *path, const char *txid,
+    XslWalletPassphrase password, void *ctx, const XslRpcClient *client,
+    XslVerifySignature verify, void *verify_ctx, XslPendingBumpWitness *out, XslBlockDelta **spent)
+{
+    if (spent) *spent = NULL;
+    if (!spent || !verify) {
+        if (out) *out = (XslPendingBumpWitness){0};
+        return XSL_PENDING_STATUS_BAD_REQUEST;
+    }
+    return bump_snapshot(path, txid, password, ctx, client, verify, verify_ctx, out, spent);
 }

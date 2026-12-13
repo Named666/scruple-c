@@ -67,6 +67,13 @@ def observe(txid, result, endpoint=addr):
     assert wallet.read_bytes() == before
 
 
+def bump_witness(txid, result, endpoint=addr, mode="bump-witness"):
+    before = wallet.read_bytes()
+    subprocess.run([binary, wallet, endpoint, cookie, mode, txid, result],
+                   check=True, timeout=25)
+    assert wallet.read_bytes() == before
+
+
 def history(txid, result):
     before = wallet.read_bytes()
     subprocess.run([binary, wallet, addr, cookie, "history", txid, result],
@@ -161,11 +168,96 @@ assert wallet.read_bytes() != original_wallet
 tx = rpc("get_tx", txid=txid)
 assert tx["status"] == "mempool" and tx["fee"] == 341 and tx["bytes"] == 341
 observe(txid, "mempool")
+bump_witness(txid, "mempool")
+bump_witness(txid, "mempool", mode="bump-inputs")
+
+
+class BumpWitnessProxy(BaseHTTPRequestHandler):
+    fault = ""
+    seen = []
+
+    def do_POST(self):
+        assert self.headers["X-Scruple-Cookie"] == node_token
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method = q["method"]
+        self.seen.append(method)
+        assert method in ("info", "get_tx", "utxos")
+        result = rpc(method, **q["params"])
+        if method == "get_tx":
+            if self.fault == "flagged":
+                result["double_spend_detected"] = True
+            elif self.fault == "fee":
+                result["fee"] = 340
+            elif self.fault == "bad-fee" or (self.fault == "changed-fee" and self.seen.count("get_tx") == 2):
+                result["fee"] = 342
+            elif self.fault == "mismatch":
+                raw = result["raw_hex"]
+                result["raw_hex"] = raw[:-1] + ("0" if raw[-1] != "0" else "1")
+        elif method == "utxos":
+            assert len(result) == 1
+            if self.fault == "missing-coin":
+                result = []
+            elif self.fault == "duplicate-coin":
+                result *= 2
+            elif self.fault == "creating-txid":
+                result[0]["utxo"]["txid"][0] ^= 1
+            elif self.fault == "immature":
+                result[0]["mature"] = False
+        elif self.fault == "stale" and self.seen.count("info") == 2:
+            tip = result["tip_hash"]
+            result["tip_hash"] = ("0" if tip[0] != "0" else "1") + tip[1:]
+        payload = json.dumps({"ok": True, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *_args):
+        pass
+
+
+for fault in ("flagged", "fee", "mismatch", "stale"):
+    BumpWitnessProxy.fault = fault
+    BumpWitnessProxy.seen = []
+    with HTTPServer(("127.0.0.1", 0), BumpWitnessProxy) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            expected = fault if fault in ("mismatch", "stale") else "not-in-mempool"
+            bump_witness(txid, expected, f"127.0.0.1:{server.server_port}")
+        finally:
+            server.shutdown()
+            thread.join()
+    assert BumpWitnessProxy.seen == (["info", "get_tx", "info"] if fault == "stale" else ["info", "get_tx"])
+
+for fault in ("missing-coin", "duplicate-coin", "creating-txid", "immature", "bad-fee", "changed-fee", "stale"):
+    BumpWitnessProxy.fault = fault
+    BumpWitnessProxy.seen = []
+    with HTTPServer(("127.0.0.1", 0), BumpWitnessProxy) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            bump_witness(txid, "stale" if fault == "stale" else "mismatch",
+                         f"127.0.0.1:{server.server_port}", mode="bump-inputs")
+        finally:
+            server.shutdown()
+            thread.join()
+    expected = ["info", "get_tx", "utxos"]
+    if fault in ("stale", "changed-fee"):
+        expected.append("get_tx")
+    if fault == "stale":
+        expected.append("info")
+    assert BumpWitnessProxy.seen == expected
+print("Fee-bump input witness verified exact maturity, creating txid, signatures, fee and tip.", flush=True)
+
 history(txid, "mempool")
 reservations(txid, "held")
 mine()
 assert rpc("get_tx", txid=txid)["status"] == "confirmed"
 observe(txid, "confirmed")
+bump_witness(txid, "not-in-mempool")
+bump_witness(txid, "not-in-mempool", mode="bump-inputs")
 history(txid, "confirmed")
 reservations(txid, "held")
 wallet.chmod(0o644)
