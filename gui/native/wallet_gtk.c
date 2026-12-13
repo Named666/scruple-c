@@ -363,6 +363,7 @@ typedef struct {
     ScrupleNextReceive next_receive;
     ScrupleReceiveStatus receive_status;
     ScrupleWalletHistory history;
+    ScrupleHistoryCursor history_cursor;
     ScrupleHistoryStatus history_status;
 } WalletScan;
 
@@ -398,7 +399,8 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         XslRpcClient history_rpc = wallet_rpc;
         history_rpc.timeout_ms = 8000;
         op->history_status = op->receive_net < 0 ? SCRUPLE_HISTORY_RPC :
-            scruple_gui_wallet_history(op->path, pass, &history_rpc, (XslNetwork)op->receive_net, &op->history);
+            scruple_gui_wallet_history_page(op->path, pass, &history_rpc, (XslNetwork)op->receive_net,
+                                            op->history_cursor, &op->history);
     } else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
@@ -642,9 +644,9 @@ static void show_history(GtkWindow *parent, const WalletScan *op)
     if (op->history_status != SCRUPLE_HISTORY_OK) {
         const char *detail = "The local node could not provide a complete recent history. Check the wallet and local node.";
         if (op->history_status == SCRUPLE_HISTORY_LIMIT)
-            detail = "This view is limited to 1,000 saved keys. It does not show a partial result.";
+            detail = "The saved key set exceeds this view’s limit, or the page is out of range. No partial result is shown.";
         else if (op->history_status == SCRUPLE_HISTORY_STALE)
-            detail = "The active chain changed during the read. Refresh before relying on confirmation counts.";
+            detail = "The active chain or wallet key set changed. Reopen Wallet history to start a fresh view.";
         else if (op->history_status == SCRUPLE_HISTORY_WALLET)
             detail = "Check the private wallet file and passphrase.";
         notice(parent, GTK_MESSAGE_INFO, "Wallet history unavailable", detail);
@@ -654,14 +656,27 @@ static void show_history(GtkWindow *parent, const WalletScan *op)
     static const char *const networks[] = {"mainnet", "testnet", "devnet"};
     static const char *const types[] = {"Mined", "Received", "Sent", "Self transfer"};
     const uint64_t unit = UINT64_C(100000000);
-    GtkWidget *d = dialog(parent, "Recent wallet history", "_Done");
+    enum { BROWSE = 1, OLDER, NEWER };
+    const ScrupleHistoryCursor *at = &h->cursor;
+    GtkWidget *d = dialog(parent, at->confirmed_only ? "Confirmed wallet history" : "Recent wallet history", "_Done");
+    if (!at->confirmed_only) gtk_dialog_add_button(GTK_DIALOG(d), "_Browse confirmed", BROWSE);
+    else {
+        if (at->offset) gtk_dialog_add_button(GTK_DIALOG(d), "_Newer", NEWER);
+        if (h->more && at->offset < SCRUPLE_HISTORY_MAX_OFFSET)
+            gtk_dialog_add_button(GTK_DIALOG(d), "_Older", OLDER);
+    }
     g_object_ref_sink(d);
     gtk_window_set_default_size(GTK_WINDOW(d), 660, 490);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
-    char *summary = g_strdup_printf("%s · local height %" PRIu64 ". %s", networks[op->receive_net], h->height,
-        h->more ? "Showing the latest 20 entries; older matches are omitted." :
-        "Available local history for saved wallet keys. Pruned records and local-only reservations may not appear.");
+    char *summary = at->confirmed_only ?
+        g_strdup_printf("%s · local height %" PRIu64 " · confirmed page %" PRIu64 ". %s",
+            networks[op->receive_net], h->height, at->offset / SCRUPLE_HISTORY_ROWS + 1,
+            h->more && at->offset == SCRUPLE_HISTORY_MAX_OFFSET ? "Maximum browse depth reached." :
+                "Pending transactions are excluded so the page order stays stable.") :
+        g_strdup_printf("%s · local height %" PRIu64 ". %s", networks[op->receive_net], h->height,
+            h->more ? "Showing the latest 20 entries. Browse confirmed for older transactions." :
+                "Available local history for saved wallet keys. Pruned records and local-only reservations may not appear.");
     gtk_box_pack_start(GTK_BOX(box), history_label(summary, FALSE), FALSE, FALSE, 4);
     g_free(summary);
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
@@ -691,9 +706,25 @@ static void show_history(GtkWindow *parent, const WalletScan *op)
         if (time) g_date_time_unref(time);
     }
     gtk_widget_show_all(d);
-    gtk_dialog_run(GTK_DIALOG(d));
+    int response = gtk_dialog_run(GTK_DIALOG(d));
     gtk_widget_destroy(d);
     g_object_unref(d);
+    if (!gtk_widget_get_visible(GTK_WIDGET(parent))) return;
+    ScrupleHistoryCursor next;
+    if (response == BROWSE && !at->confirmed_only) next = (ScrupleHistoryCursor){.confirmed_only = 1};
+    else if (response == OLDER && at->confirmed_only && h->more && at->offset < SCRUPLE_HISTORY_MAX_OFFSET) {
+        next = *at;
+        next.offset += SCRUPLE_HISTORY_ROWS;
+    } else if (response == NEWER && at->confirmed_only && at->offset >= SCRUPLE_HISTORY_ROWS) {
+        next = *at;
+        next.offset -= SCRUPLE_HISTORY_ROWS;
+    } else return;
+    char *pass = ask_passphrase(parent, "Read confirmed wallet history", FALSE, NULL);
+    if (!pass) return;
+    if (!gtk_widget_get_visible(GTK_WIDGET(parent))) { forget_passphrase(pass); return; }
+    WalletScan *read = g_new0(WalletScan, 1);
+    *read = (WalletScan){.path = g_strdup(op->path), .password = pass, .action = HISTORY, .history_cursor = next};
+    queue_wallet_action(parent, read);
 }
 
 static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)

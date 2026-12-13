@@ -10,7 +10,7 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
@@ -331,8 +331,37 @@ static gboolean handle_history(Test *test)
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         return G_SOURCE_CONTINUE;
     }
+    if (test->action == HISTORY_BROWSE) {
+        d = dialog_named("Read confirmed wallet history");
+        if (d) {
+            GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+            g_assert_nonnull(pass);
+            g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+            gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+            gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+            return G_SOURCE_CONTINUE;
+        }
+        d = dialog_named("Confirmed wallet history");
+        if (d && !test->saw_result) {
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Mined · +1.00000000 XSL"));
+            g_assert_null(label_prefix(GTK_WIDGET(d), "Sent · -0.10000341 XSL"));
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_BUTTON, "_Older"));
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_BUTTON, "_Newer"));
+            test->saw_result = TRUE;
+            gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+            return G_SOURCE_CONTINUE;
+        }
+    }
     d = dialog_named("Recent wallet history");
-    if (d && !test->saw_result) {
+    if (d && test->action == HISTORY_BROWSE && !test->saw_review) {
+        g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Sent · -0.10000341 XSL"));
+        GtkWidget *browse = find_type(GTK_WIDGET(d), GTK_TYPE_BUTTON, "_Browse confirmed");
+        g_assert_nonnull(browse);
+        test->saw_review = TRUE;
+        gtk_button_clicked(GTK_BUTTON(browse));
+        return G_SOURCE_CONTINUE;
+    }
+    if (d && !test->saw_result && test->action != HISTORY_BROWSE) {
         if (test->action == HISTORY_EMPTY)
             g_assert_nonnull(label_prefix(GTK_WIDGET(d), "No matching transactions"));
         else {
@@ -467,7 +496,7 @@ static void exercise_next(Test *test, Action action)
 static void exercise_history(Test *test, Action action)
 {
     test->action = action;
-    test->saw_prompt = test->saw_result = FALSE;
+    test->saw_prompt = test->saw_result = test->saw_review = FALSE;
     GtkWidget *history = find_type(test->toolbar, GTK_TYPE_BUTTON, "Wallet _history");
     g_assert_nonnull(history);
     guint tick = g_timeout_add(40, handle_dialog, test);
@@ -537,6 +566,7 @@ static gboolean exercise(gpointer data)
             g_assert_cmpint(test->saw_result, ==, test->action != CANCEL_SEND);
         }
         exercise_history(test, HISTORY_PENDING);
+        exercise_history(test, HISTORY_BROWSE);
         GtkWidget *check = find_type(test->toolbar, GTK_TYPE_BUTTON, "Check devnet _payment");
         g_assert_nonnull(check);
         g_free(test->original);

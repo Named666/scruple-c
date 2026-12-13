@@ -21,6 +21,15 @@ int main(int argc, char **argv)
         ScrupleWalletHistory h;
         ScrupleHistoryStatus result = scruple_wallet_history(argv[1], password, NULL, &rpc, XSL_DEVNET, &h);
         assert(result == SCRUPLE_HISTORY_OK && !h.more);
+        ScrupleWalletHistory confirmed;
+        ScrupleHistoryCursor cursor = {.confirmed_only = 1};
+        assert(scruple_wallet_history_page(argv[1], password, NULL, &rpc, XSL_DEVNET, cursor, &confirmed) == SCRUPLE_HISTORY_OK);
+        assert(confirmed.count == (!strcmp(argv[6], "confirmed") ? 2u : 1u));
+        assert(!confirmed.more && confirmed.cursor.anchored && !confirmed.rows[0].pending);
+        cursor = confirmed.cursor;
+        cursor.offset = SCRUPLE_HISTORY_ROWS;
+        assert(scruple_wallet_history_page(argv[1], password, NULL, &rpc, XSL_DEVNET, cursor, &confirmed) == SCRUPLE_HISTORY_OK);
+        assert(!confirmed.count && !confirmed.more);
         if (!strcmp(argv[6], "mined")) {
             const ScrupleHistoryRow *r = &h.rows[0];
             assert(h.count == 1 && !r->pending && r->direction == SCRUPLE_HISTORY_MINED &&

@@ -176,3 +176,9 @@ ScrupleHistoryStatus scruple_gui_wallet_history(const char *path, const char *pa
 {
     return scruple_wallet_history(path, passphrase, &password, rpc, network, out);
 }
+
+ScrupleHistoryStatus scruple_gui_wallet_history_page(const char *path, const char *password,
+    const XslRpcClient *rpc, XslNetwork network, ScrupleHistoryCursor cursor, ScrupleWalletHistory *out)
+{
+    return scruple_wallet_history_page(path, passphrase, &password, rpc, network, cursor, out);
+}

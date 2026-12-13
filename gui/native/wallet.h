@@ -42,4 +42,6 @@ ScrupleReceiveStatus scruple_gui_wallet_next_receive(const char *path, const cha
     const XslRpcClient *, XslNetwork, ScrupleNextReceive *);
 ScrupleHistoryStatus scruple_gui_wallet_history(const char *path, const char *password,
     const XslRpcClient *, XslNetwork, ScrupleWalletHistory *);
+ScrupleHistoryStatus scruple_gui_wallet_history_page(const char *path, const char *password,
+    const XslRpcClient *, XslNetwork, ScrupleHistoryCursor, ScrupleWalletHistory *);
 #endif
