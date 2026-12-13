@@ -24,10 +24,10 @@ for rule interpretation and the executable oracle for accept/reject results.
 
 ## Gates still open
 
-1. Finish official [wallet session and storage](https://github.com/scruple-money/scruple/blob/v0.0.7/gui/src/wallet_store.rs) parity: startup wallet selection, unlocked-state behavior, wallet-file and paper backup, and legacy migrations. Add active-chain reconciliation, fee bumps, and [multisig setup and cosigning](https://github.com/scruple-money/scruple/blob/v0.0.7/gui/src/multisig_view.rs).
+1. Finish official [wallet session and storage](https://github.com/scruple-money/scruple/blob/v0.0.7/gui/src/wallet_store.rs) parity: startup wallet selection, unlocked-state behavior, encrypting an open plaintext wallet, and the legacy backup dialog’s wallet-file location and optional verified HD seed reveal. Add active-chain reconciliation and [multisig setup and cosigning](https://github.com/scruple-money/scruple/blob/v0.0.7/gui/src/multisig_view.rs).
 2. Match the official [solo miner](https://github.com/scruple-money/scruple/blob/v0.0.7/gui/src/miner.rs) beyond one block: wallet payout selection and rotation, continuous controls, resource options, telemetry and shutdown. Port the [pool dashboard](https://github.com/scruple-money/scruple/blob/v0.0.7/gui/src/pool_view.rs), including profiles, payout and worker display, and wallet statistics opt-in.
 3. Finish the [GUI inventory](../gui/PARITY.md): operator controls, remaining analytics, and [actual packaged Linux validation](../gui/LINUX-RELEASE-GATE.md). A successful clean source build does not qualify a package, desktop platform, or distribution version.
-4. Independently verify public network sync and acceptance of an exact C-mined block. Keep public testnet, mainnet solo, and live pool acceptance separate. Do not use a local smoke, mock pool, or historical replay to sign off on any of them.
+4. Independently verify public network sync and acceptance of an exact C-mined block. Keep public testnet, mainnet solo, and live pool acceptance separate. Do not use a local smoke, mock pool, or historical replay to sign off on any of them. The [wallet CLI fee-bump workflow](https://github.com/scruple-money/scruple/blob/v0.0.7/src/main.rs#L3200-L3340) is a separate parity item, not an official desktop control.
 
 ## First WSL test, after the GUI gate
 
