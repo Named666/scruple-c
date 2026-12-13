@@ -132,7 +132,11 @@ you to verify the exact quote and explicitly sign. **Payment preview**
 works without submission; attaching to an external node never enables
 sending. See [native wallet checks](NATIVE-WALLET.md).
 
-The toolbar is not yet the full official Wallet view. Its address display is
-legacy notation. Wallet discovery, wallet-file migration, BYOE, balance/history,
-network-specific receive formatting/QR, persistent writer lock while a wallet
+Receive dialogs show a QR and copyable checksummed address for the active
+network. **Show official legacy format** switches both the address and QR
+to the format used by the Rust receive screen. No online QR service is used.
+
+The toolbar is not yet the full official Wallet view. Wallet discovery,
+wallet-file migration, BYOE, full balance/history, address book and labels,
+persistent writer lock while a wallet
 is selected, and sending are still open.

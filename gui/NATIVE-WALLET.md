@@ -79,3 +79,13 @@ is in the local mempool, in a verified active block, or not verified.
 A changed tip invalidates the observation. This action never edits the
 wallet, unlocks a reservation, or resends a transaction. The Rust wallet's
 full `tx_history`/reconciliation workflow is still separate and open.
+
+The create, open and new receive dialogs show and copy the same address
+encoded into their QR image. The default is checksummed Bech32m for the
+verified node network. **Show official legacy format** displays and encodes
+the same network-neutral address used by the v0.0.7 receive screen. If an
+attached node cannot confirm its network, the dialog does not offer a QR or
+copy action. Wallet files and address allocation are unchanged. QR rendering
+is offline, with a pinned C99 encoder; the test uses independent ZBar decoding
+and the exact v0.0.7 address formatter. The official address book, labels,
+next-unused selection rules and explorer links remain open.
