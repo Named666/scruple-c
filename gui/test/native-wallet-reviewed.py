@@ -1,0 +1,130 @@
+"""Wallet payment confirmation tests against an already isolated devnet node."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from pathlib import Path
+import select
+import subprocess
+import sys
+from threading import Thread
+from urllib.request import Request, urlopen
+
+binary, wallet_file, addr, cookie_file, miner = sys.argv[1:]
+wallet, cookie = Path(wallet_file), Path(cookie_file)
+node_token = cookie.read_text().strip()
+original_wallet = wallet.read_bytes()
+unrelated = "xsl1:" + "11" * 32
+
+
+def rpc(method, **params):
+    body = json.dumps(dict(method=method, params=params)).encode()
+    with urlopen(Request(f"http://{addr}/", data=body,
+                         headers={"Content-Type": "application/json", "X-Scruple-Cookie": node_token}),
+                 timeout=5) as response:
+        reply = json.load(response)
+    assert reply["ok"], method
+    return reply["result"]
+
+
+def mine():
+    subprocess.run([miner, "mine", "--network", "devnet", "--rpc", addr, "--data-dir",
+                    str(cookie.parent), "--blocks", "1", "--to", unrelated],
+                   check=True, timeout=60, stdout=subprocess.DEVNULL)
+
+
+@contextmanager
+def review(mode, endpoint=addr):
+    p = subprocess.Popen([binary, wallet, endpoint, cookie, mode], text=True,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert select.select([p.stdout], [], [], 25)[0], "review did not finish"
+        assert p.stdout.readline().strip() == "review-ready"
+        yield p
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait(timeout=5)
+
+
+def confirm(p):
+    output, _ = p.communicate("\n", timeout=50)
+    assert p.returncode == 0
+    return output.strip()
+
+
+assert rpc("info")["network"] == "devnet"
+assert not rpc("peers")
+assert rpc("info")["height"] == 2
+with review("changed") as p:
+    wallet.write_bytes(original_wallet + b"\n")
+    edited = wallet.read_bytes()
+    assert not confirm(p)
+    assert wallet.read_bytes() == edited
+    wallet.write_bytes(original_wallet)
+assert not rpc("mempool")["txs"]
+
+with review("changed") as p:
+    mine()
+    assert not confirm(p)
+assert wallet.read_bytes() == original_wallet
+assert not rpc("mempool")["txs"]
+
+
+class Proxy(BaseHTTPRequestHandler):
+    methods = []
+    utxo_calls = 0
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        assert self.headers["X-Scruple-Cookie"] == node_token
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method = q["method"]
+        self.methods.append(method)
+        assert method in ("info", "utxos"), "changed input reached a mutation"
+        result = rpc(method, **q["params"])
+        if method == "utxos":
+            self.__class__.utxo_calls += 1
+            if self.utxo_calls == 2:
+                assert len(result) == 1 and result[0]["mature"]
+                result[0]["utxo"]["txid"][0] ^= 1  # Same outpoint and amount, different creating transaction.
+        data = json.dumps({"ok": True, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+with HTTPServer(("127.0.0.1", 0), Proxy) as server:
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with review("changed", f"127.0.0.1:{server.server_port}") as p:
+            assert not confirm(p)
+    finally:
+        server.shutdown()
+        thread.join()
+    assert Proxy.utxo_calls == 2
+    assert Proxy.methods == ["info", "utxos", "info"] * 2
+assert wallet.read_bytes() == original_wallet
+assert not rpc("mempool")["txs"]
+
+with review("sent") as p:
+    # A reload at confirmation would reject the replacement cookie. The
+    # real node still authorizes its original session credential.
+    saved_cookie = cookie.read_bytes()
+    try:
+        cookie.write_text("cd" * 32 + "\n")
+        txid = confirm(p)
+    finally:
+        cookie.write_bytes(saved_cookie)
+assert wallet.read_bytes() != original_wallet
+tx = rpc("get_tx", txid=txid)
+assert tx["status"] == "mempool" and tx["fee"] == 341 and tx["bytes"] == 341
+mine()
+assert rpc("get_tx", txid=txid)["status"] == "confirmed"
+coins = rpc("utxos", addr_hashes=["71" + "00" * 31])
+assert len(coins) == 1 and coins[0]["utxo"]["output"]["amount"] == 10000000
+print("Reviewed payment refused changed wallet, tip and creating txid; exact devnet payment confirmed once.")

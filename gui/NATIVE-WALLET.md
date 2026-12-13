@@ -38,3 +38,19 @@ be selected, then checks the mature reward's size, fee, recipient amount and
 change against the v0.0.7 quote oracle. The wallet file is unchanged. This
 does not sign, reserve coins, broadcast, or implement the official wallet's
 fee presets, coin control, or send workflow.
+
+The C wallet now has a devnet-only, two-step review/confirm API beneath the
+desktop. A review keeps no passphrase and does not write the wallet. It
+expires after two minutes and is single-use even if confirmation fails. The
+confirmation reopens the private wallet under its writer lock and rejects a
+changed wallet file, chain tip, fee, change, or selected coin (including its
+creating transaction ID). The RPC credential remains pinned across both
+steps. Signature and the usual durable reservation only happen after those
+checks. If submission has no verified receipt, the reservation is retained;
+the review cannot be used to retry. The GUI still offers **Payment preview**
+only; the confirm control and status workflow are not yet connected.
+
+The integration fixture verifies three separate refusals and one confirmed
+0.1 XSL transfer on disposable C and Rust devnets. It checks the actual output
+and exact fee after confirmation; it does not exercise a public node or
+real funds.
