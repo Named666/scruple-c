@@ -31,6 +31,33 @@ int main(int argc, char **argv)
         assert(scruple_gui_wallet_receive(argv[2], "wrong", &current) == XSL_WALLET_APPEND_AUTH);
         assert(scruple_gui_wallet_receive(argv[2], PASS, &current) == XSL_WALLET_APPEND_OK);
         assert(current.index == 2 && strcmp(current.address, first.address));
+    } else if (!strncmp(argv[1], "backup-", 7)) {
+        assert(argc == 3);
+        char words[XSL_BIP39_PHRASE_MAX];
+        memset(words, 'x', sizeof words);
+        if (!strcmp(argv[1], "backup-zero")) {
+            assert(scruple_gui_wallet_backup(argv[2], "wrong", words) == XSL_WALLET_VIEW_AUTH);
+            for (size_t i = 0; i < sizeof words; ++i) assert(!words[i]);
+            assert(scruple_gui_wallet_backup(argv[2], PASS, words) == XSL_WALLET_VIEW_OK);
+            const char *tail = words;
+            for (unsigned i = 0; i < 23; ++i) {
+                assert(!strncmp(tail, "abandon ", 8));
+                tail += 8;
+            }
+            assert(!strcmp(tail, "art"));
+        } else {
+            XslWalletViewResult expected;
+            if (!strcmp(argv[1], "backup-missing")) expected = XSL_WALLET_VIEW_NO_KEY;
+            else if (!strcmp(argv[1], "backup-unsafe")) expected = XSL_WALLET_VIEW_IO;
+            else {
+                assert(!strcmp(argv[1], "backup-invalid"));
+                expected = XSL_WALLET_VIEW_INVALID;
+            }
+            assert(scruple_gui_wallet_backup(argv[2], NULL, words) == expected);
+            for (size_t i = 0; i < sizeof words; ++i) assert(!words[i]);
+        }
+        xsl_wallet_crypto_wipe(words, sizeof words);
+        return 0;
     } else if (!strcmp(argv[1], "recover")) {
         char words[XSL_BIP39_PHRASE_MAX];
         uint8_t entropy[32] = {0}; /* Public deterministic recovery fixture, never user data. */

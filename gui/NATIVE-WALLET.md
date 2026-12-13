@@ -11,6 +11,16 @@ These checks use disposable test files and private, non-listening devnets.
 | Restore from BIP-39 and scan for UTXOs using the default gap of 20 | Native masked input; background C wallet restore/rescan against authenticated loopback | All 20 initial addresses exactly match Rust. Separately, a rescan on each private daemon finds a single 1 XSL coinbase paid to the wallet's last initial address (index 38) and extends the gap. |
 | Report both recovery and scan outcomes when a node is unavailable | Native recovery saves first; scan is separately retryable | Not yet verified through the rendered dialog. Successful scans report the local tip's view, not public sync or spendable balance. |
 
+The **Recovery words** action uses the official v0.0.7 mnemonic entropy
+field and checks that it derives the saved HD seed before showing words.
+It requires explicit privacy confirmation and a fresh passphrase for an
+encrypted wallet. The displayed label is not selectable or copied; the
+app clears it on dismissal and wipes its own temporary secret buffers.
+No RPC, file writes, or WebView IPC are involved. Missing entropy in old
+files is reported separately; raw master seed export is not provided.
+The fixture compares known words in encrypted Rust and C wallets, and
+checks cancel, incorrect password and exact re-display in GTK.
+
 The contract tests call the backend used by the GTK dialogs. The hosted
 Linux test also renders the production GTK toolbar under Xvfb and drives
 Create, Open and New receive address through their real dialogs, checking
@@ -18,7 +28,7 @@ masked inputs, recovery phrase display, file mode and the displayed address.
 The CrossWeb WebKit view is covered by its separate rendered smoke. The GTK
 recovery/rescan dialogs and error paths still need rendered testing. Remaining wallet
 parity includes the official wallet list and switcher, lock/unlock and
-long-lived exclusive lock, backup review/export, existing-file migration,
+long-lived exclusive lock, wallet-file export, legacy seed backup, existing-file migration,
 BYOE, network-specific receive QR, balance and history, freeze/coin control,
 send/receipt/reconciliation, and multisig. No WSL or public network test is
 part of these checks.

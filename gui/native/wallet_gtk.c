@@ -257,6 +257,30 @@ static void show_address(GtkWindow *parent, const char *title, const XslWalletRe
     show_address_on_network(parent, title, receive, receive_network());
 }
 
+static void display_backup(GtkWindow *parent, char phrase[static XSL_BIP39_PHRASE_MAX])
+{
+    GtkWidget *d = dialog(parent, "Back up your recovery words offline", "_Hide recovery words");
+    g_object_ref_sink(d);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+    GtkWidget *label = gtk_label_new("Write these words in order, offline. Anyone with them can spend your funds.");
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 4);
+    label = gtk_label_new(phrase);
+    xsl_wallet_crypto_wipe(phrase, XSL_BIP39_PHRASE_MAX);
+    g_object_ref_sink(label);
+    gtk_label_set_selectable(GTK_LABEL(label), FALSE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 8);
+    gtk_widget_show_all(d);
+    gtk_dialog_run(GTK_DIALOG(d));
+    gtk_label_set_text(GTK_LABEL(label), "");
+    g_object_unref(label);
+    gtk_widget_destroy(d);
+    g_object_unref(d);
+}
+
 static void create_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
@@ -270,26 +294,7 @@ static void create_wallet(GtkButton *button, GtkWindow *parent)
     forget_passphrase(pass);
     if (result == XSL_WALLET_CREATE_OK) {
         g_object_set_data_full(G_OBJECT(parent), wallet_path_key, g_strdup(path), g_free);
-        /* This one-time display is a native label, not selectable or logged. */
-        GtkWidget *d = dialog(parent, "Back up your recovery words offline", "_Done");
-        g_object_ref_sink(d);
-        GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
-        gtk_container_set_border_width(GTK_CONTAINER(box), 16);
-        GtkWidget *label = gtk_label_new("Write these 24 words in order. Anyone with them can spend your funds.");
-        gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
-        gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 4);
-        label = gtk_label_new(phrase);
-        xsl_wallet_crypto_wipe(phrase, sizeof phrase);
-        g_object_ref_sink(label);
-        gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
-        gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
-        gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 8);
-        gtk_widget_show_all(d);
-        gtk_dialog_run(GTK_DIALOG(d));
-        gtk_label_set_text(GTK_LABEL(label), "");
-        g_object_unref(label);
-        gtk_widget_destroy(d);
-        g_object_unref(d);
+        display_backup(parent, phrase);
         if (gtk_widget_get_visible(GTK_WIDGET(parent)))
             show_address(parent, "Wallet created", &address);
     } else {
@@ -339,7 +344,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS, BACKUP } WalletAction;
 
 typedef struct {
     char *path, *password, *phrase;
@@ -367,6 +372,8 @@ typedef struct {
     ScrupleHistoryStatus history_status;
     ScrupleReservationStatus reservation_status;
     ScrupleReservations reservations;
+    XslWalletViewResult backup_status;
+    char backup[XSL_BIP39_PHRASE_MAX];
 } WalletScan;
 
 static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -405,6 +412,8 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
                                             op->history_cursor, &op->history);
     } else if (op->action == RESERVATIONS) {
         op->reservation_status = scruple_gui_wallet_reservations(op->path, pass, &op->reservations);
+    } else if (op->action == BACKUP) {
+        op->backup_status = scruple_gui_wallet_backup(op->path, pass, op->backup);
     } else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
@@ -793,6 +802,14 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         else if (op->action == HISTORY) show_history(parent, op);
         else if (op->action == RESERVATIONS) show_reservations(parent, op);
         else if (op->action == BALANCE) show_balance(parent, op);
+        else if (op->action == BACKUP) {
+            if (op->backup_status == XSL_WALLET_VIEW_OK) display_backup(parent, op->backup);
+            else if (op->backup_status == XSL_WALLET_VIEW_NO_KEY)
+                notice(parent, GTK_MESSAGE_INFO, "No saved recovery words",
+                       "This wallet has no stored mnemonic. Back up the wallet file offline; the original words cannot be reconstructed.");
+            else notice(parent, GTK_MESSAGE_ERROR, "Recovery words not revealed",
+                        "Check the passphrase and private wallet file. No wallet data was changed.");
+        }
         else if (op->creation != XSL_WALLET_CREATE_OK) {
             notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
                    op->creation == XSL_WALLET_CREATE_INPUT ? "The BIP-39 words or checksum are invalid."
@@ -816,6 +833,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
     g_free(op->path);
     g_free(op->recipient);
     g_free(op->amount);
+    xsl_wallet_crypto_wipe(op->backup, sizeof op->backup);
     g_free(op);
 }
 
@@ -841,11 +859,27 @@ static void start_scan(GtkWindow *parent, WalletAction action)
                               "Choose Create wallet, Recover wallet or Open wallet.");
         return;
     }
+    if (action == BACKUP) {
+        GtkWidget *d = dialog(parent, "Reveal recovery words?", "_Continue privately");
+        g_object_ref_sink(d);
+        GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+        gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+        GtkWidget *warning = gtk_label_new("Make sure nobody can see your screen. These words give full access to your wallet.");
+        gtk_label_set_line_wrap(GTK_LABEL(warning), TRUE);
+        gtk_box_pack_start(GTK_BOX(box), warning, FALSE, FALSE, 8);
+        gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
+        gtk_widget_show_all(d);
+        gboolean confirmed = gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT;
+        gtk_widget_destroy(d);
+        g_object_unref(d);
+        if (!confirmed || !gtk_widget_get_visible(GTK_WIDGET(parent))) { g_free(path); return; }
+    }
     char *words = NULL;
     char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" :
                                 action == BALANCE ? "Read wallet balance" :
                                 action == NEXT_RECEIVE ? "Find next unused receive address" :
                                 action == HISTORY ? "Read recent wallet history" :
+                                action == BACKUP ? "Unlock recovery words" :
                                 action == RESERVATIONS ? "Read local input reservations" : "Rescan wallet",
                                 recovery, recovery ? &words : NULL);
     if (!pass) { g_free(path); return; }
@@ -882,6 +916,12 @@ static void history_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
     start_scan(parent, HISTORY);
+}
+
+static void backup_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, BACKUP);
 }
 
 static void balance_wallet(GtkButton *button, GtkWindow *parent)
@@ -1009,6 +1049,7 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *next = gtk_button_new_with_mnemonic("Next _unused receive");
     GtkWidget *history = gtk_button_new_with_mnemonic("Wallet _history");
     GtkWidget *reservations = gtk_button_new_with_mnemonic("_Local reservations");
+    GtkWidget *backup = gtk_button_new_with_mnemonic("Recovery _words");
     g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
@@ -1016,6 +1057,8 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_box_pack_start(GTK_BOX(bar), recover, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), rescan, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), balance, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bar), backup, FALSE, FALSE, 0);
+    g_signal_connect(backup, "clicked", G_CALLBACK(backup_wallet), window);
     gtk_box_pack_start(GTK_BOX(payments), history, FALSE, FALSE, 0);
     g_signal_connect(history, "clicked", G_CALLBACK(history_wallet), window);
     gtk_box_pack_start(GTK_BOX(payments), reservations, FALSE, FALSE, 0);

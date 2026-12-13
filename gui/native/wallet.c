@@ -61,6 +61,22 @@ XslWalletViewResult scruple_gui_wallet_open(const char *path, const char *passwo
     return status;
 }
 
+XslWalletViewResult scruple_gui_wallet_backup(const char *path, const char *password,
+    char words[static XSL_BIP39_PHRASE_MAX])
+{
+    xsl_wallet_crypto_wipe(words, XSL_BIP39_PHRASE_MAX);
+    XslWalletDocument doc;
+    XslWalletViewResult status = xsl_wallet_document_load(path, 1, passphrase, &password, &doc);
+    if (status != XSL_WALLET_VIEW_OK) return status;
+    static const char *const fields[] = {"master_seed_hex", "mnemonic_entropy_hex"};
+    XslJsonView values[2];
+    if (!xsl_json_fields(doc.payload, fields, values, 2) ||
+        !xsl_wallet_read_recovery(values[0], values[1], words)) status = XSL_WALLET_VIEW_INVALID;
+    else if (!words[0]) status = XSL_WALLET_VIEW_NO_KEY;
+    xsl_wallet_document_wipe(&doc);
+    return status;
+}
+
 XslWalletAppendResult scruple_gui_wallet_receive(const char *path, const char *password,
     XslWalletReceive *receive)
 {

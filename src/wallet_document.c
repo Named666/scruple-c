@@ -145,7 +145,8 @@ int xsl_wallet_read_key(XslJsonView v, XslWalletPublicKey *out, int validate)
            !strcmp(out->address, address);
 }
 
-int xsl_wallet_read_hd(XslJsonView raw_seed, XslJsonView raw_entropy, uint8_t *out_seed)
+static int read_recovery_material(XslJsonView raw_seed, XslJsonView raw_entropy,
+                                  uint8_t *out_seed, char *out_words)
 {
     char seed_hex[129], entropy_hex[65], phrase[XSL_BIP39_PHRASE_MAX];
     unsigned char seed[64], entropy[32], derived[64];
@@ -161,6 +162,7 @@ int xsl_wallet_read_hd(XslJsonView raw_seed, XslJsonView raw_entropy, uint8_t *o
                     memcmp(seed, derived, sizeof seed)))) goto done;
     }
     if (out_seed && hd) memcpy(out_seed, seed, sizeof seed);
+    if (out_words && !xsl_json_null(raw_entropy)) strcpy(out_words, phrase);
     ok = 1;
 done:
     xsl_wallet_crypto_wipe(seed_hex, sizeof seed_hex);
@@ -170,6 +172,18 @@ done:
     xsl_wallet_crypto_wipe(entropy, sizeof entropy);
     xsl_wallet_crypto_wipe(derived, sizeof derived);
     return ok;
+}
+
+int xsl_wallet_read_hd(XslJsonView seed, XslJsonView entropy, uint8_t *out_seed)
+{
+    return read_recovery_material(seed, entropy, out_seed, NULL);
+}
+
+int xsl_wallet_read_recovery(XslJsonView seed, XslJsonView entropy,
+                            char words[static XSL_BIP39_PHRASE_MAX])
+{
+    xsl_wallet_crypto_wipe(words, XSL_BIP39_PHRASE_MAX);
+    return read_recovery_material(seed, entropy, NULL, words);
 }
 
 void xsl_wallet_document_wipe(XslWalletDocument *doc)
