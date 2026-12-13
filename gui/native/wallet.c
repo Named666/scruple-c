@@ -11,18 +11,33 @@ static const char *passphrase(void *ctx)
     return *(const char *const *)ctx;
 }
 
-XslWalletCreateResult scruple_gui_wallet_create(const char *path, const char *password,
-    char phrase[static XSL_BIP39_PHRASE_MAX], XslWalletReceive *receive)
+static XslWalletCreateResult create_wallet(const char *path, const char *password,
+    char phrase[static XSL_BIP39_PHRASE_MAX], XslWalletReceive *receive, const XslWalletLock *lease)
 {
     uint8_t entropy[32];
     XslWalletReceive first = {0};
     XslWalletCreateResult status = XSL_WALLET_CREATE_CRYPTO;
     if (RAND_priv_bytes(entropy, sizeof entropy) == 1)
-        status = xsl_wallet_create(path, entropy, sizeof entropy, 1, password,
-                                   phrase, first.address);
+        status = lease ? xsl_wallet_create_leased(path, entropy, sizeof entropy, 1, password,
+                                                  phrase, first.address, lease)
+                       : xsl_wallet_create(path, entropy, sizeof entropy, 1, password,
+                                           phrase, first.address);
     xsl_wallet_crypto_wipe(entropy, sizeof entropy);
     if (status == XSL_WALLET_CREATE_OK) *receive = first;
     return status;
+}
+
+
+XslWalletCreateResult scruple_gui_wallet_create(const char *path, const char *password,
+    char phrase[static XSL_BIP39_PHRASE_MAX], XslWalletReceive *receive)
+{
+    return create_wallet(path, password, phrase, receive, NULL);
+}
+
+XslWalletCreateResult scruple_gui_wallet_create_leased(const char *path, const char *password,
+    char phrase[static XSL_BIP39_PHRASE_MAX], XslWalletReceive *receive, const XslWalletLock *lease)
+{
+    return lease ? create_wallet(path, password, phrase, receive, lease) : XSL_WALLET_CREATE_INPUT;
 }
 
 XslWalletViewResult scruple_gui_wallet_open(const char *path, const char *password,
@@ -84,19 +99,34 @@ XslWalletAppendResult scruple_gui_wallet_receive(const char *path, const char *p
 }
 
 
-XslWalletCreateResult scruple_gui_wallet_recover(const char *path, const char *mnemonic,
-    const char *password)
+static XslWalletCreateResult recover_wallet(const char *path, const char *mnemonic,
+    const char *password, const XslWalletLock *lease)
 {
     uint8_t entropy[32];
     size_t entropy_len;
     char canonical[XSL_BIP39_PHRASE_MAX], address[XSL_ADDRESS_TEXT_MAX];
     XslWalletCreateResult status = XSL_WALLET_CREATE_INPUT;
     if (xsl_bip39_mnemonic_to_entropy_n(mnemonic, entropy, &entropy_len))
-        status = xsl_wallet_create(path, entropy, entropy_len, XSL_WALLET_DEFAULT_GAP,
-                                   password, canonical, address);
+        status = lease ? xsl_wallet_create_leased(path, entropy, entropy_len,
+                         XSL_WALLET_DEFAULT_GAP, password, canonical, address, lease)
+                       : xsl_wallet_create(path, entropy, entropy_len, XSL_WALLET_DEFAULT_GAP,
+                                           password, canonical, address);
     xsl_wallet_crypto_wipe(canonical, sizeof canonical);
     xsl_wallet_crypto_wipe(entropy, sizeof entropy);
     return status;
+}
+
+
+XslWalletCreateResult scruple_gui_wallet_recover(const char *path, const char *mnemonic,
+    const char *password)
+{
+    return recover_wallet(path, mnemonic, password, NULL);
+}
+
+XslWalletCreateResult scruple_gui_wallet_recover_leased(const char *path, const char *mnemonic,
+    const char *password, const XslWalletLock *lease)
+{
+    return lease ? recover_wallet(path, mnemonic, password, lease) : XSL_WALLET_CREATE_INPUT;
 }
 
 XslRescanResult scruple_gui_wallet_rescan(const char *path, const char *password,
@@ -180,6 +210,18 @@ XslDevnetSendStatus scruple_gui_wallet_confirm(XslDevnetReview *review, const ch
     XslDevnetSendReceipt *receipt)
 {
     return xsl_wallet_confirm_devnet(review, passphrase, &password, receipt);
+}
+
+XslDevnetSendStatus scruple_gui_wallet_confirm_leased(XslDevnetReview *review, const char *password,
+    XslDevnetSendReceipt *receipt, const XslWalletLock *lease)
+{
+    return xsl_wallet_confirm_devnet_leased(review, passphrase, &password, receipt, lease);
+}
+
+XslWalletAppendResult scruple_gui_wallet_receive_leased(const char *path, const char *password,
+    XslWalletReceive *receive, const XslWalletLock *lease)
+{
+    return xsl_wallet_append_receive_leased(path, passphrase, &password, receive, lease);
 }
 
 XslPendingStatus scruple_gui_wallet_observe(const char *path, const char *password,

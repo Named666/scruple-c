@@ -53,4 +53,12 @@ ScrupleHistoryStatus scruple_gui_wallet_history_page(const char *path, const cha
     const XslRpcClient *, XslNetwork, ScrupleHistoryCursor, ScrupleWalletHistory *);
 ScrupleReservationStatus scruple_gui_wallet_reservations(const char *path, const char *password,
     ScrupleReservations *);
+XslWalletCreateResult scruple_gui_wallet_create_leased(const char *, const char *,
+    char [static XSL_BIP39_PHRASE_MAX], XslWalletReceive *, const XslWalletLock *);
+XslWalletCreateResult scruple_gui_wallet_recover_leased(const char *, const char *,
+    const char *, const XslWalletLock *);
+XslWalletAppendResult scruple_gui_wallet_receive_leased(const char *, const char *,
+    XslWalletReceive *, const XslWalletLock *);
+XslDevnetSendStatus scruple_gui_wallet_confirm_leased(XslDevnetReview *, const char *,
+    XslDevnetSendReceipt *, const XslWalletLock *);
 #endif
