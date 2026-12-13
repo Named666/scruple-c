@@ -10,4 +10,6 @@ XslPreviewStatus xsl_wallet_read_tip(const XslRpcPin *, XslNetwork, XslWalletTip
  * and bounded read path for preview and signed payments. */
 XslPreviewStatus xsl_wallet_select_live(XslJsonView, const XslRpcPin *, XslNetwork, uint8_t,
                                         const uint64_t *, uint64_t, uint64_t, XslWalletPreview *);
+XslPreviewStatus xsl_wallet_select_reviewed_live(XslJsonView, const XslRpcPin *, XslNetwork, uint8_t,
+    const uint64_t *, uint64_t, uint64_t, const XslReviewedCoins *, XslWalletPreview *);
 #endif

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import select
 import subprocess
@@ -9,11 +10,12 @@ import sys
 from threading import Thread
 from urllib.request import Request, urlopen
 
-binary, wallet_file, addr, cookie_file, miner = sys.argv[1:]
+binary, wallet_file, addr, cookie_file, miner, funding = sys.argv[1:]
 wallet, cookie = Path(wallet_file), Path(cookie_file)
 node_token = cookie.read_text().strip()
 original_wallet = wallet.read_bytes()
 unrelated = "xsl1:" + "11" * 32
+selected = os.environ.get("SCRUPLE_SELECTED_REVIEW_FIXTURE") == "1"
 
 
 def rpc(method, **params):
@@ -26,14 +28,15 @@ def rpc(method, **params):
     return reply["result"]
 
 
-def mine():
+def mine(recipient=unrelated):
     subprocess.run([miner, "mine", "--network", "devnet", "--rpc", addr, "--data-dir",
-                    str(cookie.parent), "--blocks", "1", "--to", unrelated],
+                    str(cookie.parent), "--blocks", "1", "--to", recipient],
                    check=True, timeout=60, stdout=subprocess.DEVNULL)
 
 
 @contextmanager
 def review(mode, endpoint=addr):
+    mode = "selected-" + mode if selected else mode
     p = subprocess.Popen([binary, wallet, endpoint, cookie, mode], text=True,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
@@ -119,7 +122,7 @@ class Proxy(BaseHTTPRequestHandler):
         result = rpc(method, **q["params"])
         if method == "utxos":
             self.__class__.utxo_calls += 1
-            if self.utxo_calls == 2:
+            if self.utxo_calls == (3 if selected else 2):
                 assert len(result) == 1 and result[0]["mature"]
                 result[0]["utxo"]["txid"][0] ^= 1  # Same outpoint and amount, different creating transaction.
         data = json.dumps({"ok": True, "result": result}).encode()
@@ -139,8 +142,9 @@ with HTTPServer(("127.0.0.1", 0), Proxy) as server:
     finally:
         server.shutdown()
         thread.join()
-    assert Proxy.utxo_calls == 2
-    assert Proxy.methods == ["info", "utxos", "info"] * 2
+    queries = 3 if selected else 2
+    assert Proxy.utxo_calls == queries
+    assert Proxy.methods == ["info", "utxos", "info"] * queries
 assert wallet.read_bytes() == original_wallet
 assert not rpc("mempool")["txs"]
 
@@ -207,7 +211,21 @@ with HTTPServer(("127.0.0.1", 0), ReplacedTip) as server:
 
 coins = rpc("utxos", addr_hashes=["71" + "00" * 31])
 assert len(coins) == 1 and coins[0]["utxo"]["output"]["amount"] == 10000000
-print("Reviewed payment refused changed wallet, tip and creating txid; exact devnet payment confirmed once.")
+if selected:
+    mine(funding)
+    selected_height = rpc("info")["height"]
+    mine()  # Mature the new coinbase, with older transaction change still live.
+    with review("newest-sent") as p:
+        newer_txid = confirm(p)
+    exact = rpc("get_tx", txid=newer_txid)
+    assert exact["status"] == "mempool"
+    assert [(i["height"], i["tx_index"], i["out_index"]) for i in exact["inputs"]] == [(selected_height, 0, 0)]
+    mine()
+    assert rpc("get_tx", txid=newer_txid)["status"] == "confirmed"
+    print("With another live wallet coin available, the exact selected outpoint was the only input.")
+
+print(("Selected-input review" if selected else "Automatic review") +
+      " refused changed wallet, tip and creating txid; exact devnet payment confirmed once.")
 print("Desktop observer distinguished mempool, exact confirmation and same-height tip change without writing the wallet.")
 print("Recent history matched mined, pending outgoing and confirmed outgoing amounts and fees.")
 print("Local reservation inspection leaves locks unchanged before and after confirmation.")

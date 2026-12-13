@@ -183,7 +183,7 @@ jobs:
             build/gui-native/native-solo-dialog-test "$PWD/build/scruple-c-node"
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" python3 gui/test/native-staged-smoke.py
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh build/scruple-c-node --desktop
-          xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh upstream/target/release/scruple --desktop
+          SCRUPLE_SELECTED_REVIEW_FIXTURE=1 xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh upstream/target/release/scruple --desktop
       - name: Continuous full-memory mining (isolated testnet)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.continuous_testnet }}
         timeout-minutes: 35

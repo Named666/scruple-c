@@ -250,6 +250,16 @@ XslPreviewStatus xsl_wallet_select_live(XslJsonView payload, const XslRpcPin *pi
     return select_live(payload, pin, network, version, amount, rate, floor, NULL, out);
 }
 
+XslPreviewStatus xsl_wallet_select_reviewed_live(XslJsonView payload, const XslRpcPin *pin,
+    XslNetwork network, uint8_t version, const uint64_t *amount, uint64_t rate, uint64_t floor,
+    const XslReviewedCoins *reviewed, XslWalletPreview *out)
+{
+    if (!out || !reviewed || !reviewed->coins || !reviewed->count ||
+        reviewed->count > XSL_REVIEWED_COIN_MAX || !xsl_rpc_client_hash(reviewed->tip_hash))
+        return XSL_PREVIEW_INVALID;
+    return select_live(payload, pin, network, version, amount, rate, floor, reviewed, out);
+}
+
 static XslPreviewStatus preview(const char *path, XslWalletPassphrase password, void *ctx,
                                    const XslRpcClient *rpc, XslNetwork network, const char *recipient,
                                    const uint64_t *amount, uint64_t rate, uint64_t floor,
@@ -267,9 +277,12 @@ static XslPreviewStatus preview(const char *path, XslWalletPassphrase password, 
     if (out->wallet != XSL_WALLET_VIEW_OK) return XSL_PREVIEW_WALLET;
     XslRpcPin *pin = NULL;
     out->rpc = xsl_rpc_pin(rpc, &pin);
-    XslPreviewStatus r = out->rpc == XSL_RPC_CALL_OK
-        ? select_live(doc.payload, pin, network, version, amount, rate, floor, reviewed, out)
-        : XSL_PREVIEW_RPC;
+    XslPreviewStatus r = XSL_PREVIEW_RPC;
+    if (out->rpc == XSL_RPC_CALL_OK) {
+        r = reviewed ? xsl_wallet_select_reviewed_live(doc.payload, pin, network, version, amount,
+                                       rate, floor, reviewed, out)
+                     : xsl_wallet_select_live(doc.payload, pin, network, version, amount, rate, floor, out);
+    }
     xsl_rpc_unpin(pin);
     xsl_wallet_document_wipe(&doc);
     return r;
