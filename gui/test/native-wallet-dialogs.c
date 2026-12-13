@@ -1067,6 +1067,76 @@ static void exercise_byoe(Test *test)
     g_free(target);
 }
 
+typedef struct {
+    unsigned rows;
+    const char *state, *confirmations;
+    gboolean prompted, displayed;
+} CoinsFixture;
+
+static gboolean drive_coins(gpointer data)
+{
+    CoinsFixture *f = data;
+    GtkDialog *d = dialog_named("Read wallet coins");
+    if (d && !f->prompted) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(pass);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+        f->prompted = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Coins (read-only)");
+    if (d && !f->displayed) {
+        GtkWidget *grid = find_type(GTK_WIDGET(d), GTK_TYPE_TREE_VIEW, NULL);
+        g_assert_nonnull(grid);
+        GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(grid));
+        g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==, (int)f->rows);
+        if (f->rows) {
+            GtkTreeIter i;
+            char *point = NULL, *state = NULL, *amount = NULL, *confs = NULL, *txid = NULL;
+            g_assert_true(gtk_tree_model_get_iter_first(model, &i));
+            gtk_tree_model_get(model, &i, 0, &point, 1, &state, 2, &amount, 3, &confs, 5, &txid, -1);
+            g_assert_cmpstr(point, ==, "1:0:0");
+            g_assert_cmpstr(state, ==, f->state);
+            g_assert_cmpstr(amount, ==, "1.00000000");
+            g_assert_cmpstr(confs, ==, f->confirmations);
+            g_assert_cmpuint(strlen(txid), ==, 64);
+            g_free(point);
+            g_free(state);
+            g_free(amount);
+            g_free(confs);
+            g_free(txid);
+        }
+        f->displayed = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void exercise_coins(Test *test, unsigned rows, const char *state, const char *confs)
+{
+    GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON, "_Coins");
+    g_assert_nonnull(button);
+    char *before, *after;
+    gsize a, b;
+    g_assert_true(g_file_get_contents(test->path, &before, &a, NULL));
+    CoinsFixture f = {.rows = rows, .state = state, .confirmations = confs};
+    guint tick = g_timeout_add(40, drive_coins, &f);
+    guint watchdog = g_timeout_add_seconds(25, timeout, test);
+    gtk_button_clicked(GTK_BUTTON(button));
+    while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+    g_source_remove(tick);
+    g_source_remove(watchdog);
+    g_assert_true(f.prompted);
+    g_assert_true(f.displayed);
+    g_assert_true(g_file_get_contents(test->path, &after, &b, NULL));
+    g_assert_cmpuint(a, ==, b);
+    g_assert_cmpint(memcmp(before, after, a), ==, 0);
+    g_free(before);
+    g_free(after);
+}
+
 static gboolean exercise(gpointer data)
 {
     Test *test = data;
@@ -1109,11 +1179,14 @@ static gboolean exercise(gpointer data)
         g_assert_true(xsl_address_format_bech32m(XSL_DEVNET, 1, hash, test->recipient, sizeof test->recipient));
         exercise_next(test, NEXT_ZERO);
         exercise_history(test, HISTORY_EMPTY);
+        exercise_coins(test, 0, NULL, NULL);
         exercise_reservations(test, RESERVE_EMPTY);
         mine(test, funding);
+        exercise_coins(test, 1, "Immature", "1");
         exercise_history(test, HISTORY_MINED);
         exercise_next(test, NEXT_EXHAUSTED);
         mine(test, unrelated);
+        exercise_coins(test, 1, "Spendable", "2");
         GError *error = NULL;
         g_assert_true(g_file_get_contents(test->path, &test->original, &test->original_size, &error));
         g_assert_no_error(error);

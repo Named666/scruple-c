@@ -700,7 +700,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     session_unref(session);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS, BACKUP } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS, BACKUP, COINS } WalletAction;
 
 typedef struct {
     char *path, *password, *phrase;
@@ -712,6 +712,7 @@ typedef struct {
     XslRescanSummary summary;
     XslWalletBalanceResult balance_status;
     XslWalletBalance balance;
+    XslWalletCoinPage coins;
     char *recipient, *amount;
     XslPreviewStatus preview_status;
     ScruplePaymentPreview preview;
@@ -773,13 +774,88 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         op->reservation_status = scruple_gui_wallet_reservations(op->path, pass, &op->reservations);
     } else if (op->action == BACKUP) {
         op->backup_status = scruple_gui_wallet_backup(op->path, pass, op->backup);
-    } else if (op->action == BALANCE)
+    } else if (op->action == COINS)
+        op->balance_status = scruple_gui_wallet_coins(op->path, pass, &wallet_rpc, &op->coins);
+    else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
         op->scan = scruple_gui_wallet_rescan_leased(op->path, pass, &wallet_rpc, &op->summary, &op->session->lock);
     forget_passphrase(op->password);
     op->password = NULL;
     g_task_return_boolean(task, TRUE);
+}
+
+static void show_coins(GtkWindow *parent, const WalletScan *op)
+{
+    if (op->balance_status != XSL_WALLET_BALANCE_OK) {
+        notice(parent, GTK_MESSAGE_WARNING, "Coins unavailable",
+            op->balance_status == XSL_WALLET_BALANCE_STALE ?
+            "The chain tip changed. Reopen Coins to try again." :
+            "Check the wallet passphrase and authenticated local node.");
+        return;
+    }
+    const XslWalletCoinPage *page = &op->coins;
+    GtkWidget *d = dialog(parent, "Coins (read-only)", "_Done");
+    g_object_ref_sink(d);
+    gtk_window_set_default_size(GTK_WINDOW(d), 880, 420);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    char summary[160];
+    g_snprintf(summary, sizeof summary,
+        page->count ? "%zu of %zu confirmed wallet outputs at height %" PRIu64 ". This view does not change coins." :
+                      "No confirmed wallet outputs (%zu of %zu) at height %" PRIu64 ".",
+        page->count, page->total, page->height);
+    GtkWidget *label = gtk_label_new(summary);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 6);
+
+    static const char *const titles[] = {"Outpoint", "State", "Amount (XSL)",
+                                         "Confirmations", "Label", "Creating transaction"};
+    GtkListStore *store = gtk_list_store_new(6, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
+                                            G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+    const uint64_t unit = UINT64_C(100000000);
+    for (size_t i = 0; i < page->count; ++i) {
+        const XslWalletCoinRow *c = &page->rows[i];
+        char point[48], amount[32], conf[24], txid[65];
+        g_snprintf(point, sizeof point, "%" PRIu64 ":%" PRIu32 ":%" PRIu32,
+                   c->point.height, c->point.tx_index, c->point.out_index);
+        g_snprintf(amount, sizeof amount, "%" PRIu64 ".%08" PRIu64, c->amount / unit, c->amount % unit);
+        g_snprintf(conf, sizeof conf, "%" PRIu64, c->confirmations);
+        static const char hex[] = "0123456789abcdef";
+        for (size_t b = 0; b < sizeof c->creating_txid; ++b) {
+            txid[b * 2] = hex[c->creating_txid[b] >> 4];
+            txid[b * 2 + 1] = hex[c->creating_txid[b] & 15];
+        }
+        txid[64] = 0;
+        char *state = c->selectable ? g_strdup("Spendable") :
+            g_strdup_printf("%s%s%s", c->mature ? "" : "Immature",
+                c->frozen ? (c->mature ? "Frozen" : " · Frozen") : "",
+                c->pending ? (c->mature && !c->frozen ? "Pending" : " · Pending") : "");
+        char *name = c->label_too_long ? g_strdup("Label too long to display") :
+                     g_utf8_make_valid(c->label, -1);
+        GtkTreeIter row;
+        gtk_list_store_insert_with_values(store, &row, -1, 0, point, 1, state, 2, amount,
+                                         3, conf, 4, name, 5, txid, -1);
+        g_free(name);
+        g_free(state);
+    }
+    GtkWidget *table = gtk_tree_view_new_with_model(GTK_TREE_MODEL(store));
+    g_object_unref(store);
+    for (size_t i = 0; i < G_N_ELEMENTS(titles); ++i) {
+        GtkCellRenderer *cell = gtk_cell_renderer_text_new();
+        GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(titles[i], cell,
+                                                                            "text", (int)i, NULL);
+        gtk_tree_view_column_set_resizable(column, TRUE);
+        gtk_tree_view_append_column(GTK_TREE_VIEW(table), column);
+    }
+    gtk_tree_selection_set_mode(gtk_tree_view_get_selection(GTK_TREE_VIEW(table)), GTK_SELECTION_NONE);
+    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+    gtk_container_add(GTK_CONTAINER(scroll), table);
+    gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 6);
+    gtk_widget_show_all(d);
+    gtk_dialog_run(GTK_DIALOG(d));
+    gtk_widget_destroy(d);
+    g_object_unref(d);
 }
 
 static void show_balance(GtkWindow *parent, const WalletScan *op)
@@ -1162,6 +1238,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         else if (op->action == HISTORY) show_history(parent, op);
         else if (op->action == RESERVATIONS) show_reservations(parent, op);
         else if (op->action == BALANCE) show_balance(parent, op);
+        else if (op->action == COINS) show_coins(parent, op);
         else if (op->action == BACKUP) {
             if (op->backup_status == XSL_WALLET_VIEW_OK) display_backup(parent, op->backup);
             else if (op->backup_status == XSL_WALLET_VIEW_NO_KEY)
@@ -1239,6 +1316,7 @@ static void start_scan(GtkWindow *parent, WalletAction action)
     char *words = NULL;
     char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" :
                                 action == BALANCE ? "Read wallet balance" :
+                                action == COINS ? "Read wallet coins" :
                                 action == NEXT_RECEIVE ? "Find next unused receive address" :
                                 action == HISTORY ? "Read recent wallet history" :
                                 action == BACKUP ? "Unlock recovery words" :
@@ -1295,6 +1373,12 @@ static void backup_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
     start_scan(parent, BACKUP);
+}
+
+static void coins_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, COINS);
 }
 
 static void balance_wallet(GtkButton *button, GtkWindow *parent)
@@ -1436,6 +1520,7 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *recover = gtk_button_new_with_mnemonic("_Recover wallet");
     GtkWidget *rescan = gtk_button_new_with_mnemonic("_Rescan wallet");
     GtkWidget *balance = gtk_button_new_with_mnemonic("Wallet _balance");
+    GtkWidget *coins = gtk_button_new_with_mnemonic("_Coins");
     GtkWidget *preview = gtk_button_new_with_mnemonic("_Payment preview");
     GtkWidget *next = gtk_button_new_with_mnemonic("Next _unused receive");
     GtkWidget *history = gtk_button_new_with_mnemonic("Wallet _history");
@@ -1445,7 +1530,7 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     g_object_set_data(G_OBJECT(window), wallet_selection_label, label);
     GPtrArray *actions = g_ptr_array_new();
     g_object_set_data_full(G_OBJECT(window), wallet_actions_key, actions, (GDestroyNotify)g_ptr_array_unref);
-    GtkWidget *const selected_only[] = {close, receive, rescan, balance, preview, next, history, reservations, backup};
+    GtkWidget *const selected_only[] = {close, receive, rescan, balance, coins, preview, next, history, reservations, backup};
     for (size_t i = 0; i < G_N_ELEMENTS(selected_only); ++i) g_ptr_array_add(actions, selected_only[i]);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
@@ -1455,6 +1540,8 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_box_pack_start(GTK_BOX(bar), balance, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), backup, FALSE, FALSE, 0);
     g_signal_connect(backup, "clicked", G_CALLBACK(backup_wallet), window);
+    gtk_box_pack_start(GTK_BOX(payments), coins, FALSE, FALSE, 0);
+    g_signal_connect(coins, "clicked", G_CALLBACK(coins_wallet), window);
     gtk_box_pack_start(GTK_BOX(payments), history, FALSE, FALSE, 0);
     g_signal_connect(history, "clicked", G_CALLBACK(history_wallet), window);
     gtk_box_pack_start(GTK_BOX(payments), reservations, FALSE, FALSE, 0);
