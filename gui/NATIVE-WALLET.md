@@ -50,7 +50,7 @@ can save and clear Unicode labels without changing coin eligibility. Its limit
 is 127 UTF-8 bytes after trimming; it refuses to replace an existing label
 that is too long to review. Select eligible rows to preview a spend or review
 it on the managed private devnet. The reviewed selection cannot silently
-pick a different coin. Fee bumps remain open.
+pick a different coin.
 
 The desktop Balance action reports confirmed, owned outputs from one observed
 local tip. It mirrors the official GUI's mature-only frozen bucket and lists
@@ -89,7 +89,12 @@ passphrase (blank only for an unencrypted wallet), check the verification
 box, and explicitly choose **Sign and submit on private devnet**. A node
 acceptance is not a confirmation; an unverifiable receipt leaves inputs
 reserved. Attached nodes and public networks have no send action. The
-official fee slider, fee bumps, and full pending reconciliation remain open.
+official fee slider and full pending reconciliation remain open. The official
+desktop carries fee-bump eligibility in history, but submission belongs to
+the [v0.0.7 wallet CLI](https://github.com/scruple-money/scruple/blob/v0.0.7/src/main.rs#L3200-L3340),
+not the desktop. [Fee planning and wire encoding](https://github.com/Named666/scruple-c/pull/144)
+and [signed-input checks](https://github.com/Named666/scruple-c/pull/145) are
+implemented, but the C CLI still cannot sign or submit a fee bump.
 
 The integration fixture verifies three separate refusals and one confirmed
 0.1 XSL transfer on disposable C and Rust devnets. It checks the actual output
