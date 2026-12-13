@@ -1083,6 +1083,11 @@ typedef struct {
     gboolean prompted, displayed, reviewed, result;
 } CoinsFixture;
 
+static gboolean is_coin_review(CoinAction action)
+{
+    return action == REVIEW_CANCEL_COINS || action == REVIEW_SWEEP_COINS;
+}
+
 static gboolean drive_coins(gpointer data)
 {
     CoinsFixture *f = data;
@@ -1090,7 +1095,7 @@ static gboolean drive_coins(gpointer data)
     const gboolean cancelled = f->action == CANCEL_FREEZE || f->action == CANCEL_LABEL;
     const gboolean preview = f->action == QUOTE_COINS || f->action == SWEEP_COINS;
     const gboolean sweep_review = f->action == REVIEW_SWEEP_COINS;
-    const gboolean review = f->action == REVIEW_CANCEL_COINS || sweep_review;
+    const gboolean review = is_coin_review(f->action);
     GtkDialog *d = dialog_named("Read wallet coins");
     if (d && !f->prompted) {
         GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
@@ -1275,7 +1280,7 @@ static void exercise_coin_action(Test *test, unsigned rows, const char *state, c
     g_assert_cmpint(f.reviewed, ==, action != READ_COINS && action != READ_EMPTY_LABEL);
     gboolean saved = action == FREEZE_COIN || action == UNFREEZE_COIN || action == SAVE_LABEL || action == REMOVE_LABEL;
     g_assert_cmpint(f.result, ==, saved || action == WRONG_FREEZE || action == QUOTE_COINS ||
-                    action == SWEEP_COINS || action == REVIEW_CANCEL_COINS);
+                    action == SWEEP_COINS || is_coin_review(action));
     if (saved)
         g_assert_true(a != b || memcmp(before, after, a));
     else {
