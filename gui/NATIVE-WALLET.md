@@ -16,8 +16,10 @@ field and checks that it derives the saved HD seed before showing words.
 It requires explicit privacy confirmation and a fresh passphrase for an
 encrypted wallet. The displayed label is not selectable or copied; the
 app clears it on dismissal and wipes its own temporary secret buffers.
-No RPC, file writes, or WebView IPC are involved. Missing entropy in old
-files is reported separately; raw master seed export is not provided.
+No RPC, file writes, or WebView IPC are involved. If no mnemonic was stored, the dialog shows the exact wallet file to back
+up manually. A legacy HD wallet also has an explicit, off-by-default seed
+reveal. Non-HD files have no seed to reveal. Neither path exports a file
+or copies any secret.
 The fixture compares known words in encrypted Rust and C wallets, and
 checks cancel, incorrect password and exact re-display in GTK.
 
@@ -34,9 +36,11 @@ The native Linux tests drive the real GTK dialogs under Xvfb and cover
 create, open, receive, recovery/rescan, and the [four custom-entropy inputs](https://github.com/Named666/scruple-c/pull/127)
 (dice, coin flips, hex and text). Custom entropy is optional and mixes in OS
 randomness by default. The separate rendered WebKit smoke covers CrossWeb.
-Remaining wallet gaps include startup selection and application lock/unlock,
-wallet-file export, paper and legacy seed backup, migration, advanced send
-and reconciliation, and multisig. No WSL or public-network test is part of
+[Startup selection](https://github.com/Named666/scruple-c/pull/148) accepts
+an explicit file or a named wallet. [Encrypt wallet](https://github.com/Named666/scruple-c/pull/147)
+upgrades a selected plaintext file without changing its decrypted contents.
+Remaining gaps include application-level lock/unlock, other wallet workflows,
+advanced send and reconciliation, and multisig and its paper backups. No WSL or public-network test is part of
 these checks.
 
 The [Coins list](https://github.com/Named666/scruple-c/pull/129) shows the 64

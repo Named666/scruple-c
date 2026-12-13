@@ -3,6 +3,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet.h"
 #include "wallet_crypto.h"
+#include "wallet_file.h"
+#include "wallet_write_internal.h"
 #include "devnet.h"
 #include "wallet_gtk.h"
 
@@ -974,6 +976,95 @@ static void exercise_startup_unlock(Test *test)
     g_free(after);
 }
 
+typedef struct {
+    const char *file, *seed;
+    gboolean saw_warning, saw_prompt, saw_result;
+} LegacyFixture;
+
+static gboolean drive_legacy_backup(gpointer data)
+{
+    LegacyFixture *fx = data;
+    GtkDialog *d = dialog_named("Reveal recovery words?");
+    if (d && !fx->saw_warning) {
+        fx->saw_warning = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Unlock recovery words");
+    if (d && !fx->saw_prompt) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(pass);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+        fx->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Back up legacy wallet offline");
+    if (d && !fx->saw_result) {
+        const char *path = label_prefix(GTK_WIDGET(d), "Wallet file: ");
+        g_assert_nonnull(path);
+        g_assert_true(g_str_has_suffix(path, fx->file));
+        GtkWidget *toggle = find_type(GTK_WIDGET(d), GTK_TYPE_TOGGLE_BUTTON, "Show legacy HD seed");
+        if (fx->seed) {
+            g_assert_nonnull(toggle);
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_LABEL, fx->seed));
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), TRUE);
+            GtkWidget *secret = find_type(GTK_WIDGET(d), GTK_TYPE_LABEL, fx->seed);
+            g_assert_nonnull(secret);
+            g_assert_false(gtk_label_get_selectable(GTK_LABEL(secret)));
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_BUTTON, "Copy"));
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), FALSE);
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_LABEL, fx->seed));
+        } else g_assert_null(toggle);
+        fx->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void exercise_legacy_backup(Test *test)
+{
+    GtkWidget *backup = find_type(test->toolbar, GTK_TYPE_BUTTON, "Recovery _words");
+    g_assert_nonnull(backup);
+    char seed[SCRUPLE_BACKUP_SEED_HEX];
+    memset(seed, 'b', sizeof seed - 1);
+    seed[sizeof seed - 1] = 0;
+    for (int hd = 0; hd <= 1; ++hd) {
+        char *path = g_build_filename(test->directory, hd ? "backup-hd-fixture.json" : "backup-old-fixture.json", NULL);
+        char *payload = hd ? g_strdup_printf("{\"master_seed_hex\":\"%s\",\"keys\":[]}", seed) :
+                             g_strdup("{\"keys\":[]}");
+        XslWalletBytes file = {0};
+        g_assert_true(xsl_wallet_make_envelope(xsl_wallet_span(payload, strlen(payload)), PASSWORD, &file));
+        xsl_wallet_crypto_wipe(payload, strlen(payload));
+        g_free(payload);
+        g_assert_cmpint(xsl_wallet_file_create_atomic_0600(path, file.data, file.size), ==, XSL_WALLET_FILE_OK);
+        switch_fixture(test, SWITCH_VALID, path, path);
+        LegacyFixture fx = {.file = path, .seed = hd ? seed : NULL};
+        guint tick = g_timeout_add(40, drive_legacy_backup, &fx);
+        guint watchdog = g_timeout_add_seconds(35, timeout, test);
+        gtk_button_clicked(GTK_BUTTON(backup));
+        while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+        g_source_remove(tick);
+        g_source_remove(watchdog);
+        g_assert_true(fx.saw_warning && fx.saw_prompt && fx.saw_result);
+        char *after;
+        gsize size;
+        g_assert_true(g_file_get_contents(path, &after, &size, NULL));
+        g_assert_cmpuint(size, ==, file.size);
+        g_assert_true(!memcmp(after, file.data, size));
+        xsl_wallet_bytes_wipe(file);
+        g_free(after);
+        switch_fixture(test, SWITCH_VALID, test->path, test->path);
+        char *lock = g_strconcat(path, ".lock", NULL);
+        g_assert_cmpint(g_unlink(lock), ==, 0);
+        g_assert_cmpint(g_unlink(path), ==, 0);
+        g_free(lock);
+        g_free(path);
+    }
+    xsl_wallet_crypto_wipe(seed, sizeof seed);
+}
+
 static void exercise_recovery_lock(Test *test)
 {
     char *former = test->path;
@@ -1473,6 +1564,7 @@ static gboolean exercise(gpointer data)
     exercise_selection(test);
     exercise_encryption(test);
     exercise_startup_unlock(test);
+    exercise_legacy_backup(test);
     exercise_recovery_lock(test);
     exercise_byoe(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");

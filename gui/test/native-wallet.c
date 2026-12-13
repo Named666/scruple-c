@@ -34,6 +34,23 @@ int main(int argc, char **argv)
     assert(argc >= 3 && argc <= 7);
     XslWalletReceive first, current;
     int encrypted;
+    if (!strcmp(argv[1], "legacy-backup")) {
+        assert(argc == 4);
+        int hd = !strcmp(argv[3], "hd");
+        ScrupleWalletBackup info;
+        memset(&info, 0x5a, sizeof info);
+        assert(scruple_gui_wallet_backup_read(argv[2], "not-the-passphrase", &info) == XSL_WALLET_VIEW_AUTH);
+        for (size_t i = 0; i < sizeof info; ++i) assert(!((unsigned char *)&info)[i]);
+        assert(scruple_gui_wallet_backup_read(argv[2], PASS, &info) == XSL_WALLET_VIEW_OK);
+        assert(info.kind == (hd ? SCRUPLE_BACKUP_LEGACY_HD : SCRUPLE_BACKUP_LEGACY));
+        assert(!info.mnemonic[0]);
+        if (hd) {
+            assert(strlen(info.seed_hex) == 128);
+            for (size_t i = 0; i < 128; ++i) assert(info.seed_hex[i] == 'b');
+        } else assert(!info.seed_hex[0]);
+        xsl_wallet_crypto_wipe(&info, sizeof info);
+        return 0;
+    }
     if (!strcmp(argv[1], "encrypt-existing")) {
         assert(argc == 3);
         XslWalletDocument before, after;
