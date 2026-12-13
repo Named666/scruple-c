@@ -48,7 +48,9 @@ wrong passphrase, freezing, unfreezing, and restored eligibility. This is
 not full coin control. The [local coin label editor](https://github.com/Named666/scruple-c/pull/133)
 can save and clear Unicode labels without changing coin eligibility. Its limit
 is 127 UTF-8 bytes after trimming; it refuses to replace an existing label
-that is too long to review. Explicit spend selection and fee bumps remain open.
+that is too long to review. Select eligible rows to preview a spend or review
+it on the managed private devnet. The reviewed selection cannot silently
+pick a different coin. Fee bumps remain open.
 
 The desktop Balance action reports confirmed, owned outputs from one observed
 local tip. It mirrors the official GUI's mature-only frozen bucket and lists
@@ -58,13 +60,13 @@ funded devnets test tip 0 (empty), tip 1 (one immature reward), and tip 2
 (the same reward becomes spendable). A same-height reorg fixture tests that
 a mixed-tip result is discarded and that the cookie is pinned across reads.
 
-**Payment preview** is a read-only estimate at the minimum relay rate with
-a checked network-specific address, an exact decimal XSL amount, or explicit
-Send Max. The private devnet fixture verifies that an immature reward cannot
+**Payment preview** is read-only. Use a checked network-specific address
+and an exact decimal XSL amount or explicit Send Max. The exact fee rate
+defaults to 1 grain per byte. From a complete local mempool snapshot,
+Economy, Normal and Priority fill the same editable rate field. The private devnet fixture verifies that an immature reward cannot
 be selected, then checks the mature reward's size, fee, recipient amount and
 change against the v0.0.7 quote oracle. The wallet file is unchanged. This
-does not sign, reserve coins, broadcast, or implement the official wallet's
-fee presets, coin control, or send workflow.
+does not sign, reserve coins, or broadcast.
 
 The C wallet now has a devnet-only, two-step review/confirm API beneath the
 desktop. A review keeps no passphrase and does not write the wallet. It
@@ -80,14 +82,14 @@ the review cannot be used to retry.
 non-listening devnet. To avoid writing test reservations into a regular
 wallet, the action accepts only the session's default `wallet.json`.
 Create a fresh test wallet there rather than copying your real wallet.
-Enter a fixed amount first, then verify the full recipient, amount, fee,
-change, and debit in a separate native confirmation. Re-enter the
+Enter a fixed amount or select Send Max, then verify the full recipient,
+amount, fee, change, and debit in a separate native confirmation. Send Max
+shows one recipient, no change, and the exact fee before signing. Re-enter the
 passphrase (blank only for an unencrypted wallet), check the verification
 box, and explicitly choose **Sign and submit on private devnet**. A node
 acceptance is not a confirmation; an unverifiable receipt leaves inputs
 reserved. Attached nodes and public networks have no send action. The
-official fee presets, executable Send Max, coin control, and full pending
-history remain open.
+official fee slider, fee bumps, and full pending reconciliation remain open.
 
 The integration fixture verifies three separate refusals and one confirmed
 0.1 XSL transfer on disposable C and Rust devnets. It checks the actual output
