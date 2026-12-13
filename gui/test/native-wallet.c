@@ -57,6 +57,40 @@ int main(int argc, char **argv)
         puts(first.address);
         return 0;
     }
+    if (!strcmp(argv[1], "coins-fixture")) {
+        assert(argc == 3);
+        char phrase[XSL_BIP39_PHRASE_MAX];
+        assert(scruple_gui_wallet_create(argv[2], NULL, phrase, &first) == XSL_WALLET_CREATE_OK);
+        xsl_wallet_crypto_wipe(phrase, sizeof phrase);
+        return 0;
+    }
+    if (!strncmp(argv[1], "coins-", 6)) {
+        assert(argc == 5);
+        XslRpcClient rpc = {argv[3], argv[4], 2000};
+        XslWalletCoinPage page;
+        XslWalletBalanceResult r = scruple_gui_wallet_coins(argv[2], NULL, &rpc, &page);
+        if (!strcmp(argv[1], "coins-stale") || !strcmp(argv[1], "coins-conflict") ||
+            !strcmp(argv[1], "coins-foreign")) {
+            assert(r == (!strcmp(argv[1], "coins-stale") ? XSL_WALLET_BALANCE_STALE :
+                                                           XSL_WALLET_BALANCE_RESPONSE));
+            assert(!page.count && !page.total && !page.tip[0]);
+            return 0;
+        }
+        assert(!strcmp(argv[1], "coins-classify") && r == XSL_WALLET_BALANCE_OK);
+        assert(page.count == 5 && page.total == 5 && page.height == 4 && page.tip[0] == '1');
+        const XslWalletCoinRow *c = page.rows;
+        assert(c[0].point.height == 4 && c[0].confirmations == 1 && c[0].coinbase &&
+               !c[0].mature && !c[0].selectable && c[0].creating_txid[0] == 4);
+        assert(c[1].point.height == 3 && c[1].point.tx_index == 2 && c[1].point.out_index == 0 &&
+               c[1].amount == 7000 && c[1].mature && c[1].frozen && !c[1].selectable &&
+               !strcmp(c[1].label, "keep frozen"));
+        assert(c[2].point.height == 3 && c[2].point.tx_index == 2 && c[2].point.out_index == 1 &&
+               c[2].mature && c[2].pending && !c[2].selectable);
+        assert(c[3].point.height == 3 && c[3].point.tx_index == 1 && c[3].selectable &&
+               c[3].label_too_long && !c[3].label[0]);
+        assert(c[4].point.height == 1 && c[4].confirmations == 4 && c[4].selectable);
+        return 0;
+    }
     if (!strcmp(argv[1], "catalog")) {
         assert(argc == 3 || argc == 4);
         ScrupleWalletCatalog list;
@@ -254,6 +288,16 @@ int main(int argc, char **argv)
         assert(b.output_count == (b.height ? 1 : 0));
         assert(b.spendable == spend && b.frozen == 0 && b.pending == 0);
         assert(b.immature == (b.height == 1 ? UINT64_C(100000000) : 0));
+        XslWalletCoinPage coins;
+        assert(scruple_gui_wallet_coins(argv[2], PASS, &rpc, &coins) == XSL_WALLET_BALANCE_OK);
+        assert(coins.height == b.height && coins.count == b.output_count && coins.total == coins.count);
+        if (coins.count) {
+            const XslWalletCoinRow *coin = &coins.rows[0];
+            assert(coin->point.height == 1 && coin->point.tx_index == 0 && coin->point.out_index == 0);
+            assert(coin->amount == UINT64_C(100000000) && coin->coinbase &&
+                   coin->confirmations == b.height && coin->mature == (b.height == 2) &&
+                   coin->selectable == (b.height == 2) && !coin->frozen && !coin->pending);
+        }
         return 0;
     } else if (!strcmp(argv[1], "rescan") || !strcmp(argv[1], "funded-rescan")) {
         assert(argc == 5);

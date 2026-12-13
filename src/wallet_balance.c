@@ -2,6 +2,8 @@
 #include "wallet_document.h"
 #include "wallet_rpc_coin.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,6 +14,9 @@ enum { MATURE = 1, FROZEN = 2, PENDING = 4, LIVE_HISTORY = 8, DEAD_HISTORY = 16 
 typedef struct {
     XslOutPoint point;
     uint64_t amount;
+    XslHash txid, hash;
+    uint8_t version;
+    int coinbase;
     unsigned flags;
     size_t order;
 } Coin;
@@ -47,7 +52,23 @@ static void *grow(void *p, size_t *capacity, size_t limit, size_t element_size)
     return q;
 }
 
-static XslWalletBalanceResult receive_coins(XslJsonView result, Coins *set)
+static void hash_text(const XslHash hash, char out[65])
+{
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(XslHash); ++i) {
+        out[2*i] = hex[hash[i] >> 4];
+        out[2*i+1] = hex[hash[i] & 15];
+    }
+    out[64] = 0;
+}
+
+static int hash_order(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static XslWalletBalanceResult receive_coins(XslJsonView result, Coins *set,
+                                            const char *const hashes[], size_t count)
 {
     XslJsonArray it;
     XslJsonView row;
@@ -56,7 +77,15 @@ static XslWalletBalanceResult receive_coins(XslJsonView result, Coins *set)
     while ((next = xsl_json_next(&it, &row)) > 0) {
         XslWalletRpcCoin wire;
         if (!xsl_wallet_rpc_coin(row, &wire)) return XSL_WALLET_BALANCE_RESPONSE;
-        Coin c = {.point = wire.point, .amount = wire.amount};
+        char encoded[65];
+        hash_text(wire.hash, encoded);
+        const char *key = encoded;
+        if (!bsearch(&key, hashes, count, sizeof *hashes, hash_order))
+            return XSL_WALLET_BALANCE_RESPONSE;
+        Coin c = {.point = wire.point, .amount = wire.amount,
+                  .version = wire.version, .coinbase = wire.coinbase};
+        memcpy(c.txid, wire.txid, sizeof c.txid);
+        memcpy(c.hash, wire.hash, sizeof c.hash);
         if (set->count == set->capacity) {
             Coin *p = grow(set->coins, &set->capacity, MAX_COINS, sizeof *p);
             if (!p) return XSL_WALLET_BALANCE_RESOURCES;
@@ -89,14 +118,9 @@ static XslWalletBalanceResult fetch(const XslRpcClient *rpc, const XslRpcPin *pi
     do {
         size_t n = 0;
         while (n < HASH_BATCH && (next = xsl_json_next(&keys, &row)) > 0) {
-            static const char hex[] = "0123456789abcdef";
             XslWalletPublicKey key;
             if (!xsl_wallet_read_key(row, &key, 0)) return XSL_WALLET_BALANCE_INVALID;
-            for (size_t j = 0; j < sizeof key.hash; ++j) {
-                hashes[n][2*j] = hex[key.hash[j] >> 4];
-                hashes[n][2*j+1] = hex[key.hash[j] & 15];
-            }
-            hashes[n][64] = 0;
+            hash_text(key.hash, hashes[n]);
             refs[n] = hashes[n];
             ++n;
         }
@@ -107,7 +131,8 @@ static XslWalletBalanceResult fetch(const XslRpcClient *rpc, const XslRpcPin *pi
             *error = pin ? xsl_rpc_pinned_read(pin, XSL_RPC_READ_UTXOS, 0, refs, n, &answer) :
                            xsl_rpc_client_read(rpc, XSL_RPC_READ_UTXOS, 0, refs, n, &answer);
             if (*error != XSL_RPC_CALL_OK) return XSL_WALLET_BALANCE_RPC;
-            XslWalletBalanceResult result = receive_coins(answer.result, coins);
+            qsort(refs, n, sizeof *refs, hash_order);
+            XslWalletBalanceResult result = receive_coins(answer.result, coins, refs, n);
             xsl_rpc_answer_free(&answer);
             if (result != XSL_WALLET_BALANCE_OK) return result;
         }
@@ -115,9 +140,13 @@ static XslWalletBalanceResult fetch(const XslRpcClient *rpc, const XslRpcPin *pi
     if (coins->count) {
         qsort(coins->coins, coins->count, sizeof *coins->coins, order_coin);
         size_t n = 1;
-        for (size_t i = 1; i < coins->count; ++i)
-            if (xsl_wallet_rpc_point_order(&coins->coins[n - 1].point, &coins->coins[i].point))
-                coins->coins[n++] = coins->coins[i];
+        for (size_t i = 1; i < coins->count; ++i) {
+            const Coin *a = &coins->coins[n - 1], *b = &coins->coins[i];
+            if (xsl_wallet_rpc_point_order(&a->point, &b->point)) coins->coins[n++] = *b;
+            else if (a->amount != b->amount || a->version != b->version || a->coinbase != b->coinbase ||
+                     a->flags != b->flags || memcmp(a->hash, b->hash, sizeof a->hash) ||
+                     memcmp(a->txid, b->txid, sizeof a->txid)) return XSL_WALLET_BALANCE_RESPONSE;
+        }
         coins->count = n;
     }
     return requested ? XSL_WALLET_BALANCE_OK : XSL_WALLET_BALANCE_EMPTY;
@@ -226,11 +255,66 @@ static XslWalletBalanceResult read_tip(const XslRpcPin *pin, Tip *tip, XslRpcCal
     return ok ? XSL_WALLET_BALANCE_OK : XSL_WALLET_BALANCE_RESPONSE;
 }
 
+static int display_order(const void *a, const void *b)
+{
+    const XslOutPoint *x = &((const Coin *)a)->point, *y = &((const Coin *)b)->point;
+    if (x->height != y->height) return x->height > y->height ? -1 : 1;
+    if (x->tx_index != y->tx_index) return x->tx_index > y->tx_index ? -1 : 1;
+    return (x->out_index > y->out_index) - (x->out_index < y->out_index);
+}
+
+static int coins_page(Coins *coins, XslJsonView labels, const Tip *tip, XslWalletCoinPage *out)
+{
+    if (coins->count) qsort(coins->coins, coins->count, sizeof *coins->coins, display_order);
+    size_t count = coins->count < XSL_WALLET_COIN_ROWS ? coins->count : XSL_WALLET_COIN_ROWS;
+    char keys[XSL_WALLET_COIN_ROWS][48];
+    const char *names[XSL_WALLET_COIN_ROWS];
+    XslJsonView values[XSL_WALLET_COIN_ROWS] = {{0}};
+    for (size_t i = 0; i < count; ++i) {
+        XslOutPoint point = coins->coins[i].point;
+        if (point.height > tip->height) return 0;
+        int n = snprintf(keys[i], sizeof keys[i], "%" PRIu64 ":%" PRIu32 ":%" PRIu32,
+                         point.height, point.tx_index, point.out_index);
+        if (n < 0 || (size_t)n >= sizeof keys[i]) return 0;
+        names[i] = keys[i];
+    }
+    if (labels.start && !xsl_json_fields(labels, names, values, count)) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        const Coin *coin = &coins->coins[i];
+        XslWalletCoinRow *row = &out->rows[i];
+        row->point = coin->point;
+        row->amount = coin->amount;
+        uint64_t age = tip->height - coin->point.height;
+        row->confirmations = age == UINT64_MAX ? age : age + 1;
+        row->address_version = coin->version;
+        row->coinbase = coin->coinbase;
+        row->mature = !!(coin->flags & MATURE);
+        row->frozen = !!(coin->flags & FROZEN);
+        row->pending = !!(coin->flags & PENDING);
+        row->selectable = row->mature && !row->frozen && !row->pending;
+        memcpy(row->address_hash, coin->hash, sizeof row->address_hash);
+        memcpy(row->creating_txid, coin->txid, sizeof row->creating_txid);
+        if (values[i].start) {
+            size_t len;
+            if (!xsl_rpc_json_text(&values[i], NULL, 0, &len)) return 0;
+            row->label_too_long = len >= sizeof row->label;
+            if (!row->label_too_long && (!xsl_wallet_text(values[i], row->label, sizeof row->label) ||
+                                         strlen(row->label) != len)) return 0;
+        }
+    }
+    out->count = count;
+    out->total = coins->count;
+    out->height = tip->height;
+    memcpy(out->tip, tip->hash, sizeof out->tip);
+    return 1;
+}
+
 static XslWalletBalanceResult wallet_balance(const char *path, XslWalletPassphrase pass, void *ctx,
-                                              const XslRpcClient *rpc, XslWalletBalance *out, int desktop)
+                                              const XslRpcClient *rpc, XslWalletBalance *out, int desktop,
+                                              XslWalletCoinPage *page)
 {
     static const char *const names[] = {"keys", "pending_spent", "frozen_outpoints",
-        "tx_history", "tx_statuses", "master_seed_hex", "mnemonic_entropy_hex"};
+        "tx_history", "tx_statuses", "master_seed_hex", "mnemonic_entropy_hex", "labels"};
     XslJsonView f[COUNT(names)];
     XslWalletDocument doc;
     *out = (XslWalletBalance){0};
@@ -268,6 +352,10 @@ static XslWalletBalanceResult wallet_balance(const char *path, XslWalletPassphra
         r = XSL_WALLET_BALANCE_INVALID;
         goto done;
     }
+    if (page && !coins_page(&coins, f[7], &initial, page)) {
+        r = XSL_WALLET_BALANCE_INVALID;
+        goto done;
+    }
     out->output_count = coins.count;
     for (size_t i = 0; i < coins.count; ++i) {
         const Coin *c = &coins.coins[i];
@@ -291,11 +379,23 @@ done:
 XslWalletBalanceResult xsl_wallet_balance(const char *path, XslWalletPassphrase pass, void *ctx,
                                           const XslRpcClient *rpc, XslWalletBalance *out)
 {
-    return wallet_balance(path, pass, ctx, rpc, out, 0);
+    return wallet_balance(path, pass, ctx, rpc, out, 0, NULL);
 }
 
 XslWalletBalanceResult xsl_wallet_balance_desktop(const char *path, XslWalletPassphrase pass, void *ctx,
                                                   const XslRpcClient *rpc, XslWalletBalance *out)
 {
-    return wallet_balance(path, pass, ctx, rpc, out, 1);
+    return wallet_balance(path, pass, ctx, rpc, out, 1, NULL);
+}
+
+XslWalletBalanceResult xsl_wallet_coins_desktop(const char *path, XslWalletPassphrase pass,
+    void *ctx, const XslRpcClient *rpc, XslWalletCoinPage *out)
+{
+    *out = (XslWalletCoinPage){0};
+    XslWalletBalance balance;
+    XslWalletBalanceResult result = wallet_balance(path, pass, ctx, rpc, &balance, 1, out);
+    if (result != XSL_WALLET_BALANCE_OK) *out = (XslWalletCoinPage){0};
+    out->wallet_error = balance.wallet_error;
+    out->rpc_error = balance.rpc_error;
+    return result;
 }

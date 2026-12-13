@@ -161,6 +161,12 @@ XslWalletBalanceResult scruple_gui_wallet_balance(const char *path, const char *
 }
 
 
+XslWalletBalanceResult scruple_gui_wallet_coins(const char *path, const char *password,
+    const XslRpcClient *rpc, XslWalletCoinPage *out)
+{
+    return xsl_wallet_coins_desktop(path, passphrase, &password, rpc, out);
+}
+
 static int parse_xsl(const char *s, uint64_t *grains)
 {
     const uint64_t unit = UINT64_C(100000000);

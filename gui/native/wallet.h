@@ -66,4 +66,6 @@ XslDevnetSendStatus scruple_gui_wallet_confirm_leased(XslDevnetReview *, const c
 XslWalletCreateResult scruple_gui_wallet_create_byoe_leased(const char *, const char *,
     const uint8_t [static XSL_WALLET_ENTROPY_BYTES], char [static XSL_BIP39_PHRASE_MAX],
     XslWalletReceive *, const XslWalletLock *);
+XslWalletBalanceResult scruple_gui_wallet_coins(const char *, const char *,
+    const XslRpcClient *, XslWalletCoinPage *);
 #endif

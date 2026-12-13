@@ -112,3 +112,67 @@ with TemporaryDirectory(prefix="scruple-local-reservation-") as temp:
         subprocess.run([binary, command, wallet], check=True, timeout=30)
         assert wallet.read_bytes() == before
 print("Orphaned, duplicate, malformed and unsafe-mode reservation fixtures passed.")
+
+with TemporaryDirectory(prefix="scruple-desktop-coins-") as temp:
+    root = Path(temp)
+    wallet = root / "wallet.json"
+    cookie = root / ".cookie"
+    cookie.touch(mode=0o600)
+    cookie.write_text("c" * 64)
+    subprocess.run([binary, "coins-fixture", wallet], check=True, timeout=30)
+    state = json.loads(wallet.read_bytes())
+    payload = state["wallet"]
+    payload["frozen_outpoints"] = [{"height": 3, "tx_index": 2, "out_index": 0}]
+    payload["pending_spent"] = [{"height": 3, "tx_index": 2, "out_index": 1}]
+    payload["labels"] = {"3:2:0": "keep frozen", "3:1:1": "x" * 256}
+    wallet.write_text(json.dumps(state))
+    before = wallet.read_bytes()
+    seen = []
+
+    def row(h, tx, out, mature=True, amount=7000):
+        return {"outpoint": {"height": h, "tx_index": tx, "out_index": out},
+                "utxo": {"output": {"amount": amount, "addr_hash": [1] * 32, "addr_version": 1},
+                         "txid": [h] * 32, "is_coinbase": h == 4},
+                "mature": mature}
+
+    class CoinFixture(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            assert self.headers["X-Scruple-Cookie"] == "c" * 64
+            req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method = req["method"]
+            seen.append(method)
+            if method == "info":
+                tip = "2" if mode == "coins-stale" and len(seen) == 3 else "1"
+                data = {"height": 4, "tip_hash": tip * 64, "network": "devnet"}
+            else:
+                assert method == "utxos" and len(req["params"]["addr_hashes"]) == 1
+                data = [row(3, 2, 1), row(4, 0, 0, mature=False), row(3, 1, 1), row(1, 9, 0),
+                        row(3, 2, 0), row(3, 2, 0)]
+                if mode == "coins-conflict":
+                    data.append(row(3, 2, 0, amount=8000))
+                if mode != "coins-foreign":
+                    for entry in data:
+                        entry["utxo"]["output"]["addr_hash"] = list(bytes.fromhex(req["params"]["addr_hashes"][0]))
+            body = json.dumps({"ok": True, "result": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    for mode in ("coins-classify", "coins-stale", "coins-conflict", "coins-foreign"):
+        seen.clear()
+        with HTTPServer(("127.0.0.1", 0), CoinFixture) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                subprocess.run([binary, mode, wallet, f"127.0.0.1:{server.server_port}", cookie],
+                               check=True, timeout=30)
+            finally:
+                server.shutdown()
+                worker.join()
+        assert seen == (["info", "utxos"] if mode in ("coins-conflict", "coins-foreign") else ["info", "utxos", "info"])
+        assert wallet.read_bytes() == before
+print("Coin rows match Rust ordering and spendability; stale tips and inconsistent duplicates are rejected.")
