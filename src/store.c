@@ -856,6 +856,45 @@ int xsl_store_utxo_count(XslStore *s, uint64_t *out)
     return ok;
 }
 
+int xsl_store_utxo_analytics(XslStore *s, XslStoreUtxoAnalytics *out)
+{
+    if (!s || !out || !xsl_store_read_begin(s)) return 0;
+    XslIndexedHeader tip;
+    XslUtxoAnalyticsScan scan = {0};
+    XslStoreUtxoAnalytics result;
+    uint64_t expected, decoded = 0;
+    int ok = xsl_store_tip(s, &tip) && xsl_store_utxo_count(s, &expected);
+    sqlite3_stmt *q = NULL;
+    if (ok) ok = sqlite3_prepare_v2(s->db,
+        "SELECT a.k,u.v FROM addr_utxo a LEFT JOIN utxo u ON u.k=substr(a.k,33,16)"
+        " ORDER BY a.k", -1, &q, NULL) == SQLITE_OK;
+    int step = SQLITE_DONE;
+    while (ok && (step = sqlite3_step(q)) == SQLITE_ROW) {
+        uint8_t index[XSL_HASH_SIZE + KEY], value[VALUE];
+        XslOutPoint op;
+        XslUtxo coin;
+        if (!blob(q, 0, index, sizeof index) || !blob(q, 1, value, VALUE) || decoded == expected) {
+            ok = 0;
+            break;
+        }
+        decode_key(index + XSL_HASH_SIZE, &op);
+        if (!decode_value(value, &op, &coin) || memcmp(index, coin.output.address_hash, XSL_HASH_SIZE) ||
+            !xsl_utxo_analytics_add(&scan, &coin)) {
+            ok = 0;
+            break;
+        }
+        ++decoded;
+    }
+    if (ok) ok = step == SQLITE_DONE && decoded == expected &&
+                 xsl_utxo_analytics_finish(&scan, &result.summary);
+    sqlite3_finalize(q);
+    if (!xsl_store_read_end(s) || !ok) return 0;
+    result.height = tip.height;
+    memcpy(result.tip, tip.id, sizeof result.tip);
+    *out = result;
+    return 1;
+}
+
 int xsl_store_has_txindex(const XslStore *s)
 {
     return s->txindex_enabled;
