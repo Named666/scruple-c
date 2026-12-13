@@ -138,7 +138,9 @@ receive index 0. Write the words down offline when prompted. **Open wallet**
 opens or switches to an existing private file (mode 0600). The toolbar names the selected
 wallet and shows whether its file is encrypted. **Close wallet** clears the
 selection and disables wallet actions until another file is opened. It does
-not delete or rewrite the file. **New receive address** writes the
+not delete or rewrite the file. **Lock wallet** does the same for an
+encrypted wallet and shows that it is locked; reopening requires the
+passphrase. **New receive address** writes the
 next receive address back to that file. The UI prompts again for a passphrase
 on each operation; it does not keep a decrypted wallet open in memory. These
 controls are native GTK, not WebView IPC. **Recovery words** reopens the
