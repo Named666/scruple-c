@@ -21,13 +21,21 @@ files is reported separately; raw master seed export is not provided.
 The fixture compares known words in encrypted Rust and C wallets, and
 checks cancel, incorrect password and exact re-display in GTK.
 
+The selected file and its encryption status appear in the native toolbar.
+A successful switch or close clears the previous payment receipt hint;
+canceling or failing to authenticate a new file leaves the current selection
+unchanged. Close does not persist credentials, alter files, or imply that an
+exclusive session lock was ever acquired. The rendered fixture checks two
+encrypted wallets, cancel, bad passphrase, switch, close and reopen, while
+checking both files are unchanged.
+
 The contract tests call the backend used by the GTK dialogs. The hosted
 Linux test also renders the production GTK toolbar under Xvfb and drives
 Create, Open and New receive address through their real dialogs, checking
 masked inputs, recovery phrase display, file mode and the displayed address.
 The CrossWeb WebKit view is covered by its separate rendered smoke. The GTK
 recovery/rescan dialogs and error paths still need rendered testing. Remaining wallet
-parity includes the official wallet list and switcher, lock/unlock and
+parity includes the official discovered-wallet list, lock/unlock and
 long-lived exclusive lock, wallet-file export, legacy seed backup, existing-file migration,
 BYOE, network-specific receive QR, balance and history, freeze/coin control,
 send/receipt/reconciliation, and multisig. No WSL or public network test is

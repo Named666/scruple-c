@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD, BACKUP_CANCEL, BACKUP_BAD_PASS, BACKUP_REVEAL } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD, BACKUP_CANCEL, BACKUP_BAD_PASS, BACKUP_REVEAL, SWITCH_CANCEL, SWITCH_BAD_PASS, SWITCH_VALID } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
@@ -446,9 +446,46 @@ static gboolean handle_backup(Test *test)
     return G_SOURCE_CONTINUE;
 }
 
+static gboolean handle_switch(Test *test)
+{
+    GtkDialog *d = dialog_named("Open wallet file");
+    if (d && !test->saw_chooser) {
+        if (test->action == SWITCH_CANCEL) {
+            test->saw_chooser = TRUE;
+            gtk_dialog_response(d, GTK_RESPONSE_CANCEL);
+            return G_SOURCE_CONTINUE;
+        }
+        char *selected = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
+        if (!g_strcmp0(selected, test->path)) {
+            test->saw_chooser = TRUE;
+            gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        } else (void)gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(d), test->path);
+        g_free(selected);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Open Scruple wallet");
+    if (d && !test->saw_prompt) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(pass);
+        gtk_entry_set_text(GTK_ENTRY(pass), test->action == SWITCH_BAD_PASS ? "wrong" : PASSWORD);
+        test->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named(test->action == SWITCH_BAD_PASS ? NULL : "Encrypted wallet opened");
+    if (d && test->saw_prompt && !test->saw_result) {
+        if (test->action == SWITCH_BAD_PASS)
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Wallet not opened"));
+        test->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static gboolean handle_dialog(gpointer data)
 {
     Test *test = data;
+    if (test->action >= SWITCH_CANCEL) return handle_switch(test);
     if (test->action >= BACKUP_CANCEL) return handle_backup(test);
     if (test->action >= RESERVE_EMPTY) return handle_reservations(test);
     if (test->action >= HISTORY_EMPTY) return handle_history(test);
@@ -614,9 +651,77 @@ static void exercise_backup(Test *test)
     xsl_wallet_crypto_wipe(test->words, sizeof test->words);
 }
 
+static void require_selection(const Test *test, const char *path)
+{
+    char *name = path ? g_filename_display_basename(path) : NULL;
+    char *label = name ? g_strdup_printf("Selected wallet: %s (encrypted)", name) :
+                          g_strdup("No wallet selected");
+    g_assert_nonnull(find_type(test->toolbar, GTK_TYPE_LABEL, label));
+    GtkWidget *receive = find_type(test->toolbar, GTK_TYPE_BUTTON, "_New receive address");
+    GtkWidget *close = find_type(test->toolbar, GTK_TYPE_BUTTON, "C_lose wallet");
+    g_assert_cmpint(gtk_widget_is_sensitive(receive), ==, path != NULL);
+    g_assert_cmpint(gtk_widget_is_sensitive(close), ==, path != NULL);
+    g_free(name);
+    g_free(label);
+}
+
+static void switch_fixture(Test *test, Action action, char *target, const char *expected)
+{
+    char *former = test->path;
+    test->path = target;
+    test->action = action;
+    test->saw_chooser = test->saw_prompt = test->saw_result = FALSE;
+    GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON, "_Open wallet");
+    g_assert_nonnull(button);
+    guint tick = g_timeout_add(40, handle_dialog, test);
+    guint watchdog = g_timeout_add_seconds(15, timeout, test);
+    gtk_button_clicked(GTK_BUTTON(button));
+    g_source_remove(tick);
+    g_source_remove(watchdog);
+    g_assert_true(test->saw_chooser);
+    g_assert_cmpint(test->saw_prompt, ==, action != SWITCH_CANCEL);
+    g_assert_cmpint(test->saw_result, ==, action != SWITCH_CANCEL);
+    require_selection(test, expected);
+    test->path = former;
+}
+
+static void exercise_selection(Test *test)
+{
+    char *other = g_build_filename(test->directory, "other-fixture.json", NULL);
+    XslWalletReceive receive;
+    char phrase[XSL_BIP39_PHRASE_MAX];
+    g_assert_cmpint(scruple_gui_wallet_create(other, PASSWORD, phrase, &receive), ==, XSL_WALLET_CREATE_OK);
+    xsl_wallet_crypto_wipe(phrase, sizeof phrase);
+    char *before[2], *after;
+    gsize size[2], after_size;
+    const char *const files[] = {test->path, other};
+    for (unsigned i = 0; i < 2; ++i)
+        g_assert_true(g_file_get_contents(files[i], &before[i], &size[i], NULL));
+    switch_fixture(test, SWITCH_CANCEL, other, test->path);
+    switch_fixture(test, SWITCH_BAD_PASS, other, test->path);
+    switch_fixture(test, SWITCH_VALID, other, other);
+    GtkWidget *close = find_type(test->toolbar, GTK_TYPE_BUTTON, "C_lose wallet");
+    gtk_button_clicked(GTK_BUTTON(close));
+    require_selection(test, NULL);
+    switch_fixture(test, SWITCH_VALID, test->path, test->path);
+    for (unsigned i = 0; i < 2; ++i) {
+        g_assert_true(g_file_get_contents(files[i], &after, &after_size, NULL));
+        g_assert_cmpuint(after_size, ==, size[i]);
+        g_assert_cmpint(memcmp(after, before[i], size[i]), ==, 0);
+        g_free(after);
+        g_free(before[i]);
+    }
+    char *lock = g_strconcat(other, ".lock", NULL);
+    g_assert_cmpint(g_unlink(lock), ==, 0);
+    g_assert_cmpint(g_unlink(other), ==, 0);
+    g_free(lock);
+    g_free(other);
+}
+
 static gboolean exercise(gpointer data)
 {
     Test *test = data;
+    require_selection(test, NULL);
     static const char *const labels[] = {"_Create wallet", "_Open wallet", "_New receive address"};
     for (unsigned i = 0; i < G_N_ELEMENTS(labels); ++i) {
         test->action = (Action)i;
@@ -634,6 +739,7 @@ static gboolean exercise(gpointer data)
         g_assert_true(test->saw_result);
     }
     exercise_backup(test);
+    exercise_selection(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
     if (test->miner) {
         g_assert_nonnull(send);
