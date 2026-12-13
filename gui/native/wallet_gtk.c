@@ -1,9 +1,13 @@
+#define _POSIX_C_SOURCE 200809L
 #include "wallet_gtk.h"
 #include "wallet.h"
 #include "wallet_fee_presets.h"
 #include "wallet_byoe.h"
 #include "wallet_catalog.h"
 #include "wallet_crypto.h"
+#include "wallet_encrypt.h"
+
+#include <glib/gstdio.h>
 #include "wallet_coin_edit.h"
 #include "wallet_coin_label.h"
 #include "wallet_qr.h"
@@ -16,6 +20,7 @@ static const char last_txid_key[] = "scruple-native-last-devnet-txid";
 static const char wallet_bar_key[] = "scruple-native-wallet-bar";
 static const char wallet_selection_label[] = "scruple-wallet-selection-label";
 static const char wallet_actions_key[] = "scruple-selected-wallet-actions";
+static const char wallet_encryption_key[] = "scruple-wallet-encryption-action";
 static XslRpcClient wallet_rpc;
 static gboolean working;
 static char *devnet_wallet, *wallets_directory;
@@ -74,6 +79,7 @@ typedef struct {
     grefcount refs;
     char *path;
     XslWalletLock lock;
+    gboolean encrypted;
 } WalletSession;
 
 static WalletSession *session_ref(WalletSession *session)
@@ -364,20 +370,15 @@ static void display_backup(GtkWindow *parent, char phrase[static XSL_BIP39_PHRAS
     g_object_unref(d);
 }
 
-/* Commit the new selection only after successful open or creation. The
- * lease keeps the file exclusive but stores no passphrase or decrypted key. */
-static void select_wallet(GtkWindow *parent, WalletSession *session, gboolean encrypted)
+static void show_wallet_selection(GtkWindow *parent, WalletSession *session)
 {
     GObject *owner = G_OBJECT(parent);
     const char *path = session ? session->path : NULL;
-    if (selected_wallet(parent) != session)
-        g_object_set_data_full(owner, wallet_session_key, session_ref(session), session_unref);
-    g_object_set_data(owner, last_txid_key, NULL);
     GtkLabel *label = g_object_get_data(owner, wallet_selection_label);
     if (path) {
         char *name = g_filename_display_basename(path);
         char *description = g_strdup_printf("Selected wallet: %s (%s)", name,
-                                             encrypted ? "encrypted" : "unencrypted");
+                                             session->encrypted ? "encrypted" : "unencrypted");
         gtk_label_set_text(label, description);
         g_free(description);
         g_free(name);
@@ -385,6 +386,20 @@ static void select_wallet(GtkWindow *parent, WalletSession *session, gboolean en
     GPtrArray *actions = g_object_get_data(owner, wallet_actions_key);
     for (guint i = 0; i < actions->len; ++i)
         gtk_widget_set_sensitive(g_ptr_array_index(actions, i), path != NULL);
+    GtkWidget *encrypt = g_object_get_data(owner, wallet_encryption_key);
+    gtk_widget_set_sensitive(encrypt, session && !session->encrypted);
+}
+
+/* Commit the new selection only after successful open or creation. The
+ * lease keeps the file exclusive but stores no passphrase or decrypted key. */
+static void select_wallet(GtkWindow *parent, WalletSession *session, gboolean encrypted)
+{
+    GObject *owner = G_OBJECT(parent);
+    if (session) session->encrypted = encrypted;
+    if (selected_wallet(parent) != session)
+        g_object_set_data_full(owner, wallet_session_key, session_ref(session), session_unref);
+    g_object_set_data(owner, last_txid_key, NULL);
+    show_wallet_selection(parent, session);
 }
 
 static void close_wallet(GtkButton *button, GtkWindow *parent)
@@ -703,10 +718,10 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     session_unref(session);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS, BACKUP, COINS, COIN_FREEZE, COIN_LABEL } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS, BACKUP, COINS, COIN_FREEZE, COIN_LABEL, ENCRYPT } WalletAction;
 
 typedef struct {
-    char *path, *password, *phrase;
+    char *path, *password, *phrase, *confirmation;
     WalletSession *session;
     WalletAction action;
     gboolean encrypted;
@@ -744,6 +759,8 @@ typedef struct {
     ScrupleReservationStatus reservation_status;
     ScrupleReservations reservations;
     XslWalletViewResult backup_status;
+    XslWalletEncryptResult encrypt_status;
+    struct stat encryption_identity;
     char backup[XSL_BIP39_PHRASE_MAX];
 } WalletScan;
 
@@ -806,6 +823,11 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         op->reservation_status = scruple_gui_wallet_reservations(op->path, pass, &op->reservations);
     } else if (op->action == BACKUP) {
         op->backup_status = scruple_gui_wallet_backup(op->path, pass, op->backup);
+    } else if (op->action == ENCRYPT) {
+        op->encrypt_status = xsl_wallet_encrypt_leased(op->path, pass, op->confirmation,
+            &op->encryption_identity, &op->session->lock);
+        forget_passphrase(op->confirmation);
+        op->confirmation = NULL;
     } else if (op->action == COINS)
         op->balance_status = scruple_gui_wallet_coins(op->path, pass, &wallet_rpc, &op->coins);
     else if (op->action == COIN_FREEZE) {
@@ -1463,6 +1485,19 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         else if (op->action == BALANCE) show_balance(parent, op);
         else if (op->action == COINS) show_coins(parent, op);
         else if (op->action == COIN_FREEZE || op->action == COIN_LABEL) show_coin_change(parent, op);
+        else if (op->action == ENCRYPT && selected_wallet(parent) == op->session) {
+            if (op->encrypt_status == XSL_WALLET_ENCRYPT_OK) {
+                op->session->encrypted = TRUE;
+                show_wallet_selection(parent, op->session);
+                notice(parent, GTK_MESSAGE_INFO, "Wallet encrypted",
+                       "The selected file is encrypted. Use the new passphrase next time you open it.");
+            } else if (op->encrypt_status == XSL_WALLET_ENCRYPT_UNCERTAIN) {
+                select_wallet(parent, NULL, FALSE);
+                notice(parent, GTK_MESSAGE_WARNING, "Wallet encryption could not be confirmed",
+                       "Reopen the wallet to verify its state. Do not repeat the operation before checking it.");
+            } else notice(parent, GTK_MESSAGE_ERROR, "Wallet not encrypted",
+                          "No encryption was confirmed. Check that this is the same private, unencrypted wallet.");
+        }
         else if (op->action == BACKUP) {
             if (op->backup_status == XSL_WALLET_VIEW_OK) display_backup(parent, op->backup);
             else if (op->backup_status == XSL_WALLET_VIEW_NO_KEY)
@@ -1511,6 +1546,64 @@ static void queue_wallet_action(GtkWindow *parent, WalletScan *op)
     g_task_set_task_data(task, op, NULL);
     g_task_run_in_thread(task, run_scan);
     g_object_unref(task);
+}
+
+static void encrypt_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    WalletSession *session = selected_wallet(parent);
+    if (working || !session || session->encrypted) return;
+    session_ref(session);
+    struct stat identity;
+    if (g_lstat(session->path, &identity) || !S_ISREG(identity.st_mode)) {
+        notice(parent, GTK_MESSAGE_ERROR, "Wallet file unavailable",
+               "Reopen the private file before encrypting it.");
+        session_unref(session);
+        return;
+    }
+    GtkWidget *d = dialog(parent, "Encrypt open wallet", "_Encrypt file");
+    g_object_ref_sink(d);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    GtkWidget *label = gtk_label_new("Set a passphrase for the selected wallet file. "
+                                    "Keep it safe: Scruple cannot recover it for you.");
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 5);
+    GtkWidget *password = secret_input(box, "New wallet passphrase");
+    GtkWidget *again = secret_input(box, "Confirm new wallet passphrase");
+    gtk_widget_set_name(password, "wallet-encrypt-passphrase");
+    gtk_widget_set_name(again, "wallet-encrypt-confirm");
+    g_object_ref(password);
+    g_object_ref(again);
+    GtkWidget *error = gtk_label_new("");
+    gtk_box_pack_start(GTK_BOX(box), error, FALSE, FALSE, 4);
+    gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
+    gtk_widget_show_all(d);
+    char *pass = NULL, *confirmation = NULL;
+    while (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT &&
+           gtk_widget_get_visible(GTK_WIDGET(parent))) {
+        const char *a = gtk_entry_get_text(GTK_ENTRY(password));
+        const char *b = gtk_entry_get_text(GTK_ENTRY(again));
+        if (*a && !strcmp(a, b)) { pass = g_strdup(a); confirmation = g_strdup(b); break; }
+        gtk_label_set_text(GTK_LABEL(error), "Enter two matching, non-empty passphrases.");
+    }
+    gtk_entry_set_text(GTK_ENTRY(password), "");
+    gtk_entry_set_text(GTK_ENTRY(again), "");
+    g_object_unref(password);
+    g_object_unref(again);
+    gtk_widget_destroy(d);
+    g_object_unref(d);
+    if (pass && !working && session == selected_wallet(parent)) {
+        WalletScan *op = g_new0(WalletScan, 1);
+        *op = (WalletScan){.action = ENCRYPT, .path = g_strdup(session->path),
+            .session = session, .password = pass, .confirmation = confirmation,
+            .encryption_identity = identity};
+        queue_wallet_action(parent, op);
+    } else {
+        forget_passphrase(pass);
+        forget_passphrase(confirmation);
+        session_unref(session);
+    }
 }
 
 static void start_scan(GtkWindow *parent, WalletAction action)
@@ -1915,6 +2008,11 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *history = gtk_button_new_with_mnemonic("Wallet _history");
     GtkWidget *reservations = gtk_button_new_with_mnemonic("_Local reservations");
     GtkWidget *backup = gtk_button_new_with_mnemonic("Recovery _words");
+    GtkWidget *encrypt = gtk_button_new_with_mnemonic("_Encrypt wallet");
+    gtk_widget_set_name(encrypt, "wallet-encrypt-open");
+    g_object_set_data(G_OBJECT(window), wallet_encryption_key, encrypt);
+    gtk_box_pack_start(GTK_BOX(selection), encrypt, FALSE, FALSE, 0);
+    g_signal_connect(encrypt, "clicked", G_CALLBACK(encrypt_wallet), window);
     g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
     g_object_set_data(G_OBJECT(window), wallet_selection_label, label);
     GPtrArray *actions = g_ptr_array_new();

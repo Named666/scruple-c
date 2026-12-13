@@ -271,3 +271,18 @@ failed:
     xsl_wallet_document_wipe(doc);
     return result;
 }
+
+int xsl_wallet_validate_key_material(XslJsonView payload)
+{
+    static const char *const names[] = {"keys", "master_seed_hex", "mnemonic_entropy_hex"};
+    XslJsonView f[COUNT(names)], row;
+    XslJsonArray keys;
+    if (!xsl_json_fields(payload, names, f, COUNT(f)) || !xsl_json_array(f[0], &keys) ||
+        !xsl_wallet_read_hd(f[1], f[2], NULL)) return 0;
+    int next;
+    while ((next = xsl_json_next(&keys, &row)) > 0) {
+        XslWalletPublicKey key;
+        if (!xsl_wallet_read_key(row, &key, 1)) return 0;
+    }
+    return next == 0;
+}

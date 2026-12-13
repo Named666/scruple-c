@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD, BACKUP_CANCEL, BACKUP_BAD_PASS, BACKUP_REVEAL, SWITCH_CANCEL, SWITCH_BAD_PASS, SWITCH_VALID, SWITCH_BUSY, RECOVER_LOCKED, RESCAN_LOCKED } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD, BACKUP_CANCEL, BACKUP_BAD_PASS, BACKUP_REVEAL, SWITCH_CANCEL, SWITCH_BAD_PASS, SWITCH_VALID, SWITCH_BUSY, SWITCH_PLAIN, RECOVER_LOCKED, RESCAN_LOCKED } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
@@ -471,13 +471,13 @@ static gboolean handle_switch(Test *test)
     if (d && !test->saw_prompt) {
         GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
         g_assert_nonnull(pass);
-        gtk_entry_set_text(GTK_ENTRY(pass), test->action == SWITCH_BAD_PASS ? "wrong" : PASSWORD);
+        gtk_entry_set_text(GTK_ENTRY(pass), test->action == SWITCH_BAD_PASS ? "wrong" : test->action == SWITCH_PLAIN ? "" : PASSWORD);
         test->saw_prompt = TRUE;
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         return G_SOURCE_CONTINUE;
     }
     const gboolean rejected = test->action == SWITCH_BAD_PASS || test->action == SWITCH_BUSY;
-    d = dialog_named(rejected ? NULL : "Encrypted wallet opened");
+    d = dialog_named(rejected ? NULL : test->action == SWITCH_PLAIN ? "Unencrypted wallet opened" : "Encrypted wallet opened");
     if (d && test->saw_prompt && !test->saw_result) {
         if (rejected) g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Wallet not opened"));
         if (test->action == SWITCH_BUSY)
@@ -743,7 +743,13 @@ static void switch_fixture(Test *test, Action action, char *target, const char *
     g_assert_true(test->saw_chooser);
     g_assert_cmpint(test->saw_prompt, ==, action != SWITCH_CANCEL);
     g_assert_cmpint(test->saw_result, ==, action != SWITCH_CANCEL);
-    require_selection(test, expected);
+    if (action == SWITCH_PLAIN) {
+        char *name = g_filename_display_basename(expected);
+        char *label = g_strdup_printf("Selected wallet: %s (unencrypted)", name);
+        g_assert_nonnull(find_type(test->toolbar, GTK_TYPE_LABEL, label));
+        g_free(label);
+        g_free(name);
+    } else require_selection(test, expected);
     test->path = former;
 }
 
@@ -819,6 +825,105 @@ static void exercise_selection(Test *test)
     g_assert_cmpint(g_unlink(other), ==, 0);
     g_free(lock);
     g_free(other);
+}
+
+typedef struct {
+    gboolean commit, mismatch, saw_result;
+} EncryptFixture;
+
+static gboolean drive_encryption(gpointer data)
+{
+    EncryptFixture *fx = data;
+    GtkDialog *d = dialog_named("Encrypt open wallet");
+    if (d) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "New wallet passphrase");
+        GtkWidget *again = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Confirm new wallet passphrase");
+        g_assert_nonnull(pass);
+        g_assert_nonnull(again);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(again)));
+        if (!fx->commit && fx->mismatch) {
+            g_assert_nonnull(find_type(GTK_WIDGET(d), GTK_TYPE_LABEL,
+                                       "Enter two matching, non-empty passphrases."));
+            gtk_dialog_response(d, GTK_RESPONSE_CANCEL);
+        } else {
+            gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+            gtk_entry_set_text(GTK_ENTRY(again), fx->commit ? PASSWORD : "not-the-same");
+            fx->mismatch = !fx->commit;
+            gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        }
+    } else if (!fx->saw_result && (d = dialog_named(NULL))) {
+        g_assert_true(fx->commit);
+        g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Wallet encrypted"));
+        fx->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void exercise_encryption(Test *test)
+{
+    const char *const open_button = "_Encrypt wallet";
+    GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON, open_button);
+    g_assert_nonnull(button);
+    g_assert_false(gtk_widget_is_sensitive(button));
+    char *plain = g_build_filename(test->directory, "encryption-fixture.json", NULL);
+    XslWalletReceive original, reopened;
+    char phrase[XSL_BIP39_PHRASE_MAX];
+    int encrypted = 0;
+    g_assert_cmpint(scruple_gui_wallet_create(plain, NULL, phrase, &original), ==, XSL_WALLET_CREATE_OK);
+    xsl_wallet_crypto_wipe(phrase, sizeof phrase);
+    switch_fixture(test, SWITCH_PLAIN, plain, plain);
+    g_assert_true(gtk_widget_is_sensitive(button));
+    require_lock(plain, XSL_WALLET_LOCK_BUSY);
+
+    char *before, *after;
+    gsize size, after_size;
+    g_assert_true(g_file_get_contents(plain, &before, &size, NULL));
+    EncryptFixture fx = {0};
+    guint tick = g_timeout_add(40, drive_encryption, &fx);
+    guint watchdog = g_timeout_add_seconds(35, timeout, test);
+    gtk_button_clicked(GTK_BUTTON(button));
+    g_source_remove(tick);
+    g_source_remove(watchdog);
+    g_assert_true(fx.mismatch);
+    g_assert_false(fx.saw_result);
+    g_assert_true(g_file_get_contents(plain, &after, &after_size, NULL));
+    g_assert_cmpuint(after_size, ==, size);
+    g_assert_cmpint(memcmp(before, after, size), ==, 0);
+    xsl_wallet_crypto_wipe(before, size);
+    xsl_wallet_crypto_wipe(after, after_size);
+    g_free(before);
+    g_free(after);
+
+    fx = (EncryptFixture){.commit = TRUE};
+    tick = g_timeout_add(40, drive_encryption, &fx);
+    watchdog = g_timeout_add_seconds(35, timeout, test);
+    gtk_button_clicked(GTK_BUTTON(button));
+    while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+    g_source_remove(tick);
+    g_source_remove(watchdog);
+    g_assert_true(fx.saw_result);
+    require_selection(test, plain);
+    g_assert_false(gtk_widget_is_sensitive(button));
+    require_lock(plain, XSL_WALLET_LOCK_BUSY);
+    g_assert_cmpint(scruple_gui_wallet_open(plain, "wrong", &reopened, &encrypted), ==, XSL_WALLET_VIEW_AUTH);
+    g_assert_cmpint(scruple_gui_wallet_open(plain, PASSWORD, &reopened, &encrypted), ==, XSL_WALLET_VIEW_OK);
+    g_assert_true(encrypted);
+    g_assert_cmpstr(reopened.address, ==, original.address);
+    GtkWidget *close = find_type(test->toolbar, GTK_TYPE_BUTTON, "C_lose wallet");
+    gtk_button_clicked(GTK_BUTTON(close));
+    require_lock(plain, XSL_WALLET_LOCK_OK);
+    switch_fixture(test, SWITCH_VALID, plain, plain);
+    require_lock(plain, XSL_WALLET_LOCK_BUSY);
+    switch_fixture(test, SWITCH_VALID, test->path, test->path);
+    require_lock(plain, XSL_WALLET_LOCK_OK);
+    char *lock = g_strconcat(plain, ".lock", NULL);
+    g_assert_cmpint(g_unlink(lock), ==, 0);
+    g_assert_cmpint(g_unlink(plain), ==, 0);
+    g_free(lock);
+    g_free(plain);
+    g_print("Rendered in-place wallet encryption: mismatch, cancel, commit, lease and reopen passed.\n");
 }
 
 static void exercise_recovery_lock(Test *test)
@@ -1318,6 +1423,7 @@ static gboolean exercise(gpointer data)
     }
     exercise_backup(test);
     exercise_selection(test);
+    exercise_encryption(test);
     exercise_recovery_lock(test);
     exercise_byoe(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
