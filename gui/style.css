@@ -1,13 +1,13 @@
 :root {
   color-scheme: dark;
   --canvas: #0b0e0d; --rail: #0f1311; --card: #141917; --lift: #1a211e;
-  --edge: #29332e; --text: #ecf1ee; --muted: #a6b4ab; --accent: #9cc6a1; --error: #ffadb1;
+  --edge: #29332e; --text: #ecf1ee; --muted: #a6b4ab; --accent: #9cc6a1; --error: #ffadb1; --caution: #e7bc75;
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 }
 :root[data-theme="light"] {
   color-scheme: light;
   --canvas: #f4f6f4; --rail: #ebefec; --card: #fff; --lift: #e9f2ea;
-  --edge: #cdd6cf; --text: #161d19; --muted: #525f57; --accent: #35673a; --error: #a82131;
+  --edge: #cdd6cf; --text: #161d19; --muted: #525f57; --accent: #35673a; --error: #a82131; --caution: #8a5308;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--canvas); color: var(--text); line-height: 1.55; }
@@ -77,3 +77,7 @@ th { color: var(--muted); font-weight: 650; }
 .difficulty-chart svg { width: 100%; max-height: 12rem; display: block; border: 1px solid var(--edge); border-radius: .55rem; }
 .difficulty-history, .difficulty-projected { fill: none; stroke: currentColor; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .difficulty-projected { stroke-dasharray: 6 5; }
+.cadence-fast { fill: var(--accent); }
+.cadence-slow { fill: var(--caution); }
+.cadence-late { fill: var(--error); }
+.cadence-target { stroke: var(--text); stroke-dasharray: 6 5; vector-effect: non-scaling-stroke; }

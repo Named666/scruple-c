@@ -1,7 +1,7 @@
 import { createComponent, defineRoute, signal, startApp } from '../vendor/basedom/index.js';
 import { readNode, hasNativeBridge } from './transport.js';
 import { requestForSearch } from './contract.js';
-import { difficultySnapshot, historyLimit } from './difficulty.js';
+import { difficultySnapshot, historyLimit, spacingSeconds } from './difficulty.js';
 
 const PAGES = [
   ['/', 'Overview', '01'], ['/node', 'Node & peers', '02'], ['/explorer', 'Explorer', '03'],
@@ -246,6 +246,39 @@ function difficultyChart(data) {
   return figure;
 }
 
+function cadenceChart(data) {
+  const bars = data.points.filter(point => point.seconds !== null);
+  if (!bars.length) return notice('Need at least two blocks for cadence.');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 600 160');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Recent block intervals with a 300-second target');
+  const cap = Math.min(spacingSeconds * 6, Math.max(spacingSeconds * 2, ...bars.map(p => p.seconds)));
+  const baseline = 144;
+  const slot = 576 / bars.length;
+  const draw = (name, fields) => {
+    const el = document.createElementNS(svg.namespaceURI, name);
+    for (const [key, value] of Object.entries(fields)) el.setAttribute(key, value);
+    svg.appendChild(el);
+    return el;
+  };
+  bars.forEach((point, i) => {
+    const height = Math.max(2, Math.min(cap, point.seconds) * 128 / cap);
+    const speed = point.seconds <= spacingSeconds ? 'fast' : point.seconds <= spacingSeconds * 2 ? 'slow' : 'late';
+    const bar = draw('rect', { x: 13 + i * slot, y: baseline - height,
+      width: Math.max(2, slot - 2), height, class: 'cadence-' + speed });
+    const label = document.createElementNS(svg.namespaceURI, 'title');
+    label.textContent = 'Block #' + point.height + ': ' + point.seconds + ' seconds';
+    bar.appendChild(label);
+  });
+  const target = baseline - spacingSeconds * 128 / cap;
+  draw('line', { x1: 12, x2: 588, y1: target, y2: target, class: 'cadence-target' });
+  const mean = bars.reduce((sum, point) => sum + point.seconds, 0) / bars.length;
+  return h('figure', { class: 'difficulty-chart' }, svg,
+    h('figcaption', { class: 'muted' }, bars.length + ' intervals · average ' + decimals.format(mean) +
+      ' seconds · dashed: 300-second target · bars capped at ' + cap + ' seconds'));
+}
+
 function visualizer(data) {
   return h('div', { class: 'stack' }, section('Network difficulty & implied hashrate',
     keyValues([
@@ -256,12 +289,19 @@ function visualizer(data) {
       ['Relative to genesis', decimals.format(data.genesisMultiple) + '×'],
     ]),
     difficultyChart(data),
+    keyValues([
+      ['RandomX epoch', '#' + displayNumber(data.epoch.index) + ' · ' +
+        displayNumber(data.epoch.into) + ' / ' + displayNumber(data.epoch.span) + ' blocks'],
+      ['Seed rotation', 'In ' + displayNumber(data.epoch.remaining) + ' blocks'],
+    ]),
     h('p', { class: 'muted' }, 'The projection comes from the node. Implied hashrate uses the protocol’s 300-second target and is not measured miner activity.'),
-    table(['Height', 'Compact target', 'Expected hashes', 'Implied H/s'],
+    table(['Height', 'Compact target', 'Expected hashes', 'Implied H/s', 'Interval'],
       data.points.map(point => [
         textCell(displayNumber(point.height)), textCell(point.bits, true),
-        textCell(number.format(point.hashes)), textCell(decimals.format(point.hashes / 300)),
-      ]), 'No validated history.')));
+        textCell(number.format(point.hashes)), textCell(decimals.format(point.hashes / spacingSeconds)),
+        textCell(point.seconds === null ? '—' : number.format(point.seconds) + ' s'),
+      ]), 'No validated history.')),
+    section('Block interval cadence', cadenceChart(data)));
 }
 
 function wallet() {

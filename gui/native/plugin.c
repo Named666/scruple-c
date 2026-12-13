@@ -64,7 +64,7 @@ static int read_request(XslJsonView payload, Read *read)
     else if (!strcmp(method, "get_headers")) {
         read->method = XSL_RPC_READ_HEADERS;
         return exact_fields(values[1], count, &param, 1) && xsl_json_uint(param, &read->number) &&
-               read->number >= 1 && read->number <= 32;
+               read->number >= 1 && read->number <= XSL_RPC_HEADER_READ_LIMIT;
     } else if (!strcmp(method, "get_block")) {
         if (exact_fields(values[1], height, &param, 1)) {
             read->method = XSL_RPC_READ_BLOCK_HEIGHT;

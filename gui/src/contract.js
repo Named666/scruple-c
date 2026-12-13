@@ -1,3 +1,5 @@
+export const headerReadLimit = 61; // 60 chart points plus their preceding timestamp.
+
 const EMPTY = new Set(['info', 'peers', 'mempool']);
 const HASH = /^[0-9a-f]{64}$/i;
 
@@ -6,7 +8,7 @@ export function validateCall(method, params) {
   const keys = Object.keys(params);
   if (EMPTY.has(method) && keys.length === 0) return {};
   if (method === 'get_headers' && keys.length === 1 && keys[0] === 'count'
-      && Number.isInteger(params.count) && params.count >= 1 && params.count <= 32) {
+      && Number.isInteger(params.count) && params.count >= 1 && params.count <= headerReadLimit) {
     return { count: params.count };
   }
   if (method === 'get_block' && keys.length === 1) {

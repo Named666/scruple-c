@@ -57,7 +57,10 @@ await wait('difficulty via IPC', () => {
   return heading('Network difficulty & implied hashrate') &&
     chart?.querySelector('svg[aria-label="History and next projected mining difficulty"]') &&
     caption?.includes(`–${height.tip} · dashed: next block #${height.tip + 1}`) &&
-    lastHeight === String(height.tip);
+    lastHeight === String(height.tip) && heading('Block interval cadence') &&
+    text('RandomX epoch') &&
+    (height.tip === 0 ? text('Need at least two blocks for cadence.') :
+      document.querySelector('svg[aria-label="Recent block intervals with a 300-second target"] rect'));
 });
 await click('/wallet', 'Wallet');
 await wait('wallet gate', () => heading('Wallet not available in this build'));
