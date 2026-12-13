@@ -1171,6 +1171,13 @@ static gboolean drive_coins(gpointer data)
             if (max) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(max), f->action == SWEEP_COINS);
             GtkWidget *fee = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Fee rate (grains per byte)");
             g_assert_nonnull(fee);
+            if (f->action == SWEEP_COINS) {
+                GtkWidget *normal = find_type(GTK_WIDGET(d), GTK_TYPE_BUTTON, "Normal 2 gr/B");
+                if (!normal) return G_SOURCE_CONTINUE;
+                g_assert_true(gtk_widget_get_sensitive(normal));
+                gtk_button_clicked(GTK_BUTTON(normal));
+                g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(fee)), ==, "2");
+            }
             const char *invalid_fee = "18446744073709551616";
             if (preview && f->action != SWEEP_COINS &&
                 strcmp(gtk_entry_get_text(GTK_ENTRY(fee)), invalid_fee)) {
