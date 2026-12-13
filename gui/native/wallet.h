@@ -38,11 +38,11 @@ typedef struct {
     XslNetwork network;
 } ScruplePaymentPreview;
 XslPreviewStatus scruple_gui_wallet_payment_preview(const char *, const char *, const XslRpcClient *,
-    const char *recipient, const char *amount_xsl, ScruplePaymentPreview *);
+    const char *recipient, const char *amount_xsl, uint64_t rate, ScruplePaymentPreview *);
 XslPreviewStatus scruple_gui_wallet_selected_preview(const char *, const char *, const XslRpcClient *,
-    const char *, const char *, const XslReviewedCoins *, ScruplePaymentPreview *);
+    const char *, const char *, uint64_t rate, const XslReviewedCoins *, ScruplePaymentPreview *);
 XslDevnetSendStatus scruple_gui_wallet_review(const char *path, const char *password,
-    const XslRpcClient *, const char *recipient, const char *amount_xsl,
+    const XslRpcClient *, const char *recipient, const char *amount_xsl, uint64_t rate,
     XslDevnetReview **, XslDevnetReviewInfo *);
 XslDevnetSendStatus scruple_gui_wallet_confirm(XslDevnetReview *, const char *password,
     XslDevnetSendReceipt *);
@@ -63,7 +63,7 @@ XslWalletCreateResult scruple_gui_wallet_recover_leased(const char *, const char
 XslWalletAppendResult scruple_gui_wallet_receive_leased(const char *, const char *,
     XslWalletReceive *, const XslWalletLock *);
 XslDevnetSendStatus scruple_gui_wallet_selected_review(const char *, const char *, const XslRpcClient *,
-    const char *, const char *, const XslReviewedCoins *, XslDevnetReview **, XslDevnetReviewInfo *);
+    const char *, const char *, uint64_t rate, const XslReviewedCoins *, XslDevnetReview **, XslDevnetReviewInfo *);
 XslDevnetSendStatus scruple_gui_wallet_confirm_leased(XslDevnetReview *, const char *,
     XslDevnetSendReceipt *, const XslWalletLock *);
 /* Derived entropy remains caller-owned and must be wiped by the caller. */
