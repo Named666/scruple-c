@@ -333,7 +333,7 @@ int main(int argc, char **argv)
     gtk_window_set_default_size(GTK_WINDOW(window), 1050, 750);
 #ifdef SCRUPLE_GUI_WALLET
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_box_pack_start(GTK_BOX(content), scruple_gui_wallet_toolbar(GTK_WINDOW(window)), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), scruple_gui_wallet_toolbar(GTK_WINDOW(window), managed), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), GTK_WIDGET(app.view), TRUE, TRUE, 0);
     gtk_container_add(GTK_CONTAINER(window), content);
 #else
@@ -361,7 +361,8 @@ int main(int argc, char **argv)
     } else scruple_gui_configure(argv[2], argv[3]);
 
 #ifdef SCRUPLE_GUI_WALLET
-    scruple_gui_wallet_rpc(managed ? node.endpoint : argv[2], managed ? node.cookie : argv[3]);
+    scruple_gui_wallet_rpc(managed ? node.endpoint : argv[2], managed ? node.cookie : argv[3],
+                           managed ? node.directory : NULL);
 #endif
     ipc_init(app.view);
     plug_init(app.view);
