@@ -1067,10 +1067,13 @@ static void exercise_byoe(Test *test)
     g_free(target);
 }
 
+typedef enum { READ_COINS, CANCEL_FREEZE, WRONG_FREEZE, FREEZE_COIN, UNFREEZE_COIN } CoinAction;
+
 typedef struct {
     unsigned rows;
     const char *state, *confirmations;
-    gboolean prompted, displayed;
+    CoinAction action;
+    gboolean prompted, displayed, reviewed, result;
 } CoinsFixture;
 
 static gboolean drive_coins(gpointer data)
@@ -1086,7 +1089,7 @@ static gboolean drive_coins(gpointer data)
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         return G_SOURCE_CONTINUE;
     }
-    d = dialog_named("Coins (read-only)");
+    d = dialog_named("Coins");
     if (d && !f->displayed) {
         GtkWidget *grid = find_type(GTK_WIDGET(d), GTK_TYPE_TREE_VIEW, NULL);
         g_assert_nonnull(grid);
@@ -1109,19 +1112,53 @@ static gboolean drive_coins(gpointer data)
             g_free(txid);
         }
         f->displayed = TRUE;
-        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        GtkTreeSelection *sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(grid));
+        gtk_tree_selection_unselect_all(sel);
+        GtkWidget *edit = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_APPLY);
+        g_assert_nonnull(edit);
+        g_assert_false(gtk_widget_get_sensitive(edit));
+        if (f->action == READ_COINS) gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        else {
+            GtkTreePath *path = gtk_tree_path_new_first();
+            gtk_tree_selection_select_path(sel, path);
+            gtk_tree_path_free(path);
+            g_assert_true(gtk_widget_get_sensitive(edit));
+            g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(edit)), ==,
+                f->action == UNFREEZE_COIN ? "_Unfreeze selected coin" : "_Freeze selected coin");
+            gtk_button_clicked(GTK_BUTTON(edit));
+        }
+    }
+    d = dialog_named(f->action == UNFREEZE_COIN ? "Confirm coin unfreeze" : "Confirm coin freeze");
+    if (d && !f->reviewed) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Wallet passphrase (blank if unencrypted)");
+        g_assert_nonnull(pass);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(pass), f->action == WRONG_FREEZE ? "wrong" : PASSWORD);
+        f->reviewed = TRUE;
+        gtk_dialog_response(d, f->action == CANCEL_FREEZE ? GTK_RESPONSE_CANCEL : GTK_RESPONSE_ACCEPT);
+    }
+    if (f->reviewed && f->action != CANCEL_FREEZE && !f->result) {
+        d = dialog_named(NULL);
+        if (d) {
+            const char *expected = f->action == FREEZE_COIN ? "Coin frozen" :
+                                   f->action == UNFREEZE_COIN ? "Coin unfrozen" : "Coin unchanged";
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), expected));
+            f->result = TRUE;
+            gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
+        }
     }
     return G_SOURCE_CONTINUE;
 }
 
-static void exercise_coins(Test *test, unsigned rows, const char *state, const char *confs)
+static void exercise_coin_action(Test *test, unsigned rows, const char *state, const char *confs,
+                                 CoinAction action)
 {
     GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON, "_Coins");
     g_assert_nonnull(button);
     char *before, *after;
     gsize a, b;
     g_assert_true(g_file_get_contents(test->path, &before, &a, NULL));
-    CoinsFixture f = {.rows = rows, .state = state, .confirmations = confs};
+    CoinsFixture f = {.rows = rows, .state = state, .confirmations = confs, .action = action};
     guint tick = g_timeout_add(40, drive_coins, &f);
     guint watchdog = g_timeout_add_seconds(25, timeout, test);
     gtk_button_clicked(GTK_BUTTON(button));
@@ -1131,10 +1168,21 @@ static void exercise_coins(Test *test, unsigned rows, const char *state, const c
     g_assert_true(f.prompted);
     g_assert_true(f.displayed);
     g_assert_true(g_file_get_contents(test->path, &after, &b, NULL));
-    g_assert_cmpuint(a, ==, b);
-    g_assert_cmpint(memcmp(before, after, a), ==, 0);
+    g_assert_cmpint(f.reviewed, ==, action != READ_COINS);
+    g_assert_cmpint(f.result, ==, action == WRONG_FREEZE || action == FREEZE_COIN || action == UNFREEZE_COIN);
+    if (action == FREEZE_COIN || action == UNFREEZE_COIN)
+        g_assert_true(a != b || memcmp(before, after, a));
+    else {
+        g_assert_cmpuint(a, ==, b);
+        g_assert_cmpint(memcmp(before, after, a), ==, 0);
+    }
     g_free(before);
     g_free(after);
+}
+
+static void exercise_coins(Test *test, unsigned rows, const char *state, const char *confs)
+{
+    exercise_coin_action(test, rows, state, confs, READ_COINS);
 }
 
 static gboolean exercise(gpointer data)
@@ -1186,6 +1234,10 @@ static gboolean exercise(gpointer data)
         exercise_history(test, HISTORY_MINED);
         exercise_next(test, NEXT_EXHAUSTED);
         mine(test, unrelated);
+        exercise_coin_action(test, 1, "Spendable", "2", CANCEL_FREEZE);
+        exercise_coin_action(test, 1, "Spendable", "2", WRONG_FREEZE);
+        exercise_coin_action(test, 1, "Spendable", "2", FREEZE_COIN);
+        exercise_coin_action(test, 1, "Frozen", "2", UNFREEZE_COIN);
         exercise_coins(test, 1, "Spendable", "2");
         GError *error = NULL;
         g_assert_true(g_file_get_contents(test->path, &test->original, &test->original_size, &error));
