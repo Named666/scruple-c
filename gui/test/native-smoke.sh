@@ -75,8 +75,15 @@ if [ "${SCRUPLE_GUI_TEST_RESCAN:-0}" = 1 ]; then
     fi
 fi
 if [ "$desktop" = 1 ]; then
+    case "${SCRUPLE_GUI_TEST_ANALYTICS:-}" in
+        1) printf 'const expectSupply = true;\n' > "$temp/prelude.js" ;;
+        0) printf 'const expectSupply = false;\n' > "$temp/prelude.js" ;;
+        "") : > "$temp/prelude.js" ;;
+        *) echo 'Invalid analytics test mode.' >&2; exit 2 ;;
+    esac
+    cat "$temp/prelude.js" "$PWD/gui/test/native-smoke.js" > "$temp/native-smoke.js"
     build/gui-native/scruple-c-gui-smoke "$PWD/build/gui-native/assets" "127.0.0.1:$port" \
-        "$temp/node/.cookie" "$PWD/gui/test/native-smoke.js"
+        "$temp/node/.cookie" "$temp/native-smoke.js"
 fi
 if [ "${SCRUPLE_GUI_TEST_RESCAN:-0}" = 1 ] && [ -n "${SCRUPLE_GUI_TEST_MINER:-}" ]; then
     python3 gui/test/native-wallet-reviewed.py build/gui-native/native-wallet-reviewed-test \

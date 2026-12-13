@@ -59,6 +59,7 @@ int main(int argc, char **argv)
         "{\"id\":\"a\",\"cmd\":\"wallet.inspect\",\"payload\":{\"method\":\"info\",\"params\":{}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"submit_tx\",\"params\":{}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"info\",\"params\":{\"cookie_file\":\"anything\"}}}",
+        "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"utxo_analytics\",\"params\":{\"tip\":\"fake\"}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_headers\",\"params\":{\"count\":0}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_headers\",\"params\":{\"count\":62}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_block\",\"params\":{\"height\":9007199254740992}}}"
@@ -75,6 +76,18 @@ int main(int argc, char **argv)
     static const char *const network[] = {"network"};
     REQUIRE(xsl_json_fields(body, network, &v, 1));
     REQUIRE(xsl_json_utf8(v, value, sizeof value, &len) && !strcmp(value, "devnet"));
+
+    const char *analytics = getenv("SCRUPLE_NATIVE_IPC_ANALYTICS");
+    if (analytics) {
+        int supported = !strcmp(analytics, "1");
+        body = read("utxo_analytics", "{}", supported);
+        if (supported) {
+            static const char *const state[] = {"state"};
+            REQUIRE(xsl_json_fields(body, state, &v, 1));
+            REQUIRE(xsl_json_utf8(v, value, sizeof value, &len));
+            REQUIRE(!strcmp(value, "pending") || !strcmp(value, "ready"));
+        }
+    }
 
     body = read("peers", "{}", 1);
     REQUIRE(xsl_json_array(body, &items) && xsl_json_next(&items, &v) == 0);

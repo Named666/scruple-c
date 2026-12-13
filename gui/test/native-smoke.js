@@ -62,6 +62,24 @@ await wait('difficulty via IPC', () => {
     (height.tip === 0 ? text('Need at least two blocks for cadence.') :
       document.querySelector('svg[aria-label="Recent block intervals with a 300-second target"] rect'));
 });
+const supply = await wait('supply control', () =>
+  [...document.querySelectorAll('button')].find(el => el.textContent === 'Show supply analytics'));
+supply.click();
+await wait('supply result via typed IPC', () => {
+  if (typeof expectSupply === 'undefined') return heading('On-chain address rich list (top 15)') ||
+    text('Supply analytics unavailable:');
+  if (!expectSupply) return text('Supply analytics unavailable:') && !document.querySelector('.supply-chart');
+  if (!heading('On-chain address rich list (top 15)')) return false;
+  if (height.tip === 0) return text('No UTXOs indexed yet.');
+  return height.tip === 2 && document.querySelectorAll('.supply-chart svg rect').length === 2 &&
+    [...document.querySelectorAll('.supply-panel .metric-value')].some(el => el.textContent === '2 XSL') &&
+    [...document.querySelectorAll('.supply-panel tbody tr')].length === 2 &&
+    text('xsl1:' + '1'.repeat(64)) && text('Solo Block');
+});
+const hideSupply = await wait('hide supply control', () =>
+  [...document.querySelectorAll('button')].find(el => el.textContent === 'Hide supply analytics'));
+hideSupply.click();
+await wait('supply closes', () => !heading('On-chain address rich list (top 15)'));
 await click('/wallet', 'Wallet');
 await wait('wallet gate', () => heading('Wallet not available in this build'));
 const theme = await wait('theme', () =>

@@ -38,7 +38,7 @@ typedef struct {
 #endif
 } App;
 
-static const char *const app_scripts[] = {"app.js", "contract.js", "transport.js", "difficulty.js", NULL};
+static const char *const app_scripts[] = {"app.js", "contract.js", "transport.js", "difficulty.js", "supply.js", NULL};
 static const char *const basedom_scripts[] = {
     "components.js", "directives.js", "expression.js", "fetch.js", "form.js", "html.js",
     "index.js", "lifecycle.js", "navigation.js", "parser.js", "paths.js", "registry.js",
