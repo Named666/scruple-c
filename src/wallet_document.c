@@ -18,16 +18,16 @@ void xsl_wallet_bytes_wipe(XslWalletBytes b)
     free(b.data);
 }
 
-static XslWalletViewResult read_wallet(const char *path, XslWalletBytes *b, int private_only,
-                                       struct stat *identity)
+static XslWalletViewResult read_wallet(int dir_fd, const char *path, XslWalletBytes *b,
+                                       int private_only, struct stat *identity, size_t limit)
 {
     /* Nonblocking open avoids hanging on a FIFO before checking its type. */
-    int fd = open(path, O_RDONLY | O_NONBLOCK | (private_only ? O_NOFOLLOW : 0));
+    int fd = openat(dir_fd, path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (private_only ? O_NOFOLLOW : 0));
     if (fd < 0) return errno == ENOENT ? XSL_WALLET_VIEW_MISSING : XSL_WALLET_VIEW_IO;
     struct stat st;
     XslWalletViewResult result = XSL_WALLET_VIEW_IO;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-        (uintmax_t)st.st_size > XSL_WALLET_FILE_MAX ||
+        (uintmax_t)st.st_size > limit ||
         (private_only && ((st.st_mode & 0777) != 0600 || st.st_uid != geteuid()))) goto done;
     b->size = (size_t)st.st_size;
     b->data = malloc(b->size ? b->size : 1);
@@ -202,12 +202,52 @@ int xsl_wallet_envelope_fields(XslJsonView v, XslJsonView out[static XSL_WALLET_
     return xsl_json_fields(v, names, out, COUNT(names));
 }
 
+XslWalletViewResult xsl_wallet_document_probe(int dir_fd, const char *path, size_t limit,
+    size_t *charged, int *encrypted, struct stat *identity)
+{
+    *charged = 0;
+    *encrypted = 0;
+    XslWalletBytes file = {0};
+    if (limit > XSL_WALLET_FILE_MAX) limit = XSL_WALLET_FILE_MAX;
+    XslWalletViewResult result = read_wallet(dir_fd, path, &file, 1, identity, limit);
+    *charged = file.data ? file.size : 0;
+    if (result != XSL_WALLET_VIEW_OK) goto done;
+    result = XSL_WALLET_VIEW_INVALID;
+    XslJsonView outer, fields[XSL_WALLET_FIELDS], keys;
+    static const char *const key_name[] = {"keys"};
+    if (!xsl_json_object(file.data, file.size, &outer) ||
+        !xsl_wallet_envelope_fields(outer, fields)) goto done;
+    XslJsonView payload = outer;
+    int secret = 0;
+    if (!xsl_json_null(fields[XSL_WALLET_FIELD_ENCRYPTED])) {
+        uint32_t version;
+        if (!xsl_json_bool(fields[XSL_WALLET_FIELD_ENCRYPTED], &secret) ||
+            !xsl_wallet_u32(fields[XSL_WALLET_FIELD_VERSION], &version) ||
+            version != XSL_WALLET_FORMAT_VERSION) goto done;
+        if (secret) {
+            char kdf[16];
+            size_t cipher_len = 0;
+            if (!xsl_wallet_text(fields[XSL_WALLET_FIELD_KDF], kdf, sizeof kdf) ||
+                strcmp(kdf, "argon2id") ||
+                !xsl_rpc_json_text(&fields[XSL_WALLET_FIELD_CIPHER], NULL, 0, &cipher_len) ||
+                cipher_len < 2 * XSL_WALLET_TAG_BYTES || cipher_len % 2) goto done;
+        } else payload = fields[XSL_WALLET_FIELD_PAYLOAD];
+    }
+    if (!secret && (!xsl_json_fields(payload, key_name, &keys, 1) ||
+                    !keys.start || *keys.start != '[')) goto done;
+    *encrypted = secret;
+    result = XSL_WALLET_VIEW_OK;
+done:
+    xsl_wallet_bytes_wipe(file);
+    return result;
+}
+
 XslWalletViewResult xsl_wallet_document_load(const char *path, int private_only,
                                             XslWalletPassphrase pass, void *ctx,
                                             XslWalletDocument *doc)
 {
     *doc = (XslWalletDocument){0};
-    XslWalletViewResult result = read_wallet(path, &doc->file, private_only, &doc->identity);
+    XslWalletViewResult result = read_wallet(AT_FDCWD, path, &doc->file, private_only, &doc->identity, XSL_WALLET_FILE_MAX);
     if (result != XSL_WALLET_VIEW_OK) goto failed;
     result = XSL_WALLET_VIEW_INVALID;
     if (!xsl_json_object(doc->file.data, doc->file.size, &doc->outer) ||

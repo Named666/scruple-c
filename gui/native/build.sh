@@ -77,7 +77,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     wallet_define=-DSCRUPLE_GUI_WALLET
     argon_define=
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then argon_define=-DXSL_WALLET_USE_LIBARGON2; fi
-    for unit in gui/native/wallet.c gui/native/wallet_receive.c gui/native/wallet_history.c gui/native/wallet_reservations.c gui/native/wallet_qr.c gui/vendor-src/qrcode/qrcodegen.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
+    for unit in gui/native/wallet.c gui/native/wallet_catalog.c gui/native/wallet_receive.c gui/native/wallet_history.c gui/native/wallet_reservations.c gui/native/wallet_qr.c gui/vendor-src/qrcode/qrcodegen.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
         src/wallet_scan.c src/wallet_rescan.c src/wallet_rpc_coin.c src/wallet_balance.c src/wallet_preview.c \
         src/wallet_send_devnet.c src/wallet_pending.c src/wallet_pending_status.c src/wallet_tx.c src/sqi_verify_ref.c \
         src/wallet_update.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \

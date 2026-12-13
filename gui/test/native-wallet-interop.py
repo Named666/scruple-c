@@ -31,6 +31,54 @@ with TemporaryDirectory(prefix="scruple-native-wallet-test-") as root:
     found = run([rust, "wallet", "list", "--wallet", rust_wallet], "Rust lists its addresses")
     assert rust_addr in found and rust_addr
 
+    catalog = Path(root) / "wallets"
+    catalog.mkdir()
+    entries = ((Path(c_wallet), catalog / "Zebra.json"),
+               (Path(rust_wallet), catalog / "alpha.json"))
+    for src, dst in entries:
+        dst.write_bytes(src.read_bytes())
+        dst.chmod(0o600)
+    plain = catalog / "Beta.json"
+    plain.write_text('{"encrypted":false,"version":1,"wallet":{"keys":[]}}')
+    plain.chmod(0o600)
+    legacy = catalog / "raw.json"
+    legacy.write_text('{"keys":[]}')
+    legacy.chmod(0o600)
+    for name, data, mode in (("broken.json", "[", 0o600),
+                             ("not-wallet.json", '{"chain":"devnet"}', 0o600),
+                             ("public.json", '{"keys":[]}', 0o644),
+                             ("ignored.JSON", '{"keys":[]}', 0o600),
+                             ("Zebra.json.lock", '{"keys":[]}', 0o600)):
+        path = catalog / name
+        path.write_text(data)
+        path.chmod(mode)
+    (catalog / "symlink.json").symlink_to(entries[0][1])
+    (catalog / "sub.json").mkdir()
+    os.mkfifo(catalog / "pipe.json", 0o600)
+    before = {p.name: p.read_bytes() for p in catalog.iterdir() if p.is_file()}
+    expected = b"alpha\t1\nBeta\t0\nraw\t0\nZebra\t1"
+    assert run([gui, "catalog", catalog], "wallet catalog") == expected
+    path_alias = str(catalog) + "/./alpha.json"
+    assert run([gui, "catalog", catalog, path_alias], "one entry for explicit alias") == expected
+    assert run([gui, "catalog", catalog, c_wallet], "explicit wallet included") == (
+        b"alpha\t1\nBeta\t0\nc\t1\nraw\t0\nZebra\t1"
+    )
+    assert not run([gui, "catalog", catalog / "missing"], "missing catalog is empty")
+    denied = Path(root) / "alternate"
+    denied.symlink_to(catalog, target_is_directory=True)
+    assert subprocess.run([gui, "catalog", denied], capture_output=True, env=env, timeout=10).returncode == 2
+    assert {p.name: p.read_bytes() for p in catalog.iterdir() if p.is_file()} == before
+    bulk = Path(root) / "catalog-limit"
+    bulk.mkdir()
+    for i in range(130):
+        row = bulk / f"row-{i:03}.json"
+        row.write_text('{"keys":[]}')
+        row.chmod(0o600)
+    rows = run([gui, "catalog", bulk], "wallet catalog bounded").splitlines()
+    assert len(rows) == 129 and rows[-1] == b"limited"
+    assert rows[:-1] == sorted(rows[:-1]) and len(set(rows[:-1])) == 128
+
+
     recovered = str(Path(root) / "c-recovered.json")
     control = str(Path(root) / "rust-recovered.json")
     c_addr = run([gui, "recover", recovered], "native recovery")
