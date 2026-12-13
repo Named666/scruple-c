@@ -44,7 +44,7 @@ static XslDevnetSendStatus finish(const char *path, const XslWalletDocument *doc
                                   XslJsonView staged, const XslWalletSignedTx *tx,
                                   const XslOutput *output, uint64_t fee,
                                   const XslRpcPin *node, const XslWalletTip *before,
-                                  XslDevnetSendReceipt *out)
+                                  XslDevnetSendReceipt *out, const XslWalletLock *lease)
 {
     char *raw = malloc(2 * tx->size + 1);
     if (!raw) return XSL_DEVNET_SEND_WALLET;
@@ -60,6 +60,7 @@ static XslDevnetSendStatus finish(const char *path, const XslWalletDocument *doc
     XslWalletPendingPayment payment = {.version = output->version, .amount = output->amount,
         .fee = fee, .timestamp = now < 0 ? 0 : (uint64_t)now};
     memcpy(payment.hash, output->address, 32);
+    if (!xsl_wallet_lock_matches(lease, path)) { result = XSL_DEVNET_SEND_WALLET; goto done; }
     XslWalletPendingResult reserved = xsl_wallet_reserve_staged_spend(path, doc, staged, tx, &payment);
     switch (reserved) {
     case XSL_WALLET_PENDING_FROZEN: result = XSL_DEVNET_SEND_FROZEN; goto done;
@@ -183,7 +184,7 @@ XslDevnetSendStatus xsl_wallet_send_devnet(const char *path, XslWalletPassphrase
     xsl_sqi_secret_key_wipe(sec);
     if (signed_status != XSL_WALLET_TX_OK) { result = XSL_DEVNET_SEND_SIGN; goto done; }
 
-    result = finish(path, &doc, doc.payload, &tx, &pay, order->fee, node, &before, out);
+    result = finish(path, &doc, doc.payload, &tx, &pay, order->fee, node, &before, out, &lock);
 done:
     xsl_sqi_secret_key_wipe(sec);
     xsl_rpc_unpin(node);
@@ -396,7 +397,7 @@ static XslDevnetSendStatus pay_devnet(const char *path, XslWalletPassphrase pass
                                      void *ctx, const XslRpcClient *client,
                                      const XslDevnetPayment *order,
                                      XslDevnetSendReceipt *out, XslWalletQuote *quote,
-                                     const XslDevnetReview *review)
+                                     const XslDevnetReview *review, const XslWalletLock *lease)
 {
     if (!out || !quote) return XSL_DEVNET_SEND_INVALID;
     *out = (XslDevnetSendReceipt){0};
@@ -405,9 +406,15 @@ static XslDevnetSendStatus pay_devnet(const char *path, XslWalletPassphrase pass
     if (!path || !order || order->amount < 5000 || !order->rate || !order->fee_limit ||
         !address(order->to, &outputs[0].version, outputs[0].address)) return XSL_DEVNET_SEND_INVALID;
     XslWalletLock lock;
-    XslWalletLockStatus locked = xsl_wallet_lock_acquire(path, &lock);
-    if (locked != XSL_WALLET_LOCK_OK) return locked == XSL_WALLET_LOCK_BUSY
-        ? XSL_DEVNET_SEND_BUSY : XSL_DEVNET_SEND_WALLET;
+    int owns_lock = !lease;
+    if (owns_lock) {
+        XslWalletLockStatus locked = xsl_wallet_lock_acquire(path, &lock);
+        if (locked != XSL_WALLET_LOCK_OK) return locked == XSL_WALLET_LOCK_BUSY
+            ? XSL_DEVNET_SEND_BUSY : XSL_DEVNET_SEND_WALLET;
+        lease = &lock;
+    } else if (!xsl_wallet_lock_matches(lease, path)) {
+        return XSL_DEVNET_SEND_WALLET;
+    }
     XslRpcPin *owned_pin = NULL;
     const XslRpcPin *node = review ? review->pin : NULL;
     XslWalletDocument doc = {0};
@@ -477,7 +484,7 @@ static XslDevnetSendStatus pay_devnet(const char *path, XslWalletPassphrase pass
     xsl_wallet_crypto_wipe(owners, quote->inputs * sizeof *owners);
     XslWalletTip before = {.height = plan.height};
     memcpy(before.id, plan.tip, 32);
-    result = finish(path, &doc, payment_payload, &tx, outputs, quote->fee, node, &before, out);
+    result = finish(path, &doc, payment_payload, &tx, outputs, quote->fee, node, &before, out, lease);
 done:
     if (owners) xsl_wallet_crypto_wipe(owners, quote->inputs * sizeof *owners);
     free(owners);
@@ -486,7 +493,7 @@ done:
     xsl_wallet_bytes_wipe(staged);
     xsl_wallet_document_wipe(&doc);
     xsl_rpc_unpin(owned_pin);
-    xsl_wallet_lock_release(&lock);
+    if (owns_lock) xsl_wallet_lock_release(&lock);
     return result;
 }
 
@@ -496,11 +503,11 @@ XslDevnetSendStatus xsl_wallet_pay_devnet(const char *path, XslWalletPassphrase 
                                          const XslDevnetPayment *order,
                                          XslDevnetSendReceipt *out, XslWalletQuote *quote)
 {
-    return pay_devnet(path, password, ctx, client, order, out, quote, NULL);
+    return pay_devnet(path, password, ctx, client, order, out, quote, NULL, NULL);
 }
 
-XslDevnetSendStatus xsl_wallet_confirm_devnet(XslDevnetReview *review, XslWalletPassphrase password,
-    void *ctx, XslDevnetSendReceipt *out)
+static XslDevnetSendStatus confirm_devnet(XslDevnetReview *review, XslWalletPassphrase password,
+    void *ctx, XslDevnetSendReceipt *out, const XslWalletLock *lease)
 {
     if (!out) return XSL_DEVNET_SEND_INVALID;
     *out = (XslDevnetSendReceipt){0};
@@ -511,5 +518,22 @@ XslDevnetSendStatus xsl_wallet_confirm_devnet(XslDevnetReview *review, XslWallet
         (now.tv_sec == review->deadline.tv_sec && now.tv_nsec >= review->deadline.tv_nsec))
         return XSL_DEVNET_SEND_REVIEW_CHANGED;
     XslWalletQuote quote;
-    return pay_devnet(review->path, password, ctx, NULL, &review->order, out, &quote, review);
+    return pay_devnet(review->path, password, ctx, NULL, &review->order, out, &quote, review, lease);
+}
+
+XslDevnetSendStatus xsl_wallet_confirm_devnet(XslDevnetReview *review,
+    XslWalletPassphrase password, void *ctx, XslDevnetSendReceipt *out)
+{
+    return confirm_devnet(review, password, ctx, out, NULL);
+}
+
+XslDevnetSendStatus xsl_wallet_confirm_devnet_leased(XslDevnetReview *review,
+    XslWalletPassphrase password, void *ctx, XslDevnetSendReceipt *out,
+    const XslWalletLock *lease)
+{
+    if (!lease) {
+        if (out) *out = (XslDevnetSendReceipt){0};
+        return XSL_DEVNET_SEND_INVALID;
+    }
+    return confirm_devnet(review, password, ctx, out, lease);
 }
