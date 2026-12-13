@@ -75,6 +75,27 @@ by replacing `--to '<devnet payout address>'` with `--wallet ./wallet.json`
 in the mining command below. The client rotates payouts to unused wallet
 addresses. Its `balance` command also works against the C RPC.
 
+### Read circulating supply and the rich list
+
+Send `{"method":"utxo_analytics"}` on the authenticated loopback RPC. This
+C-node extension provides data for the desktop visualizer. The official
+Rust v0.0.7 GUI gets its equivalent data in-process; stock Rust does not
+offer this RPC.
+
+Every success includes `state`, the active `height`, and `tip_hash`. Only
+`ready` includes the summary and up to 20 funded addresses. Amounts in
+grains and UTXO/address counts are decimal strings to preserve uint64
+precision. Match the returned tip hash with the UI's current tip before
+showing any figures. Do not treat a missing summary as an empty chain.
+
+`deferred` means the best header is ahead of the active body-validated
+tip, matching the upstream GUI's initial-download gate. `pending` means
+a read is queued/running or waiting for the next allowed scan.
+`unavailable` means no current snapshot could be served. The read uses
+one bounded, cancellable worker with its own read-only SQLite connection,
+reuses the result only for its exact tip, and starts at most one scan per
+30 seconds. No wallet or chain state is modified.
+
 ### Inspect connected peers
 
 Send `{"method":"peers"}` to list current inbound and outbound TCP sessions

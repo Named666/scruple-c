@@ -326,7 +326,7 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     *params = (XslRpcParams){0};
     ws(&j);
     if (!take(&j, '{')) return XSL_RPC_JSON_INVALID;
-    int method_seen = 0, params_seen = 0, params_ok = 1;
+    int method_seen = 0, params_seen = 0, params_ok = 1, nonempty = 0;
     char method[32];
     do {
         char key[10];
@@ -340,6 +340,10 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
         } else if (!strcmp(key, "params")) {
             if (params_seen++) return XSL_RPC_JSON_INVALID;
             if (j.p < j.end && *j.p == '{') {
+                Json peek = j;
+                ++peek.p;
+                ws(&peek);
+                nonempty = peek.p < peek.end && *peek.p != '}';
                 if (!params_object(&j, params)) return XSL_RPC_JSON_INVALID;
             } else {
                 enum Type type;
@@ -357,6 +361,8 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (j.p != j.end) return XSL_RPC_JSON_INVALID;
     if (!params_ok) return XSL_RPC_JSON_PARAMS;
     if (!strcmp(method, "info")) return XSL_RPC_JSON_INFO;
+    if (!strcmp(method, "utxo_analytics"))
+        return nonempty ? XSL_RPC_JSON_PARAMS : XSL_RPC_JSON_UTXO_ANALYTICS;
     if (!strcmp(method, "get_block")) return XSL_RPC_JSON_GET_BLOCK;
     if (!strcmp(method, "get_tx")) return XSL_RPC_JSON_GET_TX;
     if (!strcmp(method, "submit_tx")) return XSL_RPC_JSON_SUBMIT_TX;

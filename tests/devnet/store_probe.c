@@ -40,6 +40,12 @@ static size_t fixture(XslStore *s, const XslIndexedHeader *parent, int full,
     return n;
 }
 
+static int cancel_after_first_check(void *ctx)
+{
+    unsigned *checks = ctx;
+    return ++*checks > 1;
+}
+
 static int eligibility(const char *path)
 {
     XslStore *s = NULL;
@@ -56,6 +62,9 @@ static int eligibility(const char *path)
     assert(xsl_store_add_header(s, &descendant, NULL) == XSL_STORE_OK);
     assert(xsl_store_add_header(s, &good, NULL) == XSL_STORE_OK);
     assert(xsl_store_best_header(s, &best, NULL) && !memcmp(descendant.id, best.id, 32));
+    after.height = UINT64_MAX;
+    assert(!xsl_store_utxo_analytics_bounded(s, genesis.id, NULL, NULL, &after));
+    assert(after.height == UINT64_MAX); /* Header-only sync doesn't produce a chart. */
     /* The active parent is still genesis. A second writer advanced only the
      * verified best-header chain, so locally solved work must not commit. */
     {
@@ -90,7 +99,19 @@ static int eligibility(const char *path)
     assert(xsl_store_submit(s, &good, good_wire, good_len, NULL, NULL, NULL, NULL) == XSL_STORE_OK);
     assert(xsl_store_tip(s, &best) && !memcmp(good.id, best.id, 32));
     assert(xsl_store_best_header(s, &best, NULL) && !memcmp(good.id, best.id, 32));
-    assert(xsl_store_utxo_analytics(s, &after) && after.height == 1 && !memcmp(after.tip, good.id, 32));
+    XslStore *reader = NULL;
+    assert(xsl_store_open_readonly(path, XSL_TESTNET, &reader) == XSL_STORE_NETWORK && !reader);
+    assert(xsl_store_open_readonly(path, XSL_DEVNET, &reader) == XSL_STORE_OK);
+    assert(!xsl_store_utxo_analytics_bounded(reader, genesis.id, NULL, NULL, &after));
+    assert(after.height == UINT64_MAX);
+    unsigned checks = 0;
+    assert(!xsl_store_utxo_analytics_bounded(reader, good.id, cancel_after_first_check, &checks, &after));
+    assert(checks == 2 && after.height == UINT64_MAX);
+    assert(xsl_store_utxo_analytics_bounded(reader, good.id, NULL, NULL, &after));
+    assert(after.height == 1 && !memcmp(after.tip, good.id, 32));
+    assert(!xsl_store_txindex_enable(reader, 1));
+    assert(!xsl_store_has_txindex(s));
+    xsl_store_close(reader);
     assert(after.summary.total_supply_grains == stats.summary.total_supply_grains + XSL_BLOCK_SUBSIDY);
     assert(after.summary.rich_count && after.summary.rich[0].grains >= XSL_BLOCK_SUBSIDY);
     for (size_t i = 0; i < sizeof after.summary.rich[0].hash; ++i)
