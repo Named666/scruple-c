@@ -3,6 +3,7 @@
 
 #include "block.h"
 #include "header_index.h"
+#include "utxo_analytics.h"
 
 typedef struct XslStore XslStore;
 /* Notification after a durable active-tip change, with the calling thread's
@@ -37,6 +38,15 @@ int xsl_store_header(void *, const XslHash id, XslIndexedHeader *);
 int xsl_store_invalid_header(XslStore *, const XslHash id);
 int xsl_store_tip(XslStore *, XslIndexedHeader *);
 int xsl_store_utxo_count(XslStore *, uint64_t *);
+typedef struct {
+    XslHash tip;
+    uint64_t height;
+    XslUtxoAnalytics summary;
+} XslStoreUtxoAnalytics;
+/* Aggregate one read snapshot of the active tip via the existing address
+ * index, with no in-memory UTXO copy and no blockchain writes. Call only
+ * outside a transaction. Output is unchanged on failure. */
+int xsl_store_utxo_analytics(XslStore *, XslStoreUtxoAnalytics *);
 int xsl_store_has_txindex(const XslStore *);
 /* The best header path is independent of the active, body-validated tip.
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */

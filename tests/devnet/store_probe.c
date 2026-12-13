@@ -47,6 +47,8 @@ static int eligibility(const char *path)
     uint8_t bad_wire[180], other[180], good_wire[180];
     assert(xsl_store_open(path, XSL_DEVNET, &s) == XSL_STORE_OK);
     assert(xsl_store_tip(s, &genesis) && genesis.height == 0);
+    XslStoreUtxoAnalytics stats, after;
+    assert(xsl_store_utxo_analytics(s, &stats) && stats.height == 0 && !memcmp(stats.tip, genesis.id, 32));
     size_t bad_len = fixture(s, &genesis, 0, bad_wire, &bad);
     size_t good_len = fixture(s, &genesis, 1, good_wire, &good);
     assert(xsl_store_add_header(s, &bad, NULL) == XSL_STORE_OK);
@@ -88,8 +90,13 @@ static int eligibility(const char *path)
     assert(xsl_store_submit(s, &good, good_wire, good_len, NULL, NULL, NULL, NULL) == XSL_STORE_OK);
     assert(xsl_store_tip(s, &best) && !memcmp(good.id, best.id, 32));
     assert(xsl_store_best_header(s, &best, NULL) && !memcmp(good.id, best.id, 32));
+    assert(xsl_store_utxo_analytics(s, &after) && after.height == 1 && !memcmp(after.tip, good.id, 32));
+    assert(after.summary.total_supply_grains == stats.summary.total_supply_grains + XSL_BLOCK_SUBSIDY);
+    assert(after.summary.rich_count && after.summary.rich[0].grains >= XSL_BLOCK_SUBSIDY);
+    for (size_t i = 0; i < sizeof after.summary.rich[0].hash; ++i)
+        assert(after.summary.rich[0].hash[i] == 0x42);
     xsl_store_close(s);
-    puts("Header eligibility persisted; healthy branch became best.");
+    puts("Header eligibility and active-tip UTXO analytics checked.");
     return 0;
 }
 
