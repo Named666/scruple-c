@@ -288,8 +288,22 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "--help")) {
         g_print("Usage: %s ASSETS_DIRECTORY NUMERIC_LOOPBACK_RPC_ENDPOINT RPC_COOKIE_FILE\n"
                 "       %s ASSETS_DIRECTORY --devnet /path/to/scruple-c-node\n", argv[0], argv[0]);
+#ifdef SCRUPLE_GUI_WALLET
+        g_print("Add --wallets DIRECTORY to either command to choose a wallet discovery directory.\n");
+#endif
         return 0;
     }
+#ifdef SCRUPLE_GUI_WALLET
+    const char *wallets_path = NULL;
+    if (argc >= 6 && !strcmp(argv[argc - 2], "--wallets")) {
+        wallets_path = argv[argc - 1];
+        if (!*wallets_path) {
+            g_printerr("--wallets needs a non-empty directory path.\n");
+            return 2;
+        }
+        argc -= 2;
+    }
+#endif
     if (argc != 4
 #ifdef SCRUPLE_GUI_SMOKE
         && argc != 5
@@ -375,6 +389,7 @@ int main(int argc, char **argv)
 #ifdef SCRUPLE_GUI_WALLET
     scruple_gui_wallet_rpc(managed ? node.endpoint : argv[2], managed ? node.cookie : argv[3],
                            managed ? node.directory : NULL);
+    if (wallets_path) scruple_gui_wallet_catalog_directory(wallets_path);
 #endif
     ipc_init(app.view);
     plug_init(app.view);
