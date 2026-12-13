@@ -234,13 +234,10 @@ done:
     return ok;
 }
 
-XslWalletAppendResult xsl_wallet_append_receive(const char *path, XslWalletPassphrase pass,
-                                                void *ctx, XslWalletReceive *out)
+XslWalletAppendResult xsl_wallet_append_receive_leased(const char *path, XslWalletPassphrase pass,
+    void *ctx, XslWalletReceive *out, const XslWalletLock *lock)
 {
-    XslWalletLock lock;
-    XslWalletLockStatus locked = xsl_wallet_lock_acquire(path, &lock);
-    if (locked != XSL_WALLET_LOCK_OK)
-        return locked == XSL_WALLET_LOCK_BUSY ? XSL_WALLET_APPEND_BUSY : XSL_WALLET_APPEND_IO;
+    if (!out || !xsl_wallet_lock_matches(lock, path)) return XSL_WALLET_APPEND_IO;
     XslWalletDocument doc;
     XslWalletViewResult read = xsl_wallet_document_load(path, 1, pass, ctx, &doc);
     XslWalletAppendResult result = XSL_WALLET_APPEND_IO;
@@ -251,6 +248,7 @@ XslWalletAppendResult xsl_wallet_append_receive(const char *path, XslWalletPassp
     else if (read == XSL_WALLET_VIEW_OK) {
         if (!updated_payload(doc.payload, &payload, &next)) result = XSL_WALLET_APPEND_INVALID;
         else if (xsl_wallet_edit_envelope(&doc, payload, &file) &&
+                 xsl_wallet_lock_matches(lock, path) &&
                  xsl_wallet_file_replace_private_0600(path, file.data, file.size, &doc.identity) ==
                      XSL_WALLET_FILE_OK) {
             *out = next;
@@ -260,6 +258,17 @@ XslWalletAppendResult xsl_wallet_append_receive(const char *path, XslWalletPassp
     xsl_wallet_bytes_wipe(payload);
     xsl_wallet_bytes_wipe(file);
     xsl_wallet_document_wipe(&doc);
+    return result;
+}
+
+XslWalletAppendResult xsl_wallet_append_receive(const char *path, XslWalletPassphrase pass,
+                                                void *ctx, XslWalletReceive *out)
+{
+    XslWalletLock lock;
+    XslWalletLockStatus locked = xsl_wallet_lock_acquire(path, &lock);
+    if (locked != XSL_WALLET_LOCK_OK)
+        return locked == XSL_WALLET_LOCK_BUSY ? XSL_WALLET_APPEND_BUSY : XSL_WALLET_APPEND_IO;
+    XslWalletAppendResult result = xsl_wallet_append_receive_leased(path, pass, ctx, out, &lock);
     xsl_wallet_lock_release(&lock);
     return result;
 }

@@ -55,7 +55,7 @@ XslWalletLockStatus xsl_wallet_lock_acquire(const char *wallet_path,
         lock->path = NULL;
         return XSL_WALLET_LOCK_IO;
     }
-    lock->fd = open(lock->path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR);
+    lock->fd = open(lock->path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_IRUSR | S_IWUSR);
     if (lock->fd < 0) {
         free(lock->path);
         lock->path = NULL;
@@ -75,6 +75,19 @@ XslWalletLockStatus xsl_wallet_lock_acquire(const char *wallet_path,
     lock->path = NULL;
     return (saved_errno == EWOULDBLOCK || saved_errno == EAGAIN)
         ? XSL_WALLET_LOCK_BUSY : XSL_WALLET_LOCK_IO;
+}
+
+int xsl_wallet_lock_matches(const XslWalletLock *lock, const char *wallet_path)
+{
+    if (!lock || lock->fd < 0 || !lock->path || !wallet_path || !*wallet_path) return 0;
+    const size_t n = strlen(wallet_path), sidecar = strlen(lock->path);
+    if (sidecar < 5 || sidecar - 5 != n || memcmp(lock->path, wallet_path, n) ||
+        strcmp(lock->path + n, ".lock")) return 0;
+    struct stat fd, current;
+    return fstat(lock->fd, &fd) == 0 && lstat(lock->path, &current) == 0 &&
+        S_ISREG(fd.st_mode) && S_ISREG(current.st_mode) && fd.st_uid == geteuid() &&
+        !(fd.st_mode & (S_IRWXG | S_IRWXO)) &&
+        fd.st_dev == current.st_dev && fd.st_ino == current.st_ino;
 }
 
 void xsl_wallet_lock_release(XslWalletLock *lock)
