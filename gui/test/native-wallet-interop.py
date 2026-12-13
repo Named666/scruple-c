@@ -46,6 +46,29 @@ with TemporaryDirectory(prefix="scruple-native-wallet-test-") as root:
         assert json.loads(upgrade.read_bytes())["encrypted"] is True
     print("In-place wallet encryption preserves native payloads and reopens in Rust.")
 
+    for shape in ("hd", "non-hd"):
+        legacy = Path(root) / f"backup-{shape}.json"
+        data = {"keys": []}
+        if shape == "hd":
+            data["master_seed_hex"] = "b" * 128  # Disposable fixture only.
+        legacy.write_text(json.dumps(data))
+        legacy.chmod(0o600)
+        # The regular encryption fixture requires at least one address for
+        # its reopen check. Seed a disposable key first via the native build.
+        with_key = Path(root) / f"seeded-{shape}.json"
+        run([gui, "coins-fixture", with_key], "create disposable backup fixture key")
+        data["keys"] = json.loads(with_key.read_bytes())["wallet"]["keys"]
+        # Import it as a legacy key, not an HD child of the independent fixture seed.
+        for key in data["keys"]:
+            key["index"] = None
+        legacy.write_text(json.dumps(data))
+        run([gui, "encrypt-existing", legacy], "encrypt disposable legacy backup fixture")
+        before = legacy.read_bytes()
+        assert not run([gui, "legacy-backup", legacy, shape], "authenticated legacy backup classification")
+        run([rust, "wallet", "list", "--wallet", legacy], "Rust opens legacy backup wallet")
+        assert legacy.read_bytes() == before
+    print("Legacy HD and non-HD backup reads passed without modifying wallets.")
+
     catalog = Path(root) / "wallets"
     catalog.mkdir()
     entries = ((Path(c_wallet), catalog / "Zebra.json"),

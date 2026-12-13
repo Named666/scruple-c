@@ -374,6 +374,82 @@ static void display_backup(GtkWindow *parent, char phrase[static XSL_BIP39_PHRAS
     g_object_unref(d);
 }
 
+typedef struct {
+    GtkLabel *label;
+    const char *secret;
+} LegacySeedDisplay;
+
+static void toggle_legacy_seed(GtkToggleButton *toggle, gpointer data)
+{
+    LegacySeedDisplay *view = data;
+    gboolean visible = gtk_toggle_button_get_active(toggle);
+    gtk_label_set_text(view->label, visible ? view->secret : "");
+    gtk_button_set_label(GTK_BUTTON(toggle), visible ? "Hide legacy HD seed" : "Show legacy HD seed");
+}
+
+static void display_legacy_backup(GtkWindow *parent, const char *path, ScrupleWalletBackup *backup)
+{
+    GtkWidget *d = dialog(parent, "Back up legacy wallet offline", "_Done");
+    g_object_ref_sink(d);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+    const gboolean hd = backup->kind == SCRUPLE_BACKUP_LEGACY_HD;
+    GtkWidget *notice = gtk_label_new(hd
+        ? "This wallet has a legacy HD seed, but no saved recovery words. The original words cannot be reconstructed."
+        : "This is a legacy non-HD wallet. It has no deterministic recovery phrase or HD seed.");
+    gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(notice), 58);
+    gtk_box_pack_start(GTK_BOX(box), notice, FALSE, FALSE, 4);
+    GtkWidget *advice = gtk_label_new("Back up this wallet file manually to offline storage. "
+                                     "Keep any unencrypted copy private.");
+    gtk_label_set_line_wrap(GTK_LABEL(advice), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(advice), 58);
+    gtk_box_pack_start(GTK_BOX(box), advice, FALSE, FALSE, 4);
+    char *name = g_filename_display_name(path);
+    char *file = g_strdup_printf("Wallet file: %s", name);
+    g_free(name);
+    GtkWidget *location = gtk_label_new(file);
+    g_free(file);
+    gtk_label_set_line_wrap(GTK_LABEL(location), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(location), 58);
+    gtk_box_pack_start(GTK_BOX(box), location, FALSE, FALSE, 4);
+    GtkWidget *toggle = NULL, *seed = NULL;
+    gulong handler = 0;
+    LegacySeedDisplay view = {NULL, backup->seed_hex};
+    if (hd) {
+        GtkWidget *warning = gtk_label_new("Anyone with this seed can spend your funds. "
+                                          "Reveal it only if your screen is private.");
+        gtk_label_set_line_wrap(GTK_LABEL(warning), TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(warning), 58);
+        gtk_box_pack_start(GTK_BOX(box), warning, FALSE, FALSE, 4);
+        toggle = gtk_toggle_button_new_with_label("Show legacy HD seed");
+        seed = gtk_label_new("");
+        gtk_widget_set_name(seed, "wallet-legacy-hd-secret");
+        gtk_label_set_selectable(GTK_LABEL(seed), FALSE);
+        gtk_label_set_line_wrap(GTK_LABEL(seed), TRUE);
+        gtk_label_set_line_wrap_mode(GTK_LABEL(seed), PANGO_WRAP_CHAR);
+        gtk_label_set_max_width_chars(GTK_LABEL(seed), 58);
+        g_object_ref_sink(toggle);
+        g_object_ref_sink(seed);
+        gtk_box_pack_start(GTK_BOX(box), toggle, FALSE, FALSE, 4);
+        gtk_box_pack_start(GTK_BOX(box), seed, FALSE, FALSE, 4);
+        view.label = GTK_LABEL(seed);
+        handler = g_signal_connect(toggle, "toggled", G_CALLBACK(toggle_legacy_seed), &view);
+    }
+    gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
+    gtk_widget_show_all(d);
+    gtk_dialog_run(GTK_DIALOG(d));
+    if (toggle) {
+        g_signal_handler_disconnect(toggle, handler);
+        gtk_label_set_text(GTK_LABEL(seed), "");
+        g_object_unref(seed);
+        g_object_unref(toggle);
+    }
+    xsl_wallet_crypto_wipe(backup, sizeof *backup);
+    gtk_widget_destroy(d);
+    g_object_unref(d);
+}
+
 static void show_wallet_selection(GtkWindow *parent, WalletSession *session)
 {
     GObject *owner = G_OBJECT(parent);
@@ -827,7 +903,7 @@ typedef struct {
     XslWalletViewResult backup_status;
     XslWalletEncryptResult encrypt_status;
     struct stat encryption_identity;
-    char backup[XSL_BIP39_PHRASE_MAX];
+    ScrupleWalletBackup backup;
 } WalletScan;
 
 static const char *scan_passphrase(void *ctx)
@@ -888,7 +964,8 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
     } else if (op->action == RESERVATIONS) {
         op->reservation_status = scruple_gui_wallet_reservations(op->path, pass, &op->reservations);
     } else if (op->action == BACKUP) {
-        op->backup_status = scruple_gui_wallet_backup(op->path, pass, op->backup);
+        op->backup_status = xsl_wallet_lock_matches(&op->session->lock, op->path) ?
+            scruple_gui_wallet_backup_read(op->path, pass, &op->backup) : XSL_WALLET_VIEW_IO;
     } else if (op->action == ENCRYPT) {
         op->encrypt_status = xsl_wallet_encrypt_leased(op->path, pass, op->confirmation,
             &op->encryption_identity, &op->session->lock);
@@ -1565,12 +1642,13 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
                           "No encryption was confirmed. Check that this is the same private, unencrypted wallet.");
         }
         else if (op->action == BACKUP) {
-            if (op->backup_status == XSL_WALLET_VIEW_OK) display_backup(parent, op->backup);
-            else if (op->backup_status == XSL_WALLET_VIEW_NO_KEY)
-                notice(parent, GTK_MESSAGE_INFO, "No saved recovery words",
-                       "This wallet has no stored mnemonic. Back up the wallet file offline; the original words cannot be reconstructed.");
-            else notice(parent, GTK_MESSAGE_ERROR, "Recovery words not revealed",
-                        "Check the passphrase and private wallet file. No wallet data was changed.");
+            if (selected_wallet(parent) == op->session) {
+                if (op->backup_status == XSL_WALLET_VIEW_OK) {
+                    if (op->backup.kind == SCRUPLE_BACKUP_MNEMONIC) display_backup(parent, op->backup.mnemonic);
+                    else display_legacy_backup(parent, op->path, &op->backup);
+                } else notice(parent, GTK_MESSAGE_ERROR, "Recovery words not revealed",
+                              "Check the passphrase and private wallet file. No wallet data was changed.");
+            }
         }
         else if (op->creation != XSL_WALLET_CREATE_OK) {
             notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
@@ -1598,7 +1676,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
     g_free(op->amount);
     g_free(op->coin_label);
     g_free(op->preview_coins);
-    xsl_wallet_crypto_wipe(op->backup, sizeof op->backup);
+    xsl_wallet_crypto_wipe(&op->backup, sizeof op->backup);
     session_unref(op->session);
     g_free(op);
 }
@@ -1710,9 +1788,9 @@ static void start_scan(GtkWindow *parent, WalletAction action)
     if (!pass) { g_free(path); return; }
     WalletSession *session = NULL;
     if (recovery) session = lock_wallet(parent, path);
-    else if ((action == RESCAN || action == COINS) && !g_strcmp0(path, selected_path(parent)))
+    else if ((action == RESCAN || action == COINS || action == BACKUP) && !g_strcmp0(path, selected_path(parent)))
         session = session_ref(selected_wallet(parent));
-    if ((recovery || action == RESCAN || action == COINS) && !session) {
+    if ((recovery || action == RESCAN || action == COINS || action == BACKUP) && !session) {
         forget_passphrase(pass);
         forget_passphrase(words);
         g_free(path);

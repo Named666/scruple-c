@@ -20,6 +20,19 @@ XslWalletViewResult scruple_gui_wallet_open(const char *, const char *,
  * NO_KEY for wallets without stored mnemonic entropy. No writes or RPC. */
 XslWalletViewResult scruple_gui_wallet_backup(const char *, const char *,
     char [static XSL_BIP39_PHRASE_MAX]);
+typedef enum {
+    SCRUPLE_BACKUP_MNEMONIC, SCRUPLE_BACKUP_LEGACY_HD, SCRUPLE_BACKUP_LEGACY
+} ScrupleWalletBackupKind;
+enum { SCRUPLE_BACKUP_SEED_HEX = 129 };
+typedef struct {
+    ScrupleWalletBackupKind kind;
+    char mnemonic[XSL_BIP39_PHRASE_MAX];
+    char seed_hex[SCRUPLE_BACKUP_SEED_HEX]; /* Filled only for a legacy HD wallet. */
+} ScrupleWalletBackup;
+
+/* Read and authenticate a private wallet without RPC. On failure, leave the
+ * entire output cleared. Caller keeps this result native and wipes it. */
+XslWalletViewResult scruple_gui_wallet_backup_read(const char *, const char *, ScrupleWalletBackup *);
 XslWalletAppendResult scruple_gui_wallet_receive(const char *, const char *,
     XslWalletReceive *);
 /* A restored wallet remains saved even if the separately reported scan fails. */

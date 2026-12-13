@@ -143,8 +143,9 @@ next receive address back to that file. The UI prompts again for a passphrase
 on each operation; it does not keep a decrypted wallet open in memory. These
 controls are native GTK, not WebView IPC. **Recovery words** reopens the
 stored mnemonic after a privacy confirmation and a fresh passphrase prompt.
-There is no clipboard copy. Older wallets without stored words are not
-given a substitute phrase. **Recover wallet** restores from
+There is no clipboard copy. Older wallets without stored words show the
+file location for manual backup. Only legacy HD wallets offer a separate,
+initially hidden seed display; no substitute words are generated. **Recover wallet** restores from
 BIP-39 words with the official 20-address gap, then scans the attached local
 node. **Rescan wallet** retries independently if the node is unavailable. A
 scan is a view of that node's current tip, not proof that it is synchronized.

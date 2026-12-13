@@ -88,19 +88,41 @@ XslWalletViewResult scruple_gui_wallet_open(const char *path, const char *passwo
     return status;
 }
 
-XslWalletViewResult scruple_gui_wallet_backup(const char *path, const char *password,
-    char words[static XSL_BIP39_PHRASE_MAX])
+XslWalletViewResult scruple_gui_wallet_backup_read(const char *path, const char *password,
+    ScrupleWalletBackup *out)
 {
-    xsl_wallet_crypto_wipe(words, XSL_BIP39_PHRASE_MAX);
+    if (!out) return XSL_WALLET_VIEW_INVALID;
+    xsl_wallet_crypto_wipe(out, sizeof *out);
+    if (!path || !*path) return XSL_WALLET_VIEW_INVALID;
     XslWalletDocument doc;
     XslWalletViewResult status = xsl_wallet_document_load(path, 1, passphrase, &password, &doc);
     if (status != XSL_WALLET_VIEW_OK) return status;
     static const char *const fields[] = {"master_seed_hex", "mnemonic_entropy_hex"};
     XslJsonView values[2];
     if (!xsl_json_fields(doc.payload, fields, values, 2) ||
-        !xsl_wallet_read_recovery(values[0], values[1], words)) status = XSL_WALLET_VIEW_INVALID;
-    else if (!words[0]) status = XSL_WALLET_VIEW_NO_KEY;
+        !xsl_wallet_read_recovery(values[0], values[1], out->mnemonic)) status = XSL_WALLET_VIEW_INVALID;
+    else if (out->mnemonic[0]) out->kind = SCRUPLE_BACKUP_MNEMONIC;
+    else if (xsl_json_null(values[0])) out->kind = SCRUPLE_BACKUP_LEGACY;
+    else if (xsl_wallet_text(values[0], out->seed_hex, sizeof out->seed_hex) &&
+             strlen(out->seed_hex) == sizeof out->seed_hex - 1)
+        out->kind = SCRUPLE_BACKUP_LEGACY_HD;
+    else status = XSL_WALLET_VIEW_INVALID;
+    if (status != XSL_WALLET_VIEW_OK) xsl_wallet_crypto_wipe(out, sizeof *out);
     xsl_wallet_document_wipe(&doc);
+    return status;
+}
+
+XslWalletViewResult scruple_gui_wallet_backup(const char *path, const char *password,
+    char words[static XSL_BIP39_PHRASE_MAX])
+{
+    xsl_wallet_crypto_wipe(words, XSL_BIP39_PHRASE_MAX);
+    ScrupleWalletBackup backup;
+    XslWalletViewResult status = scruple_gui_wallet_backup_read(path, password, &backup);
+    if (status == XSL_WALLET_VIEW_OK) {
+        if (backup.kind == SCRUPLE_BACKUP_MNEMONIC) memcpy(words, backup.mnemonic, sizeof backup.mnemonic);
+        else status = XSL_WALLET_VIEW_NO_KEY;
+    }
+    xsl_wallet_crypto_wipe(&backup, sizeof backup);
     return status;
 }
 
