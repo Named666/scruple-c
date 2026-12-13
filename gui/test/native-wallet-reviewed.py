@@ -224,6 +224,28 @@ if selected:
     assert rpc("get_tx", txid=newer_txid)["status"] == "confirmed"
     print("With another live wallet coin available, the exact selected outpoint was the only input.")
 
+if os.environ.get("SCRUPLE_SWEEP_REVIEW_FIXTURE") == "1":
+    if not selected:
+        mine(funding)
+        mine()
+    previous = wallet.read_bytes()
+    with review("sweep-changed") as p:
+        assert wallet.read_bytes() == previous
+        mine()
+        assert not confirm(p)
+    assert wallet.read_bytes() == previous
+    assert not rpc("mempool")["txs"]
+    with review("sweep-sent") as p:
+        assert wallet.read_bytes() == previous
+        swept_txid = confirm(p)
+    swept = rpc("get_tx", txid=swept_txid)
+    assert swept["status"] == "mempool"
+    assert len(swept["outputs"]) == 1 and swept["fee"] == 7 * swept["bytes"]
+    assert len(swept["inputs"]) == (1 if selected else 2)
+    mine()
+    assert rpc("get_tx", txid=swept_txid)["status"] == "confirmed"
+    print("One-output Send Max confirmed at 7 gr/B; stale review left wallet unmodified.")
+
 print(("Selected-input review" if selected else "Automatic review") +
       " refused changed wallet, tip and creating txid; exact devnet payment confirmed once.")
 print("Desktop observer distinguished mempool, exact confirmation and same-height tip change without writing the wallet.")
