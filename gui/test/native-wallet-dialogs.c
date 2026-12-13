@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD, BACKUP_CANCEL, BACKUP_BAD_PASS, BACKUP_REVEAL, SWITCH_CANCEL, SWITCH_BAD_PASS, SWITCH_VALID } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD, BACKUP_CANCEL, BACKUP_BAD_PASS, BACKUP_REVEAL, SWITCH_CANCEL, SWITCH_BAD_PASS, SWITCH_VALID, SWITCH_BUSY, RECOVER_LOCKED, RESCAN_LOCKED } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
@@ -472,10 +472,67 @@ static gboolean handle_switch(Test *test)
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         return G_SOURCE_CONTINUE;
     }
-    d = dialog_named(test->action == SWITCH_BAD_PASS ? NULL : "Encrypted wallet opened");
+    const gboolean rejected = test->action == SWITCH_BAD_PASS || test->action == SWITCH_BUSY;
+    d = dialog_named(rejected ? NULL : "Encrypted wallet opened");
     if (d && test->saw_prompt && !test->saw_result) {
-        if (test->action == SWITCH_BAD_PASS)
-            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Wallet not opened"));
+        if (rejected) g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Wallet not opened"));
+        if (test->action == SWITCH_BUSY)
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Another process already has this wallet open."));
+        test->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean handle_recovery_lock(Test *test)
+{
+    gboolean recovering = test->action == RECOVER_LOCKED;
+    GtkDialog *d = recovering ? dialog_named("Create wallet file") : NULL;
+    if (d && !test->saw_chooser) {
+        GtkFileChooser *chooser = GTK_FILE_CHOOSER(d);
+        char *picked = gtk_file_chooser_get_filename(chooser);
+        if (!g_strcmp0(picked, test->path)) {
+            test->saw_chooser = TRUE;
+            gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        } else {
+            char *folder = gtk_file_chooser_get_current_folder(chooser);
+            if (g_strcmp0(folder, test->directory))
+                (void)gtk_file_chooser_set_current_folder(chooser, test->directory);
+            else {
+                char *name = g_path_get_basename(test->path);
+                gtk_file_chooser_set_current_name(chooser, name);
+                g_free(name);
+            }
+            g_free(folder);
+        }
+        g_free(picked);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named(recovering ? "Recover and rescan wallet" : "Rescan wallet");
+    if (d && !test->saw_prompt) {
+        static const char words[] =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(pass);
+        gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+        if (recovering) {
+            GtkWidget *again = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Confirm passphrase");
+            GtkWidget *recovery = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY,
+                                            "Space-separated BIP-39 words");
+            g_assert_nonnull(again);
+            g_assert_nonnull(recovery);
+            gtk_entry_set_text(GTK_ENTRY(again), PASSWORD);
+            gtk_entry_set_text(GTK_ENTRY(recovery), words);
+        }
+        test->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named(NULL);
+    if (d && test->saw_prompt && !test->saw_result) {
+        const char *expect = test->miner ? "Wallet scan complete" :
+                             "Wallet restored; scan did not finish";
+        g_assert_nonnull(label_prefix(GTK_WIDGET(d), expect));
         test->saw_result = TRUE;
         gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
     }
@@ -485,6 +542,7 @@ static gboolean handle_switch(Test *test)
 static gboolean handle_dialog(gpointer data)
 {
     Test *test = data;
+    if (test->action >= RECOVER_LOCKED) return handle_recovery_lock(test);
     if (test->action >= SWITCH_CANCEL) return handle_switch(test);
     if (test->action >= BACKUP_CANCEL) return handle_backup(test);
     if (test->action >= RESERVE_EMPTY) return handle_reservations(test);
@@ -685,6 +743,34 @@ static void switch_fixture(Test *test, Action action, char *target, const char *
     test->path = former;
 }
 
+static void require_lock(const char *path, XslWalletLockStatus expected)
+{
+    XslWalletLock probe;
+    g_assert_cmpint(xsl_wallet_lock_acquire(path, &probe), ==, expected);
+    if (expected == XSL_WALLET_LOCK_OK) xsl_wallet_lock_release(&probe);
+}
+
+static void rust_writer_blocked(const Test *test)
+{
+    if (!test->miner) return;
+    char *args[] = {(char *)test->miner, "wallet", "new", "--wallet", test->path, NULL};
+    char **env = g_get_environ();
+    env = g_environ_setenv(env, "SCRUPLE_PASSPHRASE", PASSWORD, TRUE);
+    char *error_text = NULL;
+    int status;
+    GError *error = NULL;
+    g_assert_true(g_spawn_sync(NULL, args, env, G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL,
+                              NULL, &error_text, &status, &error));
+    g_assert_no_error(error);
+    g_assert_false(g_spawn_check_wait_status(status, &error));
+    g_clear_error(&error);
+    char *lower = g_ascii_strdown(error_text, -1);
+    g_assert_nonnull(strstr(lower, "already open in another process"));
+    g_free(lower);
+    g_free(error_text);
+    g_strfreev(env);
+}
+
 static void exercise_selection(Test *test)
 {
     char *other = g_build_filename(test->directory, "other-fixture.json", NULL);
@@ -697,13 +783,26 @@ static void exercise_selection(Test *test)
     const char *const files[] = {test->path, other};
     for (unsigned i = 0; i < 2; ++i)
         g_assert_true(g_file_get_contents(files[i], &before[i], &size[i], NULL));
+    require_lock(test->path, XSL_WALLET_LOCK_BUSY);
+    rust_writer_blocked(test);
     switch_fixture(test, SWITCH_CANCEL, other, test->path);
+    require_lock(other, XSL_WALLET_LOCK_OK);
     switch_fixture(test, SWITCH_BAD_PASS, other, test->path);
+    require_lock(other, XSL_WALLET_LOCK_OK);
+    XslWalletLock busy;
+    g_assert_cmpint(xsl_wallet_lock_acquire(other, &busy), ==, XSL_WALLET_LOCK_OK);
+    switch_fixture(test, SWITCH_BUSY, other, test->path);
+    require_lock(test->path, XSL_WALLET_LOCK_BUSY);
+    xsl_wallet_lock_release(&busy);
     switch_fixture(test, SWITCH_VALID, other, other);
+    require_lock(test->path, XSL_WALLET_LOCK_OK);
+    require_lock(other, XSL_WALLET_LOCK_BUSY);
     GtkWidget *close = find_type(test->toolbar, GTK_TYPE_BUTTON, "C_lose wallet");
     gtk_button_clicked(GTK_BUTTON(close));
     require_selection(test, NULL);
+    require_lock(other, XSL_WALLET_LOCK_OK);
     switch_fixture(test, SWITCH_VALID, test->path, test->path);
+    require_lock(test->path, XSL_WALLET_LOCK_BUSY);
     for (unsigned i = 0; i < 2; ++i) {
         g_assert_true(g_file_get_contents(files[i], &after, &after_size, NULL));
         g_assert_cmpuint(after_size, ==, size[i]);
@@ -716,6 +815,40 @@ static void exercise_selection(Test *test)
     g_assert_cmpint(g_unlink(other), ==, 0);
     g_free(lock);
     g_free(other);
+}
+
+static void exercise_recovery_lock(Test *test)
+{
+    char *former = test->path;
+    test->path = g_build_filename(test->directory, "restored-fixture.json", NULL);
+    for (test->action = RECOVER_LOCKED; test->action <= RESCAN_LOCKED; ++test->action) {
+        const gboolean recovering = test->action == RECOVER_LOCKED;
+        if (!recovering && !test->miner) break;
+        test->saw_chooser = test->saw_prompt = test->saw_result = FALSE;
+        GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON,
+                                      recovering ? "_Recover wallet" : "_Rescan wallet");
+        g_assert_nonnull(button);
+        guint tick = g_timeout_add(40, handle_dialog, test);
+        guint watchdog = g_timeout_add_seconds(35, timeout, test);
+        gtk_button_clicked(GTK_BUTTON(button));
+        while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+        g_source_remove(tick);
+        g_source_remove(watchdog);
+        g_assert_cmpint(test->saw_chooser, ==, recovering);
+        g_assert_true(test->saw_prompt);
+        g_assert_true(test->saw_result);
+        require_selection(test, test->path);
+        require_lock(test->path, XSL_WALLET_LOCK_BUSY);
+        require_lock(former, XSL_WALLET_LOCK_OK);
+    }
+    switch_fixture(test, SWITCH_VALID, former, former);
+    require_lock(test->path, XSL_WALLET_LOCK_OK);
+    char *lock = g_strconcat(test->path, ".lock", NULL);
+    g_assert_cmpint(g_unlink(lock), ==, 0);
+    g_assert_cmpint(g_unlink(test->path), ==, 0);
+    g_free(lock);
+    g_free(test->path);
+    test->path = former;
 }
 
 static gboolean exercise(gpointer data)
@@ -740,6 +873,7 @@ static gboolean exercise(gpointer data)
     }
     exercise_backup(test);
     exercise_selection(test);
+    exercise_recovery_lock(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
     if (test->miner) {
         g_assert_nonnull(send);
@@ -842,6 +976,7 @@ int main(int argc, char **argv)
     g_idle_add(exercise, &test);
     gtk_main();
     gtk_widget_destroy(window);
+    require_lock(test.path, XSL_WALLET_LOCK_OK);
     struct stat st;
     g_assert_cmpint(g_stat(test.path, &st), ==, 0);
     g_assert_cmpuint(st.st_mode & 0777, ==, 0600);

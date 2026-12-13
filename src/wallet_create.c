@@ -134,9 +134,10 @@ static XslWalletCreateResult destination(const char *path)
     return errno == ENOENT ? XSL_WALLET_CREATE_OK : XSL_WALLET_CREATE_IO;
 }
 
-XslWalletCreateResult xsl_wallet_create(const char *path,
+static XslWalletCreateResult wallet_create(const char *path,
      const uint8_t *entropy, size_t entropy_len, uint32_t initial_keys, const char *password,
-     char phrase[static XSL_BIP39_PHRASE_MAX], char first_address[static XSL_ADDRESS_TEXT_MAX])
+     char phrase[static XSL_BIP39_PHRASE_MAX], char first_address[static XSL_ADDRESS_TEXT_MAX],
+     const XslWalletLock *lease)
 {
     if (!path || !*path || !entropy || entropy_len < 16 || entropy_len > 32 ||
         entropy_len % 4 || initial_keys > XSL_WALLET_MAX_INITIAL_KEYS ||
@@ -144,9 +145,15 @@ XslWalletCreateResult xsl_wallet_create(const char *path,
     XslWalletCreateResult result = destination(path);
     if (result != XSL_WALLET_CREATE_OK) return result;
     XslWalletLock lock;
-    XslWalletLockStatus locking = xsl_wallet_lock_acquire(path, &lock);
-    if (locking != XSL_WALLET_LOCK_OK)
-        return locking == XSL_WALLET_LOCK_BUSY ? XSL_WALLET_CREATE_BUSY : XSL_WALLET_CREATE_IO;
+    const int owns_lock = !lease;
+    if (owns_lock) {
+        XslWalletLockStatus locking = xsl_wallet_lock_acquire(path, &lock);
+        if (locking != XSL_WALLET_LOCK_OK)
+            return locking == XSL_WALLET_LOCK_BUSY ? XSL_WALLET_CREATE_BUSY : XSL_WALLET_CREATE_IO;
+        lease = &lock;
+    } else if (!xsl_wallet_lock_matches(lease, path)) {
+        return XSL_WALLET_CREATE_IO;
+    }
 
     uint8_t seed[64];
     char words[XSL_BIP39_PHRASE_MAX] = {0}, address[XSL_ADDRESS_TEXT_MAX] = {0};
@@ -166,6 +173,7 @@ XslWalletCreateResult xsl_wallet_create(const char *path,
         !xsl_bip39_mnemonic_to_seed(words, "", seed) ||
         !wallet_json(&json, seed, entropy, entropy_len, initial_keys, address) ||
         !envelope(&file, &json, password)) goto done;
+    if (!xsl_wallet_lock_matches(lease, path)) { result = XSL_WALLET_CREATE_IO; goto done; }
     if (xsl_wallet_file_create_atomic_0600(path, file.p, file.n) != XSL_WALLET_FILE_OK) {
         result = destination(path);
         if (result == XSL_WALLET_CREATE_OK) result = XSL_WALLET_CREATE_IO;
@@ -181,6 +189,24 @@ done:
     free(json.p);
     xsl_wallet_crypto_wipe(words, sizeof words);
     xsl_wallet_crypto_wipe(seed, sizeof seed);
-    xsl_wallet_lock_release(&lock);
+    if (owns_lock) xsl_wallet_lock_release(&lock);
     return result;
+}
+
+XslWalletCreateResult xsl_wallet_create(const char *path, const uint8_t *entropy,
+    size_t entropy_len, uint32_t initial_keys, const char *password,
+    char phrase[static XSL_BIP39_PHRASE_MAX], char first_address[static XSL_ADDRESS_TEXT_MAX])
+{
+    return wallet_create(path, entropy, entropy_len, initial_keys, password, phrase,
+                         first_address, NULL);
+}
+
+XslWalletCreateResult xsl_wallet_create_leased(const char *path, const uint8_t *entropy,
+    size_t entropy_len, uint32_t initial_keys, const char *password,
+    char phrase[static XSL_BIP39_PHRASE_MAX], char first_address[static XSL_ADDRESS_TEXT_MAX],
+    const XslWalletLock *lease)
+{
+    if (!lease) return XSL_WALLET_CREATE_INPUT;
+    return wallet_create(path, entropy, entropy_len, initial_keys, password, phrase,
+                         first_address, lease);
 }
