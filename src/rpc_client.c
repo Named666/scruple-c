@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "rpc_client.h"
+#include "address.h"
+#include "block.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -465,6 +467,45 @@ XslRpcCallResult xsl_rpc_pinned_history_page(const XslRpcPin *pin, uint64_t offs
     char *body = request(XSL_RPC_READ_HISTORY, limit, hashes, count, offset, 1, &size);
     if (!body) return XSL_RPC_CALL_INVALID;
     XslRpcCallResult result = exchange(pin->client, pin, body, size, '[', 0, answer);
+    free(body);
+    return result;
+}
+
+XslRpcCallResult xsl_rpc_pinned_devnet_template(const XslRpcPin *pin, const char *payout,
+                                                      XslRpcAnswer *out)
+{
+    if (!out) return XSL_RPC_CALL_INVALID;
+    *out = (XslRpcAnswer){0};
+    if (!pin || !payout || strncmp(payout, "dxsl1", 5) ||
+        strnlen(payout, XSL_ADDRESS_TEXT_MAX) == XSL_ADDRESS_TEXT_MAX || payout[strspn(payout, "abcdefghijklmnopqrstuvwxyz0123456789")])
+        return XSL_RPC_CALL_INVALID;
+    char request_body[192];
+    int n = snprintf(request_body, sizeof request_body,
+                     "{\"method\":\"get_block_template\",\"params\":{\"address\":\"%s\"}}", payout);
+    if (n <= 0 || (size_t)n >= sizeof request_body) return XSL_RPC_CALL_INVALID;
+    return exchange(pin->client, pin, request_body, (size_t)n, '{', 0, out);
+}
+
+XslRpcCallResult xsl_rpc_pinned_devnet_submit_block(const XslRpcPin *pin, const uint8_t *block,
+                                                       size_t size, XslRpcAnswer *out)
+{
+    if (!out) return XSL_RPC_CALL_INVALID;
+    *out = (XslRpcAnswer){0};
+    if (!pin || !block || size <= XSL_HEADER_SIZE || size > XSL_MAX_BLOCK_BYTES) return XSL_RPC_CALL_INVALID;
+    static const char head[] = "{\"method\":\"submit_block\",\"params\":{\"block_hex\":\"";
+    static const char tail[] = "\"}}";
+    static const char hex[] = "0123456789abcdef";
+    size_t cap = sizeof head - 1 + size * 2 + sizeof tail;
+    char *body = malloc(cap);
+    if (!body) return XSL_RPC_CALL_RESPONSE;
+    memcpy(body, head, sizeof head - 1);
+    char *p = body + sizeof head - 1;
+    for (size_t i = 0; i < size; ++i) {
+        *p++ = hex[block[i] >> 4];
+        *p++ = hex[block[i] & 15];
+    }
+    memcpy(p, tail, sizeof tail);
+    XslRpcCallResult result = exchange(pin->client, pin, body, cap - 1, '{', 1, out);
     free(body);
     return result;
 }
