@@ -1,6 +1,7 @@
 /* Test-only entry point for the native wallet backend, with synthetic funds. */
 #define _POSIX_C_SOURCE 200809L
 #include "wallet.h"
+#include "wallet_catalog.h"
 #include "wallet_crypto.h"
 
 #include <assert.h>
@@ -15,9 +16,20 @@ static const char *wrong_pass(void *unused) { (void)unused; return "wrong"; }
 
 int main(int argc, char **argv)
 {
-    assert(argc == 3 || argc == 5 || argc == 6 || argc == 7);
+    assert(argc >= 3 && argc <= 7);
     XslWalletReceive first, current;
     int encrypted;
+    if (!strcmp(argv[1], "catalog")) {
+        assert(argc == 3 || argc == 4);
+        ScrupleWalletCatalog list;
+        if (!scruple_wallet_catalog(argv[2], argc == 4 ? argv[3] : NULL, &list)) return 2;
+        for (size_t i = 0; i < list.count; ++i)
+            printf("%s\t%d\n", list.rows[i].name, list.rows[i].encrypted);
+        if (list.limited) puts("limited");
+        scruple_wallet_catalog_free(&list);
+        return 0;
+    }
+    assert(argc != 4);
     if (!strcmp(argv[1], "create")) {
         char words[XSL_BIP39_PHRASE_MAX];
         assert(scruple_gui_wallet_create(argv[2], PASS, words, &first) == XSL_WALLET_CREATE_OK);

@@ -27,6 +27,11 @@ typedef struct {
 void xsl_wallet_bytes_wipe(XslWalletBytes);
 int xsl_wallet_envelope_fields(XslJsonView, XslJsonView [static XSL_WALLET_FIELDS]);
 void xsl_wallet_document_wipe(XslWalletDocument *);
+/* Read private envelope metadata only, with no passphrase/KDF. The caller
+ * owns dir_fd (AT_FDCWD supports an explicit path). Charge all allocated
+ * file bytes to the scan budget, including rejected documents. */
+XslWalletViewResult xsl_wallet_document_probe(int dir_fd, const char *path, size_t limit,
+    size_t *charged, int *encrypted, struct stat *identity);
 XslWalletViewResult xsl_wallet_document_load(const char *, int private_only,
                                             XslWalletPassphrase, void *, XslWalletDocument *);
 int xsl_wallet_text(XslJsonView, char *, size_t);
