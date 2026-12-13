@@ -47,7 +47,7 @@ build/gui-native/scruple-c-gui build/gui-native/assets \
   127.0.0.1:18443 "$HOME/scruple-c-devnet/.cookie"
 ```
 
-The asset directory must be the trusted output from the build. The desktop host keeps the daemon's cookie in native code, exposes no HTTP RPC proxy, and cannot write to your wallet or control mining. This source build is Linux-only; it is not a Windows, macOS, mobile or WSL compatibility claim.
+The asset directory must be the trusted output from the build. The desktop host keeps the daemon's cookie in native code, exposes no HTTP RPC proxy, and exposes no wallet writes or mining controls to the WebView. This source build is Linux-only; it is not a Windows, macOS, mobile or WSL compatibility claim.
 
 ## Run in a browser for development
 
@@ -124,6 +124,13 @@ frozen mature and locally reserved amounts listed separately. A changed tip
 makes the result unavailable rather than mixing two chain views. Unconfirmed
 incoming funds, full mempool reconciliation and history are not displayed. The browser preview cannot create,
 open, or modify a wallet.
+
+Only a wallet-enabled desktop launched with `--devnet` can send a test
+payment, from a fresh `wallet.json` in that session's default private
+directory. **Send on private devnet** opens a read-only review, then asks
+you to verify the exact quote and explicitly sign. **Payment preview**
+works without submission; attaching to an external node never enables
+sending. See [native wallet checks](NATIVE-WALLET.md).
 
 The toolbar is not yet the full official Wallet view. Its address display is
 legacy notation. Wallet discovery, wallet-file migration, BYOE, balance/history,

@@ -79,6 +79,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then argon_define=-DXSL_WALLET_USE_LIBARGON2; fi
     for unit in gui/native/wallet.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
         src/wallet_scan.c src/wallet_rescan.c src/wallet_rpc_coin.c src/wallet_balance.c src/wallet_preview.c \
+        src/wallet_send_devnet.c src/wallet_pending.c src/wallet_tx.c src/sqi_verify_ref.c \
         src/wallet_update.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \
         vendor/utf8proc/utf8proc.c; do
         obj="$stage/wallet-$(basename "$unit" .c).o"
@@ -95,13 +96,12 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             gui/test/native-wallet.c src/rpc_json.c src/rpc_client.c "$@" -o "$stage/native-wallet-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Ivendor/blake3 -I"$SQISIGN_INCLUDE_DIR" \
             -DENABLE_SIGN -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF \
-            gui/test/native-wallet-reviewed.c src/wallet_send_devnet.c src/wallet_pending.c \
-            src/wallet_tx.c src/sqi_verify_ref.c src/rpc_json.c src/rpc_client.c "$@" \
+            gui/test/native-wallet-reviewed.c src/rpc_json.c src/rpc_client.c "$@" \
             -o "$stage/native-wallet-reviewed-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
-            gui/test/native-wallet-dialogs.c gui/native/wallet_gtk.c src/rpc_client.c src/rpc_json.c \
+            gui/test/native-wallet-dialogs.c gui/native/wallet_gtk.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c \
             "$@" $(pkg-config --libs gtk+-3.0) -o "$stage/native-wallet-dialog-test"
     fi
     set -- gui/native/wallet_gtk.c "$@"

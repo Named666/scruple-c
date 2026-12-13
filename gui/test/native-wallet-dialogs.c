@@ -1,7 +1,8 @@
-/* Render the production GTK toolbar with a disposable, unfunded wallet.
+/* Render the production GTK toolbar with disposable devnet-only funds.
  * Drive the same buttons, file chooser and masked entries a user sees. */
 #define _POSIX_C_SOURCE 200809L
 #include "wallet.h"
+#include "devnet.h"
 #include "wallet_gtk.h"
 
 #include <glib/gstdio.h>
@@ -9,12 +10,18 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
     Action action;
-    gboolean saw_chooser, saw_prompt, saw_result;
+    gboolean saw_chooser, saw_prompt, saw_result, saw_review;
+    ScrupleDevnet node;
+    const char *miner;
+    XslRpcClient rpc;
+    char recipient[XSL_ADDRESS_TEXT_MAX], txid[65];
+    char *original;
+    gsize original_size;
 } Test;
 
 static GtkWidget *find_type(GtkWidget *widget, GType type, const char *text)
@@ -42,15 +49,162 @@ static GtkDialog *dialog_named(const char *title)
     for (GList *it = windows; it && !match; it = it->next) {
         GtkWidget *w = GTK_WIDGET(it->data);
         if (GTK_IS_DIALOG(w) && gtk_widget_get_visible(w) &&
-            !g_strcmp0(gtk_window_get_title(GTK_WINDOW(w)), title)) match = GTK_DIALOG(w);
+            (title ? !g_strcmp0(gtk_window_get_title(GTK_WINDOW(w)), title) : GTK_IS_MESSAGE_DIALOG(w)))
+            match = GTK_DIALOG(w);
     }
     g_list_free(windows);
     return match;
 }
 
+static void mine(const Test *test, const char *to)
+{
+    char *args[] = {(char *)test->miner, "mine", "--network", "devnet", "--rpc",
+        (char *)test->node.endpoint, "--data-dir", (char *)test->node.directory,
+        "--blocks", "1", "--to", (char *)to, NULL};
+    int status;
+    GError *error = NULL;
+    g_assert_true(g_spawn_sync(NULL, args, NULL, G_SPAWN_STDOUT_TO_DEV_NULL,
+                               NULL, NULL, NULL, NULL, &status, &error));
+    g_assert_no_error(error);
+    g_assert_true(g_spawn_check_wait_status(status, &error));
+    g_assert_no_error(error);
+}
+
+static const char unrelated[] = "xsl1:1111111111111111111111111111111111111111111111111111111111111111";
+
+static void unsent(const Test *test)
+{
+    GError *error = NULL;
+    char *contents;
+    gsize size;
+    g_assert_true(g_file_get_contents(test->path, &contents, &size, &error));
+    g_assert_no_error(error);
+    g_assert_cmpuint(size, ==, test->original_size);
+    g_assert_cmpint(memcmp(contents, test->original, size), ==, 0);
+    g_free(contents);
+    XslRpcAnswer answer = {0};
+    const char *const fields[] = {"txs"};
+    XslJsonView values[1], item;
+    XslJsonArray array;
+    g_assert_cmpint(xsl_rpc_client_read(&test->rpc, XSL_RPC_READ_MEMPOOL, 0, NULL, 0, &answer),
+                    ==, XSL_RPC_CALL_OK);
+    g_assert_true(xsl_json_fields(answer.result, fields, values, 1));
+    g_assert_true(xsl_json_array(values[0], &array));
+    g_assert_cmpint(xsl_json_next(&array, &item), ==, 0);
+    xsl_rpc_answer_free(&answer);
+}
+
+static void tx_status(const Test *test, const char *expected)
+{
+    XslRpcAnswer answer = {0};
+    const char *const fields[] = {"status", "fee"};
+    const char *const id[] = {test->txid};
+    XslJsonView values[2];
+    char status[20];
+    size_t size;
+    g_assert_cmpint(xsl_rpc_client_read(&test->rpc, XSL_RPC_READ_TX, 0, id, 1, &answer),
+                    ==, XSL_RPC_CALL_OK);
+    g_assert_true(xsl_json_fields(answer.result, fields, values, 2));
+    g_assert_true(xsl_json_utf8(values[0], status, sizeof status, &size));
+    g_assert_cmpstr(status, ==, expected);
+    if (!strcmp(expected, "mempool")) {
+        uint64_t fee;
+        g_assert_true(xsl_json_uint(values[1], &fee));
+        g_assert_cmpuint(fee, ==, 341);
+    }
+    xsl_rpc_answer_free(&answer);
+}
+
+static const char *label_prefix(GtkWidget *widget, const char *prefix)
+{
+    if (GTK_IS_LABEL(widget)) {
+        const char *text = gtk_label_get_text(GTK_LABEL(widget));
+        return g_str_has_prefix(text, prefix) ? text : NULL;
+    }
+    if (!GTK_IS_CONTAINER(widget)) return NULL;
+    GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+    const char *found = NULL;
+    for (GList *it = children; it && !found; it = it->next) found = label_prefix(it->data, prefix);
+    g_list_free(children);
+    return found;
+}
+
+static gboolean handle_send(Test *test)
+{
+    GtkDialog *d = dialog_named("Review private devnet payment");
+    if (d && !test->saw_prompt) {
+        GtkWidget *box = gtk_dialog_get_content_area(d);
+        GList *children = gtk_container_get_children(GTK_CONTAINER(box));
+        GtkEntry *to = GTK_ENTRY(g_list_nth_data(children, 1));
+        GtkEntry *amount = GTK_ENTRY(g_list_nth_data(children, 3));
+        GtkEntry *password = GTK_ENTRY(g_list_nth_data(children, 4));
+        g_assert_false(gtk_entry_get_visibility(password));
+        gtk_entry_set_text(to, test->recipient);
+        gtk_entry_set_text(amount, "0.1");
+        gtk_entry_set_text(password, PASSWORD);
+        g_list_free(children);
+        test->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Confirm private devnet payment");
+    if (d && !test->saw_review) {
+        const char *quote = label_prefix(GTK_WIDGET(d), "Private devnet only.");
+        g_assert_nonnull(quote);
+        g_assert_nonnull(strstr(quote, test->recipient));
+        g_assert_nonnull(strstr(quote, "Amount: 0.10000000 XSL"));
+        g_assert_nonnull(strstr(quote, "Fee: 0.00000341 XSL"));
+        g_assert_nonnull(strstr(quote, "Change: 0.89999659 XSL"));
+        GtkWidget *accept = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_ACCEPT);
+        g_assert_false(gtk_widget_get_sensitive(accept));
+        GtkWidget *verified = find_type(GTK_WIDGET(d), GTK_TYPE_CHECK_BUTTON,
+                                        "I verified the recipient, amount and fee");
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY,
+                                    "Re-enter wallet passphrase (blank if unencrypted)");
+        g_assert_nonnull(verified);
+        g_assert_nonnull(pass);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(pass)), ==, "");
+        unsent(test);
+        test->saw_review = TRUE;
+        if (test->action == CANCEL_SEND) {
+            gtk_dialog_response(d, GTK_RESPONSE_CANCEL);
+        } else {
+            if (test->action == STALE_SEND) mine(test, unrelated);
+            gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(verified), TRUE);
+            g_assert_true(gtk_widget_get_sensitive(accept));
+            gtk_button_clicked(GTK_BUTTON(accept));
+        }
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named(NULL);
+    if (d && !test->saw_result) {
+        if (test->action == STALE_SEND) {
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Payment not submitted"));
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "The wallet or chain changed"));
+            unsent(test);
+        } else {
+            g_assert_cmpint(test->action, ==, SEND);
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Private devnet accepted payment"));
+            const char *detail = label_prefix(GTK_WIDGET(d), "Accepted by the node, not yet confirmed");
+            g_assert_nonnull(detail);
+            const char *id = strstr(detail, "Transaction: ");
+            g_assert_nonnull(id);
+            g_strlcpy(test->txid, id + strlen("Transaction: "), sizeof test->txid);
+            g_assert_true(xsl_rpc_client_hash(test->txid));
+            tx_status(test, "mempool");
+        }
+        test->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static gboolean handle_dialog(gpointer data)
 {
     Test *test = data;
+    if (test->action >= CANCEL_SEND) return handle_send(test);
     const gboolean creating = test->action == CREATE;
     GtkDialog *d = test->action == RECEIVE ? NULL :
                    dialog_named(creating ? "Create wallet file" : "Open wallet file");
@@ -64,7 +218,11 @@ static gboolean handle_dialog(gpointer data)
             char *folder = gtk_file_chooser_get_current_folder(chooser);
             if (g_strcmp0(folder, test->directory))
                 (void)gtk_file_chooser_set_current_folder(chooser, test->directory);
-            else gtk_file_chooser_set_current_name(chooser, "desktop-fixture.json");
+            else {
+                char *name = g_path_get_basename(test->path);
+                gtk_file_chooser_set_current_name(chooser, name);
+                g_free(name);
+            }
             g_free(folder);
         } else {
             (void)gtk_file_chooser_set_filename(chooser, test->path);
@@ -151,6 +309,44 @@ static gboolean exercise(gpointer data)
         g_assert_true(test->saw_prompt);
         g_assert_true(test->saw_result);
     }
+    GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
+    if (test->miner) {
+        g_assert_nonnull(send);
+        XslWalletReceive source;
+        int encrypted;
+        g_assert_cmpint(scruple_gui_wallet_open(test->path, PASSWORD, &source, &encrypted), ==, XSL_WALLET_VIEW_OK);
+        int network;
+        uint8_t version;
+        XslHash hash;
+        char funding[XSL_ADDRESS_TEXT_MAX];
+        g_assert_true(xsl_address_parse(source.address, &network, &version, hash));
+        g_assert_true(xsl_address_format_bech32m(XSL_DEVNET, version, hash, funding, sizeof funding));
+        memset(hash, 0, sizeof hash);
+        hash[0] = 0x71;
+        g_assert_true(xsl_address_format_bech32m(XSL_DEVNET, 1, hash, test->recipient, sizeof test->recipient));
+        mine(test, funding);
+        mine(test, unrelated);
+        GError *error = NULL;
+        g_assert_true(g_file_get_contents(test->path, &test->original, &test->original_size, &error));
+        g_assert_no_error(error);
+        for (test->action = CANCEL_SEND; test->action <= SEND; ++test->action) {
+            test->saw_prompt = test->saw_review = test->saw_result = FALSE;
+            guint tick = g_timeout_add(40, handle_dialog, test);
+            guint watchdog = g_timeout_add_seconds(35, timeout, test);
+            gtk_button_clicked(GTK_BUTTON(send));
+            while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+            g_source_remove(tick);
+            g_source_remove(watchdog);
+            g_assert_true(test->saw_prompt);
+            g_assert_true(test->saw_review);
+            if (test->action != SEND) unsent(test);
+            g_assert_cmpint(test->saw_result, ==, test->action != CANCEL_SEND);
+        }
+        mine(test, unrelated);
+        tx_status(test, "confirmed");
+        g_free(test->original);
+        g_print("Rendered GTK private devnet payment: cancel and stale quote did not send; reviewed fee and exact tx confirmed.\n");
+    } else g_assert_null(send);
     gtk_main_quit();
     return G_SOURCE_REMOVE;
 }
@@ -160,11 +356,20 @@ int main(int argc, char **argv)
     gtk_init(&argc, &argv);
     Test test = {0};
     GError *error = NULL;
-    test.directory = g_dir_make_tmp("scruple-gtk-wallet.XXXXXX", &error);
-    g_assert_no_error(error);
-    test.path = g_build_filename(test.directory, "desktop-fixture.json", NULL);
+    g_assert_true(argc == 1 || argc == 3);
+    if (argc == 3) {
+        test.miner = argv[2];
+        g_assert_true(scruple_devnet_start(&test.node, argv[1]));
+        test.directory = g_strdup(test.node.directory);
+        test.rpc = (XslRpcClient){test.node.endpoint, test.node.cookie, 2500};
+        scruple_gui_wallet_rpc(test.node.endpoint, test.node.cookie, test.node.directory);
+    } else {
+        test.directory = g_dir_make_tmp("scruple-gtk-wallet.XXXXXX", &error);
+        g_assert_no_error(error);
+    }
+    test.path = g_build_filename(test.directory, test.miner ? "wallet.json" : "desktop-fixture.json", NULL);
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    test.toolbar = scruple_gui_wallet_toolbar(GTK_WINDOW(window));
+    test.toolbar = scruple_gui_wallet_toolbar(GTK_WINDOW(window), test.miner != NULL);
     gtk_container_add(GTK_CONTAINER(window), test.toolbar);
     gtk_widget_show_all(window);
     g_idle_add(exercise, &test);
@@ -176,7 +381,9 @@ int main(int argc, char **argv)
     char *lock = g_strconcat(test.path, ".lock", NULL);
     g_assert_cmpint(g_unlink(lock), ==, 0);
     g_assert_cmpint(g_unlink(test.path), ==, 0);
-    g_assert_cmpint(g_rmdir(test.directory), ==, 0);
+    scruple_gui_wallet_drain();
+    if (test.miner) g_assert_true(scruple_devnet_stop(&test.node));
+    else g_assert_cmpint(g_rmdir(test.directory), ==, 0);
     g_free(lock);
     g_free(test.path);
     g_free(test.directory);

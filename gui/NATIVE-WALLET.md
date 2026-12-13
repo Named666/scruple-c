@@ -47,10 +47,28 @@ changed wallet file, chain tip, fee, change, or selected coin (including its
 creating transaction ID). The RPC credential remains pinned across both
 steps. Signature and the usual durable reservation only happen after those
 checks. If submission has no verified receipt, the reservation is retained;
-the review cannot be used to retry. The GUI still offers **Payment preview**
-only; the confirm control and status workflow are not yet connected.
+the review cannot be used to retry.
+
+**Send on private devnet** is present only when the desktop owns its private,
+non-listening devnet. To avoid writing test reservations into a regular
+wallet, the action accepts only the session's default `wallet.json`.
+Create a fresh test wallet there rather than copying your real wallet.
+Enter a fixed amount first, then verify the full recipient, amount, fee,
+change, and debit in a separate native confirmation. Re-enter the
+passphrase (blank only for an unencrypted wallet), check the verification
+box, and explicitly choose **Sign and submit on private devnet**. A node
+acceptance is not a confirmation; an unverifiable receipt leaves inputs
+reserved. Attached nodes and public networks have no send action. The
+official fee presets, executable Send Max, coin control, and full pending
+history remain open.
 
 The integration fixture verifies three separate refusals and one confirmed
 0.1 XSL transfer on disposable C and Rust devnets. It checks the actual output
 and exact fee after confirmation; it does not exercise a public node or
 real funds.
+
+The hosted GTK fixture drives the production buttons and checks the quote,
+masked second passphrase, disabled confirmation before acknowledgement,
+cancel, stale-tip refusal, acceptance in the mempool, exact fee, and
+confirmation after an isolated block. The separate backend fixture also
+verifies the exact recipient output on C and Rust v0.0.7.
