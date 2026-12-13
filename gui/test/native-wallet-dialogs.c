@@ -926,6 +926,54 @@ static void exercise_encryption(Test *test)
     g_print("Rendered in-place wallet encryption: mismatch, cancel, commit, lease and reopen passed.\n");
 }
 
+typedef struct {
+    gboolean cancel, prompted;
+} StartupFixture;
+
+static gboolean drive_startup_unlock(gpointer data)
+{
+    StartupFixture *fx = data;
+    GtkDialog *d = dialog_named("Open Scruple wallet");
+    if (d && !fx->prompted) {
+        GtkWidget *entry = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(entry);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(entry)));
+        g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(entry)), ==, "");
+        fx->prompted = TRUE;
+        if (!fx->cancel) gtk_entry_set_text(GTK_ENTRY(entry), PASSWORD);
+        gtk_dialog_response(d, fx->cancel ? GTK_RESPONSE_CANCEL : GTK_RESPONSE_ACCEPT);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void exercise_startup_unlock(Test *test)
+{
+    GtkWidget *close = find_type(test->toolbar, GTK_TYPE_BUTTON, "C_lose wallet");
+    gtk_button_clicked(GTK_BUTTON(close));
+    require_selection(test, NULL);
+    require_lock(test->path, XSL_WALLET_LOCK_OK);
+    char *before, *after;
+    gsize n, m;
+    g_assert_true(g_file_get_contents(test->path, &before, &n, NULL));
+    for (int cancel = 1; cancel >= 0; --cancel) {
+        StartupFixture fx = {.cancel = cancel};
+        guint tick = g_timeout_add(40, drive_startup_unlock, &fx);
+        guint watchdog = g_timeout_add_seconds(15, timeout, test);
+        GtkWindow *parent = GTK_WINDOW(gtk_widget_get_toplevel(test->toolbar));
+        scruple_gui_wallet_startup(parent, test->path, NULL);
+        while (!fx.prompted) g_main_context_iteration(NULL, TRUE);
+        g_source_remove(tick);
+        g_source_remove(watchdog);
+        require_selection(test, cancel ? NULL : test->path);
+        require_lock(test->path, cancel ? XSL_WALLET_LOCK_OK : XSL_WALLET_LOCK_BUSY);
+    }
+    g_assert_true(g_file_get_contents(test->path, &after, &m, NULL));
+    g_assert_cmpuint(n, ==, m);
+    g_assert_cmpint(memcmp(before, after, n), ==, 0);
+    g_free(before);
+    g_free(after);
+}
+
 static void exercise_recovery_lock(Test *test)
 {
     char *former = test->path;
@@ -1424,6 +1472,7 @@ static gboolean exercise(gpointer data)
     exercise_backup(test);
     exercise_selection(test);
     exercise_encryption(test);
+    exercise_startup_unlock(test);
     exercise_recovery_lock(test);
     exercise_byoe(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
