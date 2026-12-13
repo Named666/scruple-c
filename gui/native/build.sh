@@ -77,7 +77,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     wallet_define=-DSCRUPLE_GUI_WALLET
     argon_define=
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then argon_define=-DXSL_WALLET_USE_LIBARGON2; fi
-    for unit in gui/native/wallet.c gui/native/wallet_byoe.c gui/native/wallet_catalog.c gui/native/wallet_receive.c gui/native/wallet_history.c gui/native/wallet_reservations.c gui/native/wallet_qr.c gui/vendor-src/qrcode/qrcodegen.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
+    for unit in gui/native/wallet.c gui/native/wallet_fee_presets.c gui/native/wallet_byoe.c gui/native/wallet_catalog.c gui/native/wallet_receive.c gui/native/wallet_history.c gui/native/wallet_reservations.c gui/native/wallet_qr.c gui/vendor-src/qrcode/qrcodegen.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
         src/wallet_scan.c src/wallet_rescan.c src/wallet_rpc_coin.c src/wallet_balance.c src/wallet_preview.c \
         src/wallet_send_devnet.c src/wallet_pending.c src/wallet_pending_status.c src/wallet_tx.c src/sqi_verify_ref.c \
         src/wallet_update.c src/wallet_coin_edit.c src/wallet_coin_label.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \
@@ -92,6 +92,10 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     set -- "$@" build/libscruple.a "$SQISIGN_LIBRARY" -lcrypto -lm
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then set -- "$@" -largon2; fi
     if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+            gui/test/native-wallet-fees.c src/rpc_json.c "$stage/wallet-wallet_fee_presets.o" \
+            -o "$stage/native-wallet-fee-presets-test"
+        "$stage/native-wallet-fee-presets-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             gui/test/native-wallet-qr.c "$stage/wallet-wallet_qr.o" "$stage/wallet-qrcodegen.o" \
             build/libscruple.a -o "$stage/native-wallet-qr-test"

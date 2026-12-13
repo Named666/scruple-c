@@ -1,5 +1,6 @@
 #include "wallet_gtk.h"
 #include "wallet.h"
+#include "wallet_fee_presets.h"
 #include "wallet_byoe.h"
 #include "wallet_catalog.h"
 #include "wallet_crypto.h"
@@ -1618,6 +1619,101 @@ static GtkWidget *preview_entry(GtkWidget *box, const char *label, int max)
     return entry;
 }
 
+typedef struct {
+    XslRpcClient rpc;
+    char *loopback, *cookie;
+} FeeRequest;
+
+static void fee_request_free(gpointer data)
+{
+    FeeRequest *request = data;
+    g_free(request->loopback);
+    g_free(request->cookie);
+    g_free(request);
+}
+
+static void fetch_fee_presets(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    const FeeRequest *request = data;
+    XslRpcAnswer answer = {0};
+    ScrupleFeePresets *presets = g_new(ScrupleFeePresets, 1);
+    gboolean valid = xsl_rpc_client_read(&request->rpc, XSL_RPC_READ_MEMPOOL, 0, NULL, 0, &answer)
+        == XSL_RPC_CALL_OK && scruple_fee_presets(answer.result, presets);
+    xsl_rpc_answer_free(&answer);
+    if (!valid) g_clear_pointer(&presets, g_free);
+    g_task_return_pointer(task, presets, g_free);
+}
+
+typedef struct {
+    GtkWidget *caption, *buttons[3];
+} FeeControls;
+
+static void choose_fee_preset(GtkButton *button, GtkEntry *entry)
+{
+    unsigned rate = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "fee-rate"));
+    if (!rate) return;
+    char text[12];
+    g_snprintf(text, sizeof text, "%u", rate);
+    gtk_entry_set_text(entry, text);
+}
+
+static void fee_presets_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    FeeControls *ui = data;
+    ScrupleFeePresets *presets = g_task_propagate_pointer(G_TASK(result), NULL);
+    if (presets) {
+        static const char *const names[] = {"Economy", "Normal", "Priority"};
+        unsigned rates[] = {presets->economy, presets->normal, presets->priority};
+        char note[112];
+        g_snprintf(note, sizeof note, "Fee presets: %" PRIu64 " local mempool transactions", presets->count);
+        gtk_label_set_text(GTK_LABEL(ui->caption), note);
+        for (size_t n = 0; n < G_N_ELEMENTS(rates); ++n) {
+            char label[48];
+            g_snprintf(label, sizeof label, "%s %u gr/B", names[n], rates[n]);
+            g_object_set_data(G_OBJECT(ui->buttons[n]), "fee-rate", GUINT_TO_POINTER(rates[n]));
+            gtk_button_set_label(GTK_BUTTON(ui->buttons[n]), label);
+            gtk_widget_set_sensitive(ui->buttons[n], TRUE);
+        }
+    } else if (!g_cancellable_is_cancelled(g_task_get_cancellable(G_TASK(result)))) {
+        gtk_label_set_text(GTK_LABEL(ui->caption), "Live fee presets unavailable. You can still set an exact rate.");
+    }
+    g_free(presets);
+    for (size_t n = 0; n < G_N_ELEMENTS(ui->buttons); ++n) g_object_unref(ui->buttons[n]);
+    g_object_unref(ui->caption);
+    g_free(ui);
+}
+
+static GCancellable *start_fee_presets(GtkWidget *box, GtkWidget *entry)
+{
+    FeeControls *ui = g_new0(FeeControls, 1);
+    ui->caption = gtk_label_new("Reading local fee presets…");
+    gtk_box_pack_start(GTK_BOX(box), ui->caption, FALSE, FALSE, 4);
+    g_object_ref(ui->caption);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 2);
+    static const char *const labels[] = {"Economy", "Normal", "Priority"};
+    for (size_t n = 0; n < G_N_ELEMENTS(labels); ++n) {
+        ui->buttons[n] = gtk_button_new_with_label(labels[n]);
+        gtk_widget_set_sensitive(ui->buttons[n], FALSE);
+        gtk_box_pack_start(GTK_BOX(row), ui->buttons[n], TRUE, TRUE, 0);
+        g_object_ref(ui->buttons[n]);
+        g_signal_connect_object(ui->buttons[n], "clicked", G_CALLBACK(choose_fee_preset), entry, 0);
+    }
+    GCancellable *cancel = g_cancellable_new();
+    GTask *task = g_task_new(NULL, cancel, fee_presets_ready, ui);
+    FeeRequest *request = g_new(FeeRequest, 1);
+    request->loopback = g_strdup(wallet_rpc.loopback);
+    request->cookie = g_strdup(wallet_rpc.cookie_path);
+    request->rpc = (XslRpcClient){request->loopback, request->cookie, wallet_rpc.timeout_ms};
+    g_task_set_task_data(task, request, fee_request_free);
+    g_task_run_in_thread(task, fetch_fee_presets);
+    g_object_unref(task);
+    return cancel;
+}
+
 /* Rust v0.0.7 accepts a trimmed, optionally plus-prefixed u64 and
  * clamps zero to the one-grain relay floor. Invalid text is not a quote:
  * require a correction so the estimate cannot silently use a different rate. */
@@ -1679,6 +1775,7 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
     GtkWidget *amount = preview_entry(box, "Amount (XSL)", 32);
     GtkWidget *fee = preview_entry(box, "Fee rate (grains per byte)", 0);
     gtk_entry_set_text(GTK_ENTRY(fee), "1");
+    GCancellable *fee_request = start_fee_presets(box, fee);
     GtkWidget *fee_error = gtk_label_new("");
     gtk_box_pack_start(GTK_BOX(box), fee_error, FALSE, FALSE, 4);
     GtkWidget *max = review ? NULL : gtk_check_button_new_with_label("Estimate Send Max instead of the entered amount");
@@ -1694,6 +1791,8 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
         gtk_label_set_text(GTK_LABEL(fee_error), "Enter a whole-number fee rate between 0 and 18446744073709551615.");
         gtk_widget_grab_focus(fee);
     }
+    g_cancellable_cancel(fee_request);
+    g_object_unref(fee_request);
     if (response == GTK_RESPONSE_ACCEPT &&
         gtk_widget_get_visible(GTK_WIDGET(parent)) && !g_strcmp0(path, selected_path(parent)) &&
         (!snapshot || snapshot->session == selected_wallet(parent))) {
