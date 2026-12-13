@@ -1,6 +1,7 @@
 #ifndef SCRUPLE_GUI_WALLET_H
 #define SCRUPLE_GUI_WALLET_H
 #include "wallet_append.h"
+#include "wallet_entropy.h"
 #include "wallet_rescan.h"
 #include "wallet_balance.h"
 #include "wallet_preview.h"
@@ -61,4 +62,8 @@ XslWalletAppendResult scruple_gui_wallet_receive_leased(const char *, const char
     XslWalletReceive *, const XslWalletLock *);
 XslDevnetSendStatus scruple_gui_wallet_confirm_leased(XslDevnetReview *, const char *,
     XslDevnetSendReceipt *, const XslWalletLock *);
+/* Derived entropy remains caller-owned and must be wiped by the caller. */
+XslWalletCreateResult scruple_gui_wallet_create_byoe_leased(const char *, const char *,
+    const uint8_t [static XSL_WALLET_ENTROPY_BYTES], char [static XSL_BIP39_PHRASE_MAX],
+    XslWalletReceive *, const XslWalletLock *);
 #endif

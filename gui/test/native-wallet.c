@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet.h"
 #include "wallet_catalog.h"
+#include "wallet_byoe.h"
 #include "wallet_crypto.h"
 
 #include <assert.h>
@@ -19,6 +20,43 @@ int main(int argc, char **argv)
     assert(argc >= 3 && argc <= 7);
     XslWalletReceive first, current;
     int encrypted;
+    if (!strcmp(argv[1], "byoe") || !strcmp(argv[1], "byoe-mixed")) {
+        assert(argc == 5);
+        static const char *const kinds[] = {"dice", "coins", "hex", "text"};
+        size_t kind = 0;
+        while (kind < sizeof kinds / sizeof *kinds && strcmp(kinds[kind], argv[3])) ++kind;
+        assert(kind < sizeof kinds / sizeof *kinds);
+        char text[SCRUPLE_BYOE_MAX_BYTES + 2] = {0};
+        size_t n = fread(text, 1, sizeof text - 1, stdin);
+        uint8_t entropy[XSL_WALLET_ENTROPY_BYTES];
+        memset(entropy, 0x5a, sizeof entropy);
+        XslWalletEntropyStatus status = XSL_WALLET_ENTROPY_INVALID;
+        if (!ferror(stdin) && !memchr(text, 0, n))
+            status = scruple_wallet_byoe((ScrupleByoeSource)kind, text,
+                !strcmp(argv[1], "byoe-mixed"), entropy);
+        xsl_wallet_crypto_wipe(text, sizeof text);
+        if (!strcmp(argv[4], "invalid") || !strcmp(argv[4], "short")) {
+            assert(status == (!strcmp(argv[4], "invalid") ? XSL_WALLET_ENTROPY_INVALID :
+                                                               XSL_WALLET_ENTROPY_TOO_SHORT));
+            for (size_t j = 0; j < sizeof entropy; ++j) assert(entropy[j] == 0x5a);
+            xsl_wallet_crypto_wipe(entropy, sizeof entropy);
+            return 0;
+        }
+        assert(!strcmp(argv[4], "ok") && status == XSL_WALLET_ENTROPY_OK);
+        char phrase[XSL_BIP39_PHRASE_MAX];
+        XslWalletLock lock, competing;
+        assert(xsl_wallet_lock_acquire(argv[2], &lock) == XSL_WALLET_LOCK_OK);
+        assert(scruple_gui_wallet_create_byoe_leased(argv[2], PASS, entropy, phrase, &first, &lock)
+               == XSL_WALLET_CREATE_OK);
+        assert(xsl_wallet_lock_acquire(argv[2], &competing) == XSL_WALLET_LOCK_BUSY);
+        assert(scruple_gui_wallet_create_byoe_leased(argv[2], PASS, entropy, phrase, &current, &lock)
+               == XSL_WALLET_CREATE_EXISTS);
+        xsl_wallet_crypto_wipe(entropy, sizeof entropy);
+        xsl_wallet_crypto_wipe(phrase, sizeof phrase);
+        xsl_wallet_lock_release(&lock);
+        puts(first.address);
+        return 0;
+    }
     if (!strcmp(argv[1], "catalog")) {
         assert(argc == 3 || argc == 4);
         ScrupleWalletCatalog list;

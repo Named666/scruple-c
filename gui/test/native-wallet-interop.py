@@ -79,6 +79,41 @@ with TemporaryDirectory(prefix="scruple-native-wallet-test-") as root:
     assert rows[:-1] == sorted(rows[:-1]) and len(set(rows[:-1])) == 128
 
 
+    # Use only synthetic strings via stdin (never place entropy in argv).
+    vectors = {
+        "dice": ("123456" * 16 + "123").encode(),
+        "coins": ("hT01" * 64).encode(),
+        "hex": bytes(range(32)).hex().encode(),
+        "text": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?".encode(),
+    }
+    for kind, supplied in vectors.items():
+        native_path = Path(root) / f"byoe-c-{kind}.json"
+        rust_path = Path(root) / f"byoe-rust-{kind}.json"
+        c_input = supplied if kind != "hex" else b"0x " + b" ".join(
+            supplied[i:i + 2] for i in range(0, len(supplied), 2)
+        )
+        if kind == "dice":
+            c_input = (" ".join(chr(i) for i in supplied)).encode()
+        native_address = run([gui, "byoe", native_path, kind, "ok"], "native BYOE", data=c_input)
+        run([rust, "wallet", "new", "--wallet", rust_path, "--entropy-stdin", kind, "--no-mix-os-rng"],
+            "Rust exact BYOE creation", data=supplied)
+        rust_list = run([rust, "wallet", "list", "--wallet", rust_path], "Rust BYOE address")
+        native_list = run([rust, "wallet", "list", "--wallet", native_path], "Rust opens native BYOE")
+        assert native_list.splitlines()[1:] == rust_list.splitlines()[1:]
+        assert native_address and native_address in rust_list
+
+    rejected = Path(root) / "never-created.json"
+    for kind, sample, failure in (("dice", b"1" * 98, "short"), ("coins", b"H" * 255, "short"),
+                                   ("hex", b"a" * 63, "invalid"), ("dice", b"7" * 99, "invalid"),
+                                   ("text", b"abc" * 150, "short"), ("text", b"\xff" * 128, "invalid"),
+                                   ("text", b"x" * 4097, "invalid")):
+        assert not run([gui, "byoe", rejected, kind, failure], "bad BYOE rejected", data=sample)
+        assert not rejected.exists() and not Path(str(rejected) + ".lock").exists()
+
+    addresses = [run([gui, "byoe-mixed", Path(root) / f"mixed-{i}.json", "text", "ok"],
+                     "weak text mixed with OS randomness", data=b"repeat repeat") for i in range(2)]
+    assert addresses[0] and addresses[1] and addresses[0] != addresses[1]
+
     recovered = str(Path(root) / "c-recovered.json")
     control = str(Path(root) / "rust-recovered.json")
     c_addr = run([gui, "recover", recovered], "native recovery")
