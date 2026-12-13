@@ -104,6 +104,13 @@ XslRescanResult scruple_gui_wallet_rescan(const char *path, const char *password
 {
     return xsl_wallet_rescan(path, passphrase, &password, rpc, XSL_WALLET_DEFAULT_GAP, summary);
 }
+XslRescanResult scruple_gui_wallet_rescan_leased(const char *path, const char *password,
+    const XslRpcClient *rpc, XslRescanSummary *summary, const XslWalletLock *lease)
+{
+    return xsl_wallet_rescan_leased(path, passphrase, &password, rpc,
+                                   XSL_WALLET_DEFAULT_GAP, summary, lease);
+}
+
 
 XslWalletBalanceResult scruple_gui_wallet_balance(const char *path, const char *password,
     const XslRpcClient *rpc, XslWalletBalance *balance)

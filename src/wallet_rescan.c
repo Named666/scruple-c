@@ -222,14 +222,13 @@ done:
     return ok;
 }
 
-XslRescanResult xsl_wallet_rescan(const char *path, XslWalletPassphrase pass, void *ctx,
-                                const XslRpcClient *rpc, uint32_t gap, XslRescanSummary *out)
+XslRescanResult xsl_wallet_rescan_leased(const char *path, XslWalletPassphrase pass, void *ctx,
+                                const XslRpcClient *rpc, uint32_t gap, XslRescanSummary *out,
+                                const XslWalletLock *lease)
 {
     *out = (XslRescanSummary){.highest_used = -1};
     if (gap > XSL_SCAN_MAX_GAP) return XSL_RESCAN_LIMIT;
-    XslWalletLock lock;
-    XslWalletLockStatus locked = xsl_wallet_lock_acquire(path, &lock);
-    if (locked != XSL_WALLET_LOCK_OK) return locked == XSL_WALLET_LOCK_BUSY ? XSL_RESCAN_BUSY : XSL_RESCAN_IO;
+    if (!xsl_wallet_lock_matches(lease, path)) return XSL_RESCAN_IO;
     XslWalletDocument doc;
     XslWalletBytes payload = {0}, file = {0};
     Scan s = {.rpc = rpc, .failure = XSL_RESCAN_INVALID};
@@ -269,6 +268,7 @@ XslRescanResult xsl_wallet_rescan(const char *path, XslWalletPassphrase pass, vo
     if (!xsl_json_null(f[0]) &&
         (!write_payload(doc.payload, f, &s, &c, &payload) ||
          !xsl_wallet_edit_envelope(&doc, payload, &file) ||
+         !xsl_wallet_lock_matches(lease, path) ||
          xsl_wallet_file_replace_private_0600(path, file.data, file.size, &doc.identity) != XSL_WALLET_FILE_OK)) {
         s.failure = XSL_RESCAN_IO;
         goto done;
@@ -286,6 +286,18 @@ done:
     xsl_wallet_bytes_wipe(payload);
     xsl_wallet_bytes_wipe(file);
     xsl_wallet_document_wipe(&doc);
-    xsl_wallet_lock_release(&lock);
     return s.failure;
+}
+
+XslRescanResult xsl_wallet_rescan(const char *path, XslWalletPassphrase pass, void *ctx,
+                                const XslRpcClient *rpc, uint32_t gap, XslRescanSummary *out)
+{
+    *out = (XslRescanSummary){.highest_used = -1};
+    if (gap > XSL_SCAN_MAX_GAP) return XSL_RESCAN_LIMIT;
+    XslWalletLock lock;
+    XslWalletLockStatus locked = xsl_wallet_lock_acquire(path, &lock);
+    if (locked != XSL_WALLET_LOCK_OK) return locked == XSL_WALLET_LOCK_BUSY ? XSL_RESCAN_BUSY : XSL_RESCAN_IO;
+    XslRescanResult result = xsl_wallet_rescan_leased(path, pass, ctx, rpc, gap, out, &lock);
+    xsl_wallet_lock_release(&lock);
+    return result;
 }
