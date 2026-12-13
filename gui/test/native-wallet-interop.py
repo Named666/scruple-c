@@ -1,6 +1,7 @@
 """Cross-open native GUI and exact Rust release wallets; never read real wallets."""
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -44,6 +45,28 @@ with TemporaryDirectory(prefix="scruple-native-wallet-test-") as root:
         before = Path(path).read_bytes()
         assert not run([gui, "backup-zero", path], "encrypted mnemonic recovery")
         assert Path(path).read_bytes() == before
+    # Rust must honor the live C sidecar, even though C can update through
+    # the borrowed lease. It should write normally as soon as C releases it.
+    leased = Path(root) / "leased.json"
+    with subprocess.Popen([gui, "lease", str(leased)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as holder:
+        try:
+            assert select.select([holder.stdout], [], [], 15)[0], "C lease fixture timed out"
+            assert holder.stdout.readline() == b"lease-held\n", "C acquires lease and appends"
+            before = leased.read_bytes()
+            args = [rust, "wallet", "new", "--wallet", str(leased)]
+            busy = subprocess.run(args, capture_output=True, env=env, timeout=15)
+            assert busy.returncode != 0 and b"already open in another process" in busy.stderr.lower(), "Rust respects C lock"
+            assert leased.read_bytes() == before
+            holder.stdin.write(b"\n")
+            holder.stdin.flush()
+            assert holder.wait(timeout=10) == 0, "C releases its wallet lease"
+            run(args, "Rust may write after C releases the lease")
+            assert leased.read_bytes() != before
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.wait()
     # Disposable fixtures: old files without entropy, mismatched fields, and
     # an inaccessible mode must not reveal a phrase or mutate the wallet.
     synthetic = Path(root) / "synthetic.json"

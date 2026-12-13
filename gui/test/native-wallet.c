@@ -10,6 +10,9 @@
 #include <sys/stat.h>
 
 #define PASS "native-wallet-fixture-only"
+static const char *fixture_pass(void *unused) { (void)unused; return PASS; }
+static const char *wrong_pass(void *unused) { (void)unused; return "wrong"; }
+
 int main(int argc, char **argv)
 {
     assert(argc == 3 || argc == 5 || argc == 6 || argc == 7);
@@ -31,6 +34,27 @@ int main(int argc, char **argv)
         assert(scruple_gui_wallet_receive(argv[2], "wrong", &current) == XSL_WALLET_APPEND_AUTH);
         assert(scruple_gui_wallet_receive(argv[2], PASS, &current) == XSL_WALLET_APPEND_OK);
         assert(current.index == 2 && strcmp(current.address, first.address));
+    } else if (!strcmp(argv[1], "lease")) {
+        char words[XSL_BIP39_PHRASE_MAX];
+        assert(scruple_gui_wallet_create(argv[2], PASS, words, &first) == XSL_WALLET_CREATE_OK);
+        xsl_wallet_crypto_wipe(words, sizeof words);
+        XslWalletLock lock;
+        assert(xsl_wallet_lock_acquire(argv[2], &lock) == XSL_WALLET_LOCK_OK);
+        assert(xsl_wallet_append_receive(argv[2], NULL, NULL, &current) == XSL_WALLET_APPEND_BUSY);
+        assert(xsl_wallet_append_receive_leased("/tmp/unrelated.json", NULL, NULL, &current, &lock)
+               == XSL_WALLET_APPEND_IO);
+        assert(xsl_wallet_append_receive_leased(argv[2], wrong_pass, NULL, &current, &lock)
+               == XSL_WALLET_APPEND_AUTH);
+        assert(xsl_wallet_append_receive_leased(argv[2], fixture_pass, NULL, &current, &lock)
+               == XSL_WALLET_APPEND_OK);
+        assert(current.index == 2 && xsl_wallet_lock_matches(&lock, argv[2]));
+        puts("lease-held");
+        fflush(stdout);
+        assert(getchar() == '\n');
+        xsl_wallet_lock_release(&lock);
+        assert(xsl_wallet_append_receive_leased(argv[2], fixture_pass, NULL, &current, &lock)
+               == XSL_WALLET_APPEND_IO);
+        return 0;
     } else if (!strncmp(argv[1], "backup-", 7)) {
         assert(argc == 3);
         char words[XSL_BIP39_PHRASE_MAX];

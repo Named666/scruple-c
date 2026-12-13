@@ -16,6 +16,10 @@ typedef struct {
 /* Acquire nonblocking exclusive lock on "<wallet_path>.lock"; release closes it. */
 XslWalletLockStatus xsl_wallet_lock_acquire(const char *wallet_path,
                                             XslWalletLock *lock);
+/* Confirm that a caller-owned, still-held lock belongs to this exact
+ * wallet path and that the same private sidecar inode is still installed.
+ * This validates a borrowed handle; it does not acquire or retain a lock. */
+int xsl_wallet_lock_matches(const XslWalletLock *, const char *wallet_path);
 void xsl_wallet_lock_release(XslWalletLock *lock);
 
 #endif
