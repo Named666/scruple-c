@@ -11,6 +11,9 @@ typedef enum {
     XSL_WALLET_FILE_UNCERTAIN
 } XslWalletFileStatus;
 
+/* Same inode, size and nanosecond change/modification times. Not a permission check. */
+int xsl_wallet_file_identity_equal(const struct stat *, const struct stat *);
+
 /* Atomically replace a wallet file using a unique sibling temp file, mode 0600,
  * file fsync, and rename. Missing parent directories are created. */
 XslWalletFileStatus xsl_wallet_file_write_atomic_0600(const char *path,

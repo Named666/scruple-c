@@ -66,21 +66,26 @@ static int write_all(int fd, const uint8_t *data, size_t length)
 
 enum WriteMode { REPLACE, CREATE_PRIVATE, REPLACE_PRIVATE, REPLACE_DURABLE };
 
+int xsl_wallet_file_identity_equal(const struct stat *st, const struct stat *expected)
+{
+    return st && expected && st->st_dev == expected->st_dev && st->st_ino == expected->st_ino &&
+           st->st_size == expected->st_size && st->st_mtime == expected->st_mtime &&
+           st->st_ctime == expected->st_ctime &&
+#if defined(__APPLE__)
+           st->st_mtimespec.tv_nsec == expected->st_mtimespec.tv_nsec &&
+           st->st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
+#else
+           st->st_mtim.tv_nsec == expected->st_mtim.tv_nsec &&
+           st->st_ctim.tv_nsec == expected->st_ctim.tv_nsec;
+#endif
+}
+
 static int is_same_private_file(int dir, const char *name, const struct stat *expected)
 {
     struct stat st;
     return !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
-           st.st_uid == geteuid() && (st.st_mode & 0777) == 0600 && expected &&
-           st.st_dev == expected->st_dev && st.st_ino == expected->st_ino &&
-           st.st_size == expected->st_size && st.st_mtime == expected->st_mtime &&
-           st.st_ctime == expected->st_ctime &&
-#if defined(__APPLE__)
-           st.st_mtimespec.tv_nsec == expected->st_mtimespec.tv_nsec &&
-           st.st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
-#else
-           st.st_mtim.tv_nsec == expected->st_mtim.tv_nsec &&
-           st.st_ctim.tv_nsec == expected->st_ctim.tv_nsec;
-#endif
+           st.st_uid == geteuid() && (st.st_mode & 0777) == 0600 &&
+           xsl_wallet_file_identity_equal(&st, expected);
 }
 
 static XslWalletFileStatus write_atomic(const char *path, const void *data,

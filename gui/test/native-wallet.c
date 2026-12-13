@@ -4,6 +4,9 @@
 #include "wallet_catalog.h"
 #include "wallet_byoe.h"
 #include "wallet_crypto.h"
+#include "wallet_document.h"
+#include "wallet_encrypt.h"
+#include "wallet_file.h"
 #include "wallet_coin_edit.h"
 #include "wallet_coin_label.h"
 
@@ -31,6 +34,49 @@ int main(int argc, char **argv)
     assert(argc >= 3 && argc <= 7);
     XslWalletReceive first, current;
     int encrypted;
+    if (!strcmp(argv[1], "encrypt-existing")) {
+        assert(argc == 3);
+        XslWalletDocument before, after;
+        XslWalletLock lock, conflicting;
+        assert(xsl_wallet_lock_acquire(argv[2], &lock) == XSL_WALLET_LOCK_OK);
+        assert(xsl_wallet_document_load(argv[2], 1, NULL, NULL, &before) == XSL_WALLET_VIEW_OK);
+        assert(!before.encrypted);
+        struct stat stale = before.identity;
+        stale.st_size++;
+        assert(xsl_wallet_encrypt_leased(argv[2], "", "", &before.identity, &lock)
+               == XSL_WALLET_ENCRYPT_INVALID);
+        assert(xsl_wallet_encrypt_leased(argv[2], PASS, "not-the-same", &before.identity, &lock)
+               == XSL_WALLET_ENCRYPT_INVALID);
+        assert(xsl_wallet_encrypt_leased(argv[2], PASS, PASS, &before.identity, NULL)
+               == XSL_WALLET_ENCRYPT_LOCK);
+        assert(xsl_wallet_encrypt_leased(argv[2], PASS, PASS, &stale, &lock) == XSL_WALLET_ENCRYPT_STALE);
+        assert(xsl_wallet_document_load(argv[2], 1, NULL, NULL, &after) == XSL_WALLET_VIEW_OK);
+        assert(!after.encrypted && before.file.size == after.file.size &&
+               !memcmp(before.file.data, after.file.data, before.file.size) &&
+               xsl_wallet_file_identity_equal(&before.identity, &after.identity));
+        xsl_wallet_document_wipe(&after);
+        assert(xsl_wallet_encrypt_leased(argv[2], PASS, PASS, &before.identity, &lock)
+               == XSL_WALLET_ENCRYPT_OK);
+        assert(xsl_wallet_lock_acquire(argv[2], &conflicting) == XSL_WALLET_LOCK_BUSY);
+        assert(xsl_wallet_document_load(argv[2], 1, wrong_pass, NULL, &after) == XSL_WALLET_VIEW_AUTH);
+        assert(xsl_wallet_document_load(argv[2], 1, NULL, NULL, &after) == XSL_WALLET_VIEW_AUTH);
+        assert(xsl_wallet_document_load(argv[2], 1, fixture_pass, NULL, &after) == XSL_WALLET_VIEW_OK);
+        assert(after.encrypted && (after.identity.st_mode & 0777) == 0600);
+        size_t length = (size_t)(before.payload.end - before.payload.start);
+        assert((size_t)(after.payload.end - after.payload.start) == length &&
+               !memcmp(before.payload.start, after.payload.start, length));
+        assert(xsl_wallet_encrypt_leased(argv[2], PASS, PASS, &after.identity, &lock)
+               == XSL_WALLET_ENCRYPT_ALREADY);
+        struct stat unchanged;
+        assert(!lstat(argv[2], &unchanged) && xsl_wallet_file_identity_equal(&unchanged, &after.identity));
+        xsl_wallet_document_wipe(&after);
+        xsl_wallet_document_wipe(&before);
+        xsl_wallet_lock_release(&lock);
+        assert(scruple_gui_wallet_open(argv[2], PASS, &first, &encrypted) == XSL_WALLET_VIEW_OK);
+        assert(encrypted && first.address[0]);
+        puts(first.address);
+        return 0;
+    }
     if (!strcmp(argv[1], "byoe") || !strcmp(argv[1], "byoe-mixed")) {
         assert(argc == 5);
         static const char *const kinds[] = {"dice", "coins", "hex", "text"};

@@ -31,6 +31,21 @@ with TemporaryDirectory(prefix="scruple-native-wallet-test-") as root:
     found = run([rust, "wallet", "list", "--wallet", rust_wallet], "Rust lists its addresses")
     assert rust_addr in found and rust_addr
 
+    # Upgrade disposable C plaintext wallets, including the legacy raw JSON shape.
+    for raw in (False, True):
+        upgrade = Path(root) / ("encrypt-raw.json" if raw else "encrypt-v1.json")
+        run([gui, "coins-fixture", upgrade], "generate disposable plaintext wallet")
+        fixture = json.loads(upgrade.read_bytes())
+        fixture["wallet"]["c_port_future_metadata"] = {"mark": "retain bytes", "enabled": True}
+        upgrade.write_text(json.dumps(fixture["wallet"] if raw else fixture, ensure_ascii=False))
+        before = run([rust, "wallet", "list", "--wallet", upgrade], "Rust opens source plaintext wallet")
+        address = run([gui, "encrypt-existing", upgrade], "native in-place encryption")
+        after = run([rust, "wallet", "list", "--wallet", upgrade], "Rust opens upgraded native wallet")
+        assert before.splitlines()[1:] == after.splitlines()[1:]
+        assert address in after and b'retain bytes' not in upgrade.read_bytes()
+        assert json.loads(upgrade.read_bytes())["encrypted"] is True
+    print("In-place wallet encryption preserves native payloads and reopens in Rust.")
+
     catalog = Path(root) / "wallets"
     catalog.mkdir()
     entries = ((Path(c_wallet), catalog / "Zebra.json"),

@@ -45,6 +45,7 @@ typedef struct {
     unsigned char hash[XSL_ADDRESS_HASH_BYTES];
 } XslWalletPublicKey;
 
+int xsl_wallet_validate_key_material(XslJsonView);
 int xsl_wallet_read_key(XslJsonView, XslWalletPublicKey *, int validate);
 int xsl_wallet_read_hd(XslJsonView seed, XslJsonView entropy, uint8_t *out_seed);
 /* Empty output means no stored mnemonic. On error, output remains empty. */
