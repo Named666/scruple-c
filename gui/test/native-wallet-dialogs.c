@@ -1165,6 +1165,19 @@ static gboolean drive_coins(gpointer data)
             gtk_entry_set_text(GTK_ENTRY(recipient), f->recipient);
             gtk_entry_set_text(GTK_ENTRY(amount), "0.1");
             if (max) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(max), f->action == SWEEP_COINS);
+            GtkWidget *fee = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Fee rate (grains per byte)");
+            g_assert_nonnull(fee);
+            const char *invalid_fee = "18446744073709551616";
+            if (preview && f->action != SWEEP_COINS &&
+                strcmp(gtk_entry_get_text(GTK_ENTRY(fee)), invalid_fee)) {
+                g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(fee)), ==, "1");
+                gtk_entry_set_text(GTK_ENTRY(fee), invalid_fee);
+                gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+                return G_SOURCE_CONTINUE;
+            }
+            if (preview && f->action != SWEEP_COINS)
+                g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Enter a whole-number fee rate"));
+            gtk_entry_set_text(GTK_ENTRY(fee), f->action == SWEEP_COINS ? "0" : "　+7 ");
         }
         GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Wallet passphrase (blank if unencrypted)");
         g_assert_nonnull(pass);
@@ -1186,6 +1199,10 @@ static gboolean drive_coins(gpointer data)
             const char *points = label_prefix(GTK_WIDGET(d), "Exact selected inputs");
             g_assert_nonnull(points);
             g_assert_nonnull(strstr(points, "\n1:0:0"));
+            const char *quote = label_prefix(GTK_WIDGET(d), "Private devnet only");
+            g_assert_nonnull(quote);
+            g_assert_nonnull(strstr(quote, "Target fee rate: 7 gr/B"));
+            g_assert_nonnull(strstr(quote, "Fee: 0.00002387 XSL (2387 grains)"));
             GtkWidget *submit = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_ACCEPT);
             g_assert_false(gtk_widget_get_sensitive(submit));
             f->result = TRUE;
@@ -1204,6 +1221,10 @@ static gboolean drive_coins(gpointer data)
                 g_assert_nonnull(detail);
                 g_assert_nonnull(strstr(detail, f->recipient));
                 g_assert_nonnull(strstr(detail, "Nothing was signed, reserved, or sent."));
+                g_assert_nonnull(strstr(detail, f->action == SWEEP_COINS ?
+                    "Target fee rate: 1 gr/B" : "Target fee rate: 7 gr/B"));
+                g_assert_nonnull(strstr(detail, f->action == SWEEP_COINS ?
+                    "Fee: 0.00000304 XSL" : "Fee: 0.00002387 XSL"));
                 g_assert_nonnull(strstr(detail, f->action == SWEEP_COINS ? "1 inputs, 1 outputs, 304 bytes" :
                                                                  "1 inputs, 2 outputs, 341 bytes"));
             }

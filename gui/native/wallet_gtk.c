@@ -724,6 +724,7 @@ typedef struct {
     uint64_t coin_height;
     int freeze;
     char *recipient, *amount;
+    uint64_t fee_rate;
     XslPreviewStatus preview_status;
     ScruplePaymentPreview preview;
     XslDevnetReview *review;
@@ -767,17 +768,17 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
             const XslReviewedCoins reviewed = {op->preview_coins, op->preview_count,
                                                 op->coin_height, op->coin_tip};
             op->preview_status = scruple_gui_wallet_selected_preview(op->path, pass, &wallet_rpc,
-                op->recipient, op->amount, &reviewed, &op->preview);
+                op->recipient, op->amount, op->fee_rate, &reviewed, &op->preview);
         } else op->preview_status = scruple_gui_wallet_payment_preview(op->path, pass, &wallet_rpc,
-            op->recipient, op->amount, &op->preview);
+            op->recipient, op->amount, op->fee_rate, &op->preview);
     } else if (op->action == PAYMENT_REVIEW) {
         if (op->preview_count) {
             const XslReviewedCoins reviewed = {op->preview_coins, op->preview_count,
                                                 op->coin_height, op->coin_tip};
             op->send_status = scruple_gui_wallet_selected_review(op->path, pass, &wallet_rpc,
-                op->recipient, op->amount, &reviewed, &op->review, &op->review_info);
+                op->recipient, op->amount, op->fee_rate, &reviewed, &op->review, &op->review_info);
         } else op->send_status = scruple_gui_wallet_review(op->path, pass, &wallet_rpc,
-            op->recipient, op->amount, &op->review, &op->review_info);
+            op->recipient, op->amount, op->fee_rate, &op->review, &op->review_info);
     } else if (op->action == PAYMENT_CONFIRM)
         op->send_status = scruple_gui_wallet_confirm_leased(op->review, pass, &op->receipt, &op->session->lock);
     else if (op->action == PAYMENT_STATUS)
@@ -1107,10 +1108,10 @@ static void show_payment_preview(GtkWindow *parent, const WalletScan *op)
         "Fee: %" PRIu64 ".%08" PRIu64 " XSL\n"
         "Change: %" PRIu64 ".%08" PRIu64 " XSL\n"
         "%zu inputs, %zu outputs, %zu bytes.\n\n"
-        "Estimate at the minimum relay fee. Nothing was signed, reserved, or sent.",
+        "Target fee rate: %" PRIu64 " gr/B. Nothing was signed, reserved, or sent.",
         names[p->network], p->height, op->recipient, q->send / unit, q->send % unit,
         q->fee / unit, q->fee % unit, q->change / unit, q->change % unit,
-        q->inputs, q->outputs, q->bytes);
+        q->inputs, q->outputs, q->bytes, op->fee_rate);
     notice(parent, GTK_MESSAGE_INFO, op->preview_count ? "Selected-coin preview only" : "Payment preview only", detail);
     g_free(detail);
 }
@@ -1150,10 +1151,10 @@ static void show_review(GtkWindow *parent, WalletScan *op)
         "Change: %" PRIu64 ".%08" PRIu64 " XSL\n"
         "Total debited: %" PRIu64 ".%08" PRIu64 " XSL\n"
         "%zu inputs, %zu outputs, %zu bytes · height %" PRIu64 ".\n"
-        "This quote expires two minutes after preparation.%s",
+        "Target fee rate: %" PRIu64 " gr/B. This quote expires two minutes after preparation.%s",
         info->recipient, q->send / unit, q->send % unit, q->fee / unit, q->fee % unit, q->fee,
         q->change / unit, q->change % unit, total / unit, total % unit,
-        q->inputs, q->outputs, q->bytes, info->height,
+        q->inputs, q->outputs, q->bytes, info->height, op->fee_rate,
         q->fee > q->send / 20 || q->fee > UINT64_C(1000000)
             ? "\nHigh fee: more than 5% of the amount or above 0.01 XSL." : "");
     GtkWidget *label = gtk_label_new(detail);
@@ -1617,6 +1618,33 @@ static GtkWidget *preview_entry(GtkWidget *box, const char *label, int max)
     return entry;
 }
 
+/* Rust v0.0.7 accepts a trimmed, optionally plus-prefixed u64 and
+ * clamps zero to the one-grain relay floor. Invalid text is not a quote:
+ * require a correction so the estimate cannot silently use a different rate. */
+static gboolean fee_whitespace(gunichar cp)
+{
+    return (cp >= 9 && cp <= 13) || cp == 32 || cp == 0x85 || cp == 0xa0 ||
+        cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 ||
+        cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000;
+}
+
+static gboolean parse_fee_rate(const char *s, uint64_t *rate)
+{
+    while (*s && fee_whitespace(g_utf8_get_char(s))) s = g_utf8_next_char(s);
+    if (*s == '+') ++s;
+    if (*s < '0' || *s > '9') return FALSE;
+    uint64_t v = 0;
+    do {
+        unsigned digit = (unsigned)(*s++ - '0');
+        if (v > (UINT64_MAX - digit) / 10) return FALSE;
+        v = v * 10 + digit;
+    } while (*s >= '0' && *s <= '9');
+    while (*s && fee_whitespace(g_utf8_get_char(s))) s = g_utf8_next_char(s);
+    if (*s) return FALSE;
+    *rate = v ? v : 1;
+    return TRUE;
+}
+
 static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *snapshot,
                          const XslUtxo *coins, size_t count)
 {
@@ -1649,13 +1677,24 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
     }
     GtkWidget *recipient = preview_entry(box, "Recipient (network-specific address)", XSL_ADDRESS_TEXT_MAX - 1);
     GtkWidget *amount = preview_entry(box, "Amount (XSL)", 32);
+    GtkWidget *fee = preview_entry(box, "Fee rate (grains per byte)", 0);
+    gtk_entry_set_text(GTK_ENTRY(fee), "1");
+    GtkWidget *fee_error = gtk_label_new("");
+    gtk_box_pack_start(GTK_BOX(box), fee_error, FALSE, FALSE, 4);
     GtkWidget *max = review ? NULL : gtk_check_button_new_with_label("Estimate Send Max instead of the entered amount");
     if (max) gtk_box_pack_start(GTK_BOX(box), max, FALSE, FALSE, 4);
     GtkWidget *password = secret_input(box, "Wallet passphrase (blank if unencrypted)");
     g_object_ref(password);
     gtk_widget_show_all(d);
     WalletScan *op = NULL;
-    if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT &&
+    uint64_t fee_rate = 0;
+    int response;
+    while ((response = gtk_dialog_run(GTK_DIALOG(d))) == GTK_RESPONSE_ACCEPT &&
+           !parse_fee_rate(gtk_entry_get_text(GTK_ENTRY(fee)), &fee_rate)) {
+        gtk_label_set_text(GTK_LABEL(fee_error), "Enter a whole-number fee rate between 0 and 18446744073709551615.");
+        gtk_widget_grab_focus(fee);
+    }
+    if (response == GTK_RESPONSE_ACCEPT &&
         gtk_widget_get_visible(GTK_WIDGET(parent)) && !g_strcmp0(path, selected_path(parent)) &&
         (!snapshot || snapshot->session == selected_wallet(parent))) {
         op = g_new0(WalletScan, 1);
@@ -1663,7 +1702,7 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
             .session = (review || snapshot) ? session_ref(selected_wallet(parent)) : NULL,
             .action = review ? PAYMENT_REVIEW : PAYMENT_PREVIEW, .recipient = g_strdup(gtk_entry_get_text(GTK_ENTRY(recipient))),
             .amount = max && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(max)) ? NULL :
-                       g_strdup(gtk_entry_get_text(GTK_ENTRY(amount)))};
+                       g_strdup(gtk_entry_get_text(GTK_ENTRY(amount))), .fee_rate = fee_rate};
         if (snapshot) {
             op->preview_count = count;
             op->preview_coins = g_new(XslUtxo, count);
