@@ -289,20 +289,29 @@ int main(int argc, char **argv)
         g_print("Usage: %s ASSETS_DIRECTORY NUMERIC_LOOPBACK_RPC_ENDPOINT RPC_COOKIE_FILE\n"
                 "       %s ASSETS_DIRECTORY --devnet /path/to/scruple-c-node\n", argv[0], argv[0]);
 #ifdef SCRUPLE_GUI_WALLET
-        g_print("Add --wallets DIRECTORY to either command to choose a wallet discovery directory.\n");
+        g_print("Add --wallets DIRECTORY for discovery, --wallet FILE to open an existing wallet,\n"
+                "or --open NAME to load a named wallet from the discovery directory.\n");
 #endif
         return 0;
     }
 #ifdef SCRUPLE_GUI_WALLET
-    const char *wallets_path = NULL;
-    if (argc >= 6 && !strcmp(argv[argc - 2], "--wallets")) {
-        wallets_path = argv[argc - 1];
-        if (!*wallets_path) {
-            g_printerr("--wallets needs a non-empty directory path.\n");
+    const char *wallets_path = NULL, *wallet_file = NULL, *wallet_name = NULL;
+    int extra = 4;
+#ifdef SCRUPLE_GUI_SMOKE
+    if (argc > extra && strncmp(argv[extra], "--", 2)) ++extra;
+#endif
+    for (int i = extra; i < argc; i += 2) {
+        const char **target = !strcmp(argv[i], "--wallets") ? &wallets_path :
+                              !strcmp(argv[i], "--wallet") ? &wallet_file :
+                              !strcmp(argv[i], "--open") ? &wallet_name : NULL;
+        if (!target || *target || i + 1 >= argc || !*argv[i + 1] ||
+            !strncmp(argv[i + 1], "--", 2)) {
+            g_printerr("Invalid wallet option. See --help.\n");
             return 2;
         }
-        argc -= 2;
+        *target = argv[i + 1];
     }
+    if (argc > extra) argc = extra;
 #endif
     if (argc != 4
 #ifdef SCRUPLE_GUI_SMOKE
@@ -412,6 +421,9 @@ int main(int argc, char **argv)
     g_signal_connect(app.view, "load-changed", G_CALLBACK(loaded), &app);
     g_signal_connect(window, "destroy", G_CALLBACK(closed), &app);
     gtk_widget_show_all(window);
+#ifdef SCRUPLE_GUI_WALLET
+    scruple_gui_wallet_startup(GTK_WINDOW(window), wallet_file, wallet_name);
+#endif
     char *start = g_strconcat(app.origin, "/", NULL);
     webkit_web_view_load_uri(app.view, start);
     g_free(start);

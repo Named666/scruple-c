@@ -1,6 +1,7 @@
 """Run the built Linux desktop from a clean installed layout, not its checkout."""
 from argparse import ArgumentParser
 from contextlib import suppress
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,59 @@ def children(pid, executable):
                 if Path(f"/proc/{kid}/exe").readlink() == executable:
                     return int(kid)
     return None
+
+
+def observed_wallet_lease(path):
+    with suppress(FileNotFoundError):
+        with path.open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    return False
+
+
+def startup_wallet_check(bins, share, state, env):
+    wallets = state / "synthetic wallets"
+    wallets.mkdir(mode=0o700)
+    direct = state / "external fixture.json"
+    named = wallets / "named-fixture.json"
+    for path in (direct, named):
+        path.write_text('{"keys":[]}\n')
+        path.chmod(0o600)
+    fixture = b'{"keys":[]}\n'
+    options = [("--wallet", str(direct), "--open", "named-fixture", "--wallets", str(wallets)),
+                ("--wallets", str(wallets), "--open", "named-fixture")]
+    for target, args in zip((direct, named), options):
+        lock = target.with_name(target.name + ".lock")
+        log = state / "startup-wallet.log"
+        with log.open("w") as out:
+            # Wallet support is compiled into the smoke host in hosted CI.
+            # No JS smoke script is supplied; this drives the real startup path.
+            host = subprocess.Popen([bins / "scruple-c-gui-smoke", share / "assets", "--devnet",
+                                    bins / "scruple-c-node", *args], cwd=state, env=env,
+                                    stdout=out, stderr=subprocess.STDOUT)
+        try:
+            wait_for(lambda: observed_wallet_lease(lock), host)
+            other = named if target == direct else direct
+            assert not observed_wallet_lease(other.with_name(other.name + ".lock"))
+            assert target.read_bytes() == fixture
+            host.terminate()
+            assert host.wait(timeout=10) == 0
+            assert not observed_wallet_lease(lock)
+        except Exception:
+            print(log.read_text())
+            raise
+        finally:
+            if host.poll() is None:
+                host.terminate()
+                try:
+                    host.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    host.kill()
+                    host.wait(timeout=5)
+    print("Staged desktop startup selects the explicit or named wallet and releases its lease.")
 
 
 def installed_check(bins, share, state, env):
@@ -131,6 +185,7 @@ def main():
             return
         env = {**os.environ, "TMPDIR": str(state)}
         installed_check(bins, share, state, env)
+        startup_wallet_check(bins, share, state, env)
         rendered_check(bins, share, state, env)
         print("Staged desktop renders genesis; production host stops its owned devnet on close.")
 

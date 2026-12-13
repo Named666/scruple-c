@@ -6,6 +6,9 @@
 #include "wallet_catalog.h"
 #include "wallet_crypto.h"
 #include "wallet_encrypt.h"
+#include "wallet_document.h"
+
+#include <fcntl.h>
 
 #include <glib/gstdio.h>
 #include "wallet_coin_edit.h"
@@ -23,7 +26,7 @@ static const char wallet_actions_key[] = "scruple-selected-wallet-actions";
 static const char wallet_encryption_key[] = "scruple-wallet-encryption-action";
 static XslRpcClient wallet_rpc;
 static gboolean working;
-static char *devnet_wallet, *wallets_directory;
+static char *devnet_wallet, *wallets_directory, *startup_wallet_file;
 
 void scruple_gui_wallet_rpc(const char *loopback, const char *cookie, const char *owned_directory)
 {
@@ -53,6 +56,7 @@ void scruple_gui_wallet_drain(void)
     while (working) g_main_context_iteration(NULL, TRUE);
     g_clear_pointer(&devnet_wallet, g_free);
     g_clear_pointer(&wallets_directory, g_free);
+    g_clear_pointer(&startup_wallet_file, g_free);
 }
 
 static GtkWidget *dialog(GtkWindow *parent, const char *title, const char *action)
@@ -543,7 +547,7 @@ static void create_custom_wallet(GtkButton *button, GtkWindow *parent)
 
 /* The catalog suggests candidates only; every route uses the same private
  * file validation and session acquisition before accepting a wallet. */
-static void open_wallet_path(GtkWindow *parent, const char *path, gboolean prompt)
+static void open_wallet_path(GtkWindow *parent, const char *path, gboolean prompt, gboolean show_result)
 {
     char *pass = prompt ? ask_passphrase(parent, "Open Scruple wallet", FALSE, NULL) : NULL;
     if ((prompt && !pass) || !gtk_widget_get_visible(GTK_WIDGET(parent))) {
@@ -559,10 +563,71 @@ static void open_wallet_path(GtkWindow *parent, const char *path, gboolean promp
     forget_passphrase(pass);
     if (result == XSL_WALLET_VIEW_OK && xsl_wallet_lock_matches(&session->lock, path)) {
         select_wallet(parent, session, encrypted);
-        show_address(parent, encrypted ? "Encrypted wallet opened" : "Unencrypted wallet opened", &address);
+        if (show_result)
+            show_address(parent, encrypted ? "Encrypted wallet opened" : "Unencrypted wallet opened", &address);
     } else notice(parent, GTK_MESSAGE_ERROR, "Wallet not opened",
                   "Check the passphrase and select a private Scruple wallet file (permissions 0600).");
     session_unref(session);
+}
+
+typedef struct {
+    GtkWindow *parent;
+    char *file, *name;
+} StartupWallet;
+
+static void startup_wallet_free(gpointer data)
+{
+    StartupWallet *startup = data;
+    g_object_unref(startup->parent);
+    g_free(startup->file);
+    g_free(startup->name);
+    g_free(startup);
+}
+
+static gboolean startup_wallet(gpointer data)
+{
+    StartupWallet *startup = data;
+    GtkWindow *parent = startup->parent;
+    if (working || selected_wallet(parent) || !gtk_widget_get_visible(GTK_WIDGET(parent)))
+        return G_SOURCE_REMOVE;
+    if (startup->file) {
+        size_t charged;
+        int encrypted;
+        struct stat identity;
+        XslWalletViewResult result = xsl_wallet_document_probe(AT_FDCWD, startup->file,
+            XSL_WALLET_FILE_MAX, &charged, &encrypted, &identity);
+        if (result == XSL_WALLET_VIEW_OK)
+            open_wallet_path(parent, startup->file, encrypted, FALSE);
+        else if (result != XSL_WALLET_VIEW_MISSING)
+            notice(parent, GTK_MESSAGE_ERROR, "Startup wallet not opened",
+                   "Choose an existing private Scruple wallet file.");
+    } else if (wallets_directory) {
+        ScrupleWalletCatalog catalog;
+        if (scruple_wallet_catalog(wallets_directory, NULL, &catalog)) {
+            for (size_t i = 0; i < catalog.count; ++i) {
+                ScrupleWalletEntry *entry = catalog.rows + i;
+                if (!strcmp(entry->name, startup->name)) {
+                    open_wallet_path(parent, entry->path, entry->encrypted, FALSE);
+                    break;
+                }
+            }
+            scruple_wallet_catalog_free(&catalog);
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+void scruple_gui_wallet_startup(GtkWindow *parent, const char *file, const char *name)
+{
+    if ((!file || !*file) && (!name || !*name)) return;
+    StartupWallet *startup = g_new0(StartupWallet, 1);
+    startup->parent = g_object_ref(parent);
+    if (file && *file) {
+        startup->file = g_canonicalize_filename(file, NULL);
+        g_free(startup_wallet_file);
+        startup_wallet_file = g_strdup(startup->file);
+    } else startup->name = g_strdup(name);
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, startup_wallet, startup, startup_wallet_free);
 }
 
 static void open_wallet(GtkButton *button, GtkWindow *parent)
@@ -570,7 +635,7 @@ static void open_wallet(GtkButton *button, GtkWindow *parent)
     (void)button;
     if (working) return;
     char *path = choose(parent, FALSE);
-    if (path) open_wallet_path(parent, path, TRUE);
+    if (path) open_wallet_path(parent, path, TRUE, TRUE);
     g_free(path);
 }
 
@@ -663,7 +728,7 @@ static void show_catalog(GtkWindow *parent, const ScrupleWalletCatalog *catalog)
     if (row >= 0 && row != picker.selected && (size_t)row < catalog->count &&
         gtk_widget_get_visible(GTK_WIDGET(parent))) {
         const ScrupleWalletEntry *picked = &catalog->rows[row];
-        open_wallet_path(parent, picked->path, picked->encrypted);
+        open_wallet_path(parent, picked->path, picked->encrypted, TRUE);
     }
 }
 
@@ -687,7 +752,8 @@ static void browse_wallets(GtkButton *button, GtkWindow *parent)
     if (working) return;
     CatalogJob *job = g_new0(CatalogJob, 1);
     job->directory = g_strdup(wallets_directory);
-    job->explicit_wallet = g_strdup(devnet_wallet ? devnet_wallet : selected_path(parent));
+    job->explicit_wallet = g_strdup(startup_wallet_file ? startup_wallet_file :
+                                    devnet_wallet ? devnet_wallet : selected_path(parent));
     gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(parent), wallet_bar_key), FALSE);
     working = TRUE;
     GTask *task = g_task_new(parent, NULL, finish_catalog, NULL);

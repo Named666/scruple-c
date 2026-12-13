@@ -117,7 +117,13 @@ sends a wallet. Choose an entry to open it; encrypted files prompt for their
 passphrase. **Open wallet** still lets you choose a file directly. An attached
 node does not cause the desktop to scan its filesystem. Append
 `--wallets /path/to/wallets` to either native launch command to choose a
-different local discovery directory explicitly.
+different local discovery directory explicitly. To select an existing wallet
+at launch, append `--wallet /path/to/test-wallet.json`, or use
+`--wallets /path/to/test-wallets --open test-wallet` (the wallet name without
+`.json`). The explicit file takes precedence. A plaintext wallet opens
+without a prompt; an encrypted one asks for its passphrase in a native
+dialog. A missing file is not created. Use disposable test wallets for the
+managed devnet.
 
 **Create wallet** uses OS randomness by default. **Create with custom entropy**
 accepts dice, coins, hex, or freeform text in a masked native field; OS
