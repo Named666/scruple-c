@@ -1,6 +1,10 @@
 # Scruple C parity scorecard
 
-## Snapshot: 2026-12-12
+For the current v0.0.7 evidence and release gates, see the
+[pre-WSL parity handoff](WSL-HANDOFF.md). The estimates below are preserved
+as a historical baseline; do not use them as current v0.0.7 scores.
+
+## Historical snapshot: 2026-12-12 (v0.0.6 baseline)
 
 **Full port: about 70%. Standalone node: about 83%.** These are engineering
 estimates of verified capability, not percentages of upstream tests passed,

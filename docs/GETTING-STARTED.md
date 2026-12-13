@@ -2,6 +2,7 @@
 
 This guide starts with a fresh checkout and opens the native Linux desktop
 on a private devnet. The first-run steps never join a public network or mine.
+For WSL readiness and what remains unverified, see the [pre-WSL parity handoff](WSL-HANDOFF.md).
 
 | What you are building | What you need |
 | --- | --- |
