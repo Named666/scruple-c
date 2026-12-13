@@ -4,7 +4,7 @@
 #include "rpc_client.h"
 #include "wallet_view.h"
 #include "wallet_lock.h"
-#include "wallet_quote.h"
+#include "wallet_preview.h"
 
 typedef struct {
     XslOutPoint point;
@@ -48,6 +48,12 @@ typedef struct {
 } XslDevnetReviewInfo;
 XslDevnetSendStatus xsl_wallet_review_devnet(const char *path, XslWalletPassphrase, void *,
     const XslRpcClient *, const XslDevnetPayment *, XslDevnetReview **, XslDevnetReviewInfo *);
+/* Same fixed-amount private-devnet contract, but every reviewed coin is
+ * bound to the supplied wallet snapshot. Confirmation cannot substitute
+ * automatic inputs and cannot switch out of private devnet. */
+XslDevnetSendStatus xsl_wallet_review_selected_devnet(const char *, XslWalletPassphrase, void *,
+    const XslRpcClient *, const XslDevnetPayment *, const XslReviewedCoins *,
+    XslDevnetReview **, XslDevnetReviewInfo *);
 XslDevnetSendStatus xsl_wallet_confirm_devnet(XslDevnetReview *, XslWalletPassphrase, void *,
     XslDevnetSendReceipt *);
 /* Confirmation borrows the exclusive lease for the reviewed wallet. Caller

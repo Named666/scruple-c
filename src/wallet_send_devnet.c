@@ -295,7 +295,7 @@ struct XslDevnetReview {
     XslWalletPreview plan;
     XslHash wallet;
     struct timespec deadline;
-    int used;
+    int used, explicit_coins;
 };
 
 static void wallet_digest(const XslWalletDocument *doc, XslHash hash)
@@ -335,8 +335,8 @@ void xsl_wallet_review_free(XslDevnetReview *r)
     free(r);
 }
 
-XslDevnetSendStatus xsl_wallet_review_devnet(const char *path, XslWalletPassphrase password,
-    void *ctx, const XslRpcClient *client, const XslDevnetPayment *order,
+static XslDevnetSendStatus review_devnet(const char *path, XslWalletPassphrase password,
+    void *ctx, const XslRpcClient *client, const XslDevnetPayment *order, const XslReviewedCoins *reviewed,
     XslDevnetReview **out, XslDevnetReviewInfo *info)
 {
     if (!out || !info) return XSL_DEVNET_SEND_INVALID;
@@ -369,7 +369,10 @@ XslDevnetSendStatus xsl_wallet_review_devnet(const char *path, XslWalletPassphra
         status = load == XSL_WALLET_VIEW_AUTH ? XSL_DEVNET_SEND_AUTH : XSL_DEVNET_SEND_WALLET;
         goto done;
     }
-    status = send_status(xsl_wallet_select_live(doc.payload, r->pin, XSL_DEVNET, version,
+    r->explicit_coins = reviewed != NULL;
+    status = send_status(reviewed ? xsl_wallet_select_reviewed_live(doc.payload, r->pin, XSL_DEVNET,
+                             version, &r->order.amount, r->order.rate, 0, reviewed, &r->plan)
+                         : xsl_wallet_select_live(doc.payload, r->pin, XSL_DEVNET, version,
                              &r->order.amount, r->order.rate, 0, &r->plan));
     if (status != XSL_DEVNET_SEND_OK) goto done;
     if (r->plan.quote.fee > r->order.fee_limit) {
@@ -391,6 +394,25 @@ done:
     xsl_wallet_document_wipe(&doc);
     xsl_wallet_review_free(r);
     return status;
+}
+
+XslDevnetSendStatus xsl_wallet_review_devnet(const char *path, XslWalletPassphrase password,
+    void *ctx, const XslRpcClient *client, const XslDevnetPayment *order,
+    XslDevnetReview **out, XslDevnetReviewInfo *info)
+{
+    return review_devnet(path, password, ctx, client, order, NULL, out, info);
+}
+
+XslDevnetSendStatus xsl_wallet_review_selected_devnet(const char *path, XslWalletPassphrase password,
+    void *ctx, const XslRpcClient *client, const XslDevnetPayment *order,
+    const XslReviewedCoins *coins, XslDevnetReview **out, XslDevnetReviewInfo *info)
+{
+    if (!coins) {
+        if (out) *out = NULL;
+        if (info) *info = (XslDevnetReviewInfo){0};
+        return XSL_DEVNET_SEND_INVALID;
+    }
+    return review_devnet(path, password, ctx, client, order, coins, out, info);
 }
 
 static XslDevnetSendStatus pay_devnet(const char *path, XslWalletPassphrase password,
@@ -441,8 +463,17 @@ static XslDevnetSendStatus pay_devnet(const char *path, XslWalletPassphrase pass
         xsl_wallet_crypto_wipe(current_wallet, sizeof current_wallet);
         if (!same) { result = XSL_DEVNET_SEND_REVIEW_CHANGED; goto done; }
     }
-    result = send_status(xsl_wallet_select_live(doc.payload, node, XSL_DEVNET, outputs[0].version,
-                                                &order->amount, order->rate, 0, &plan));
+    if (review && review->explicit_coins) {
+        char tip[65];
+        hex(review->plan.tip, XSL_HASH_SIZE, tip);
+        const XslReviewedCoins reviewed = {review->plan.selected, review->plan.quote.inputs,
+                                           review->plan.height, tip};
+        result = send_status(xsl_wallet_select_reviewed_live(doc.payload, node, XSL_DEVNET,
+            outputs[0].version, &order->amount, order->rate, 0, &reviewed, &plan));
+    } else {
+        result = send_status(xsl_wallet_select_live(doc.payload, node, XSL_DEVNET, outputs[0].version,
+            &order->amount, order->rate, 0, &plan));
+    }
     out->rpc = plan.rpc;
     if (result != XSL_DEVNET_SEND_OK) {
         if (review && (result == XSL_DEVNET_SEND_COIN || result == XSL_DEVNET_SEND_CHAIN))
