@@ -1,6 +1,7 @@
 #include "wallet_gtk.h"
 #include "wallet.h"
 #include "wallet_crypto.h"
+#include "wallet_qr.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -141,20 +142,114 @@ static void forget_passphrase(char *text)
     g_free(text);
 }
 
+static int receive_network(void)
+{
+    /* The managed child was spawned on devnet by this application. Attached
+     * instances may be any network; never assume mainnet when offline. */
+    if (devnet_wallet) return XSL_DEVNET;
+    XslRpcAnswer answer = {0};
+    if (xsl_rpc_client_read(&wallet_rpc, XSL_RPC_READ_INFO, 0, NULL, 0, &answer) != XSL_RPC_CALL_OK)
+        return -1;
+    const char *const fields[] = {"network"};
+    const char *const names[] = {"mainnet", "testnet", "devnet"};
+    XslJsonView value[1];
+    char network[16];
+    size_t length;
+    int found = -1;
+    if (xsl_json_fields(answer.result, fields, value, 1) &&
+        xsl_json_utf8(value[0], network, sizeof network, &length))
+        for (size_t i = 0; i < G_N_ELEMENTS(names); ++i)
+            if (strlen(names[i]) == length && !memcmp(names[i], network, length)) found = (int)i;
+    xsl_rpc_answer_free(&answer);
+    return found;
+}
+
+static GdkPixbuf *receive_pixels(const ScrupleReceiveCode *code)
+{
+    enum { BORDER = SCRUPLE_RECEIVE_QR_BORDER, SCALE = 6 };
+    int size = ((int)code->side + 2 * BORDER) * SCALE;
+    GdkPixbuf *image = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, size, size);
+    if (!image) return NULL;
+    gdk_pixbuf_fill(image, 0xffffffff);
+    int stride = gdk_pixbuf_get_rowstride(image);
+    guchar *pixels = gdk_pixbuf_get_pixels(image);
+    for (unsigned y = 0; y < code->side; ++y)
+        for (unsigned x = 0; x < code->side; ++x)
+            if (code->modules[y * code->side + x])
+                for (unsigned row = 0; row < SCALE; ++row)
+                    memset(pixels + ((BORDER + y) * SCALE + row) * stride +
+                           3 * (BORDER + x) * SCALE, 0, 3 * SCALE);
+    return image;
+}
+
+static void copy_address(GtkButton *button, GtkLabel *address)
+{
+    gtk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button), GDK_SELECTION_CLIPBOARD),
+                           gtk_label_get_text(address), -1);
+    gtk_button_set_label(button, "Address copied");
+}
+
+typedef struct {
+    GtkImage *qr;
+    GtkLabel *address;
+    GtkButton *copy;
+    const char *text[2];
+    GdkPixbuf *pixels[2];
+} ReceiveView;
+
+static void receive_format(GtkToggleButton *button, ReceiveView *view)
+{
+    int legacy = gtk_toggle_button_get_active(button);
+    gtk_image_set_from_pixbuf(view->qr, view->pixels[legacy]);
+    gtk_label_set_text(view->address, view->text[legacy]);
+    gtk_button_set_label(view->copy, "Copy address");
+}
+
 static void show_address(GtkWindow *parent, const char *title, const XslWalletReceive *receive)
 {
+    int network = receive_network();
+    ScrupleReceiveCode normal, legacy;
+    ReceiveView view = {0};
+    gboolean usable = network >= 0 &&
+        scruple_receive_code((XslNetwork)network, receive->address, 0, &normal) &&
+        scruple_receive_code((XslNetwork)network, receive->address, 1, &legacy);
     GtkWidget *d = dialog(parent, title, "_Done");
     g_object_ref_sink(d);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
     gtk_container_set_border_width(GTK_CONTAINER(box), 16);
-    GtkWidget *label = gtk_label_new(receive->address[0] ? receive->address : "No receive address yet.");
-    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    const char *const notes[] = {"Mainnet receive address", "Testnet receive address", "Devnet receive address"};
+    const char *status = !receive->address[0] ? "No receive address yet." : network < 0 ?
+        "Connect to a local node to verify the receive network." : "Unable to format this receive address.";
+    GtkWidget *label = gtk_label_new(usable ? notes[network] : status);
     gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
     gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 4);
+    if (usable) {
+        view.pixels[0] = receive_pixels(&normal);
+        view.pixels[1] = receive_pixels(&legacy);
+        view.text[0] = normal.address;
+        view.text[1] = legacy.address;
+        GtkWidget *image = gtk_image_new_from_pixbuf(view.pixels[0]);
+        gtk_box_pack_start(GTK_BOX(box), image, FALSE, FALSE, 6);
+        label = gtk_label_new(normal.address);
+        gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+        gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+        gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 4);
+        GtkWidget *copy = gtk_button_new_with_label("Copy address");
+        gtk_box_pack_start(GTK_BOX(box), copy, FALSE, FALSE, 4);
+        GtkWidget *format = gtk_check_button_new_with_label("Show official legacy format (no network checksum)");
+        gtk_box_pack_start(GTK_BOX(box), format, FALSE, FALSE, 4);
+        view.qr = GTK_IMAGE(image);
+        view.address = GTK_LABEL(label);
+        view.copy = GTK_BUTTON(copy);
+        g_signal_connect(copy, "clicked", G_CALLBACK(copy_address), label);
+        g_signal_connect(format, "toggled", G_CALLBACK(receive_format), &view);
+    }
     gtk_widget_show_all(d);
     gtk_dialog_run(GTK_DIALOG(d));
     gtk_widget_destroy(d);
     g_object_unref(d);
+    g_clear_object(&view.pixels[0]);
+    g_clear_object(&view.pixels[1]);
 }
 
 static void create_wallet(GtkButton *button, GtkWindow *parent)
@@ -190,6 +285,8 @@ static void create_wallet(GtkButton *button, GtkWindow *parent)
         g_object_unref(label);
         gtk_widget_destroy(d);
         g_object_unref(d);
+        if (gtk_widget_get_visible(GTK_WIDGET(parent)))
+            show_address(parent, "Wallet created", &address);
     } else {
         notice(parent, GTK_MESSAGE_ERROR, "Wallet not created",
             result == XSL_WALLET_CREATE_EXISTS ? "That file already exists. Choose a new name."

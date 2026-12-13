@@ -77,7 +77,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     wallet_define=-DSCRUPLE_GUI_WALLET
     argon_define=
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then argon_define=-DXSL_WALLET_USE_LIBARGON2; fi
-    for unit in gui/native/wallet.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
+    for unit in gui/native/wallet.c gui/native/wallet_qr.c gui/vendor-src/qrcode/qrcodegen.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
         src/wallet_scan.c src/wallet_rescan.c src/wallet_rpc_coin.c src/wallet_balance.c src/wallet_preview.c \
         src/wallet_send_devnet.c src/wallet_pending.c src/wallet_pending_status.c src/wallet_tx.c src/sqi_verify_ref.c \
         src/wallet_update.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \
@@ -85,13 +85,16 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
         obj="$stage/wallet-$(basename "$unit" .c).o"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $argon_define \
             -DENABLE_SIGN -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF \
-            -Isrc -Ivendor/blake3 -Ivendor/utf8proc -I"$SQISIGN_INCLUDE_DIR" -c "$unit" -o "$obj"
+            -Isrc -Ivendor/blake3 -Ivendor/utf8proc -Igui/vendor-src/qrcode -I"$SQISIGN_INCLUDE_DIR" -c "$unit" -o "$obj"
         set -- "$@" "$obj"
     done
     # rpc_json is already part of the native host and supplies the document parser.
     set -- "$@" build/libscruple.a "$SQISIGN_LIBRARY" -lcrypto -lm
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then set -- "$@" -largon2; fi
     if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+            gui/test/native-wallet-qr.c "$stage/wallet-wallet_qr.o" "$stage/wallet-qrcodegen.o" \
+            build/libscruple.a -o "$stage/native-wallet-qr-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             gui/test/native-wallet.c src/rpc_json.c src/rpc_client.c "$@" -o "$stage/native-wallet-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Ivendor/blake3 -I"$SQISIGN_INCLUDE_DIR" \
@@ -132,6 +135,6 @@ if [ -f "$stage/native-ipc-test" ]; then
     mv "$stage/native-ipc-test" "$stage/native-devnet-test" "$out/"
 fi
 if [ -f "$stage/native-wallet-test" ]; then
-    mv "$stage/native-wallet-test" "$stage/native-wallet-dialog-test" "$stage/native-wallet-reviewed-test" "$out/"
+    mv "$stage/native-wallet-test" "$stage/native-wallet-dialog-test" "$stage/native-wallet-reviewed-test" "$stage/native-wallet-qr-test" "$out/"
 fi
 printf 'Built %s/%s\n' "$out" "$binary"

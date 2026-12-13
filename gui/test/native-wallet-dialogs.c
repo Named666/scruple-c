@@ -15,7 +15,7 @@ typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
     Action action;
-    gboolean saw_chooser, saw_prompt, saw_result, saw_review;
+    gboolean saw_chooser, saw_prompt, saw_result, saw_review, saw_backup;
     ScrupleDevnet node;
     const char *miner;
     XslRpcClient rpc;
@@ -231,6 +231,68 @@ static gboolean handle_observe(Test *test)
     return G_SOURCE_CONTINUE;
 }
 
+static void verify_receive_qr(const Test *test, GtkDialog *dialog, const char *expected)
+{
+    GtkWidget *image = find_type(GTK_WIDGET(dialog), GTK_TYPE_IMAGE, NULL);
+    g_assert_nonnull(image);
+    GdkPixbuf *pixels = gtk_image_get_pixbuf(GTK_IMAGE(image));
+    g_assert_nonnull(pixels);
+    char *png = g_build_filename(test->directory, "receive-qr.png", NULL);
+    GError *error = NULL;
+    g_assert_true(gdk_pixbuf_save(pixels, png, "png", &error, NULL));
+    g_assert_no_error(error);
+    char *argv[] = {"zbarimg", "--quiet", "--raw", png, NULL};
+    char *decoded = NULL;
+    int status;
+    g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+                               NULL, NULL, &decoded, NULL, &status, &error));
+    g_assert_no_error(error);
+    g_assert_true(g_spawn_check_wait_status(status, &error));
+    g_assert_no_error(error);
+    g_assert_cmpstr(g_strchomp(decoded), ==, expected);
+    g_free(decoded);
+    g_assert_cmpint(g_unlink(png), ==, 0);
+    g_free(png);
+}
+
+static void verify_receive(const Test *test, GtkDialog *dialog, const XslWalletReceive *value)
+{
+    if (!test->miner) {
+        g_assert_nonnull(find_type(GTK_WIDGET(dialog), GTK_TYPE_LABEL,
+                                  "Connect to a local node to verify the receive network."));
+        g_assert_null(find_type(GTK_WIDGET(dialog), GTK_TYPE_BUTTON, "Copy address"));
+        return;
+    }
+    int network;
+    uint8_t version;
+    XslHash hash;
+    char target[XSL_ADDRESS_TEXT_MAX];
+    g_assert_true(xsl_address_parse(value->address, &network, &version, hash));
+    g_assert_true(xsl_address_format_bech32m(XSL_DEVNET, version, hash, target, sizeof target));
+    g_assert_nonnull(find_type(GTK_WIDGET(dialog), GTK_TYPE_LABEL, "Devnet receive address"));
+    GtkWidget *label = find_type(GTK_WIDGET(dialog), GTK_TYPE_LABEL, target);
+    g_assert_nonnull(label);
+    g_assert_true(gtk_label_get_selectable(GTK_LABEL(label)));
+    verify_receive_qr(test, dialog, target);
+    GtkWidget *copy = find_type(GTK_WIDGET(dialog), GTK_TYPE_BUTTON, "Copy address");
+    g_assert_nonnull(copy);
+    gtk_button_clicked(GTK_BUTTON(copy));
+    GtkClipboard *clipboard = gtk_widget_get_clipboard(copy, GDK_SELECTION_CLIPBOARD);
+    char *text = gtk_clipboard_wait_for_text(clipboard);
+    g_assert_cmpstr(text, ==, target);
+    g_free(text);
+    GtkWidget *legacy = find_type(GTK_WIDGET(dialog), GTK_TYPE_CHECK_BUTTON,
+                                 "Show official legacy format (no network checksum)");
+    g_assert_nonnull(legacy);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(legacy), TRUE);
+    g_assert_nonnull(find_type(GTK_WIDGET(dialog), GTK_TYPE_LABEL, value->address));
+    verify_receive_qr(test, dialog, value->address);
+    gtk_button_clicked(GTK_BUTTON(copy));
+    text = gtk_clipboard_wait_for_text(clipboard);
+    g_assert_cmpstr(text, ==, value->address);
+    g_free(text);
+}
+
 static gboolean handle_dialog(gpointer data)
 {
     Test *test = data;
@@ -278,10 +340,9 @@ static gboolean handle_dialog(gpointer data)
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         return G_SOURCE_CONTINUE;
     }
-    d = dialog_named(creating ? "Back up your recovery words offline" : test->action == OPEN ?
-                     "Encrypted wallet opened" : "New receive address saved");
-    if (d) {
-        if (creating) {
+    if (creating && !test->saw_backup) {
+        d = dialog_named("Back up your recovery words offline");
+        if (d) {
             GtkWidget *box = gtk_dialog_get_content_area(d);
             GList *children = gtk_container_get_children(GTK_CONTAINER(box));
             GtkWidget *label = GTK_WIDGET(g_list_nth_data(children, 1));
@@ -291,17 +352,21 @@ static gboolean handle_dialog(gpointer data)
             for (const char *c = gtk_label_get_text(GTK_LABEL(label)); *c; ++c) spaces += *c == ' ';
             g_assert_cmpuint(spaces, ==, 23);
             g_list_free(children);
-        } else {
-            XslWalletReceive value;
-            int encrypted;
-            g_assert_cmpint(scruple_gui_wallet_open(test->path, PASSWORD, &value, &encrypted), ==, XSL_WALLET_VIEW_OK);
-            g_assert_true(encrypted);
-            g_assert_cmpuint(value.index, ==, test->action == OPEN ? 0 : 2);
-            GtkWidget *label = find_type(GTK_WIDGET(d), GTK_TYPE_LABEL, value.address);
-            g_assert_nonnull(label);
-            g_assert_true(gtk_label_get_selectable(GTK_LABEL(label)));
+            test->saw_backup = TRUE;
+            gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         }
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named(creating ? "Wallet created" : test->action == OPEN ?
+                     "Encrypted wallet opened" : "New receive address saved");
+    if (d && !test->saw_result) {
+        XslWalletReceive value;
+        int encrypted;
+        g_assert_cmpint(scruple_gui_wallet_open(test->path, PASSWORD, &value, &encrypted), ==, XSL_WALLET_VIEW_OK);
+        g_assert_true(encrypted);
+        g_assert_cmpuint(value.index, ==, test->action == RECEIVE ? 2 : 0);
         test->saw_result = TRUE;
+        verify_receive(test, d, &value);
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
     }
     return G_SOURCE_CONTINUE;
@@ -337,6 +402,7 @@ static gboolean exercise(gpointer data)
         g_source_remove(tick);
         g_source_remove(watchdog);
         if (i != RECEIVE) g_assert_true(test->saw_chooser);
+        if (i == CREATE) g_assert_true(test->saw_backup);
         g_assert_true(test->saw_prompt);
         g_assert_true(test->saw_result);
     }
