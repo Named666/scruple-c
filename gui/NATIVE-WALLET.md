@@ -22,24 +22,33 @@ The fixture compares known words in encrypted Rust and C wallets, and
 checks cancel, incorrect password and exact re-display in GTK.
 
 The selected file and its encryption status appear in the native toolbar.
-A successful switch or close clears the previous payment receipt hint;
-canceling or failing to authenticate a new file leaves the current selection
-unchanged. Close does not persist credentials, alter files, or imply that an
-exclusive session lock was ever acquired. The rendered fixture checks two
-encrypted wallets, cancel, bad passphrase, switch, close and reopen, while
-checking both files are unchanged.
+It holds a [Rust-compatible exclusive file lease](https://github.com/Named666/scruple-c/pull/123)
+while a wallet is selected. Close, switch, and shutdown release it
+after any outstanding work finishes. A failed or canceled switch leaves the
+previous selection and lease in place. This file lease is not the official
+GUI's application-level lock/unlock mode; C does not retain the passphrase
+or keep decrypted keys resident. The [discovered-wallet switcher](https://github.com/Named666/scruple-c/pull/125)
+passed rendered encrypted and plaintext switching, cancel and lock release.
 
-The contract tests call the backend used by the GTK dialogs. The hosted
-Linux test also renders the production GTK toolbar under Xvfb and drives
-Create, Open and New receive address through their real dialogs, checking
-masked inputs, recovery phrase display, file mode and the displayed address.
-The CrossWeb WebKit view is covered by its separate rendered smoke. The GTK
-recovery/rescan dialogs and error paths still need rendered testing. Remaining wallet
-parity includes the official discovered-wallet list, lock/unlock and
-long-lived exclusive lock, wallet-file export, legacy seed backup, existing-file migration,
-BYOE, network-specific receive QR, balance and history, freeze/coin control,
-send/receipt/reconciliation, and multisig. No WSL or public network test is
-part of these checks.
+The native Linux tests drive the real GTK dialogs under Xvfb and cover
+create, open, receive, recovery/rescan, and the [four custom-entropy inputs](https://github.com/Named666/scruple-c/pull/127)
+(dice, coin flips, hex and text). Custom entropy is optional and mixes in OS
+randomness by default. The separate rendered WebKit smoke covers CrossWeb.
+Remaining wallet gaps include startup selection and application lock/unlock,
+wallet-file export, paper and legacy seed backup, migration, advanced send
+and reconciliation, and multisig. No WSL or public-network test is part of
+these checks.
+
+The [Coins list](https://github.com/Named666/scruple-c/pull/129) shows the 64
+newest confirmed owned outputs with maturity, local freeze and reservation
+state, label, confirmation count, and creating transaction. [Freeze and
+unfreeze](https://github.com/Named666/scruple-c/pull/131) require confirmation
+and modify only the reviewed coin's local freeze setting. Tests cover cancel,
+wrong passphrase, freezing, unfreezing, and restored eligibility. This is
+not full coin control. The [local coin label editor](https://github.com/Named666/scruple-c/pull/133)
+can save and clear Unicode labels without changing coin eligibility. Its limit
+is 127 UTF-8 bytes after trimming; it refuses to replace an existing label
+that is too long to review. Explicit spend selection and fee bumps remain open.
 
 The desktop Balance action reports confirmed, owned outputs from one observed
 local tip. It mirrors the official GUI's mature-only frozen bucket and lists
