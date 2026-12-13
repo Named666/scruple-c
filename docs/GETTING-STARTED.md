@@ -1,14 +1,14 @@
 # Build Scruple C from scratch
 
-This guide starts with a fresh checkout and ends with a private devnet node.
-It does not join a public network, create a wallet, or start mining.
+This guide starts with a fresh checkout and opens the native Linux desktop
+on a private devnet. The first-run steps never join a public network or mine.
 
 | What you are building | What you need |
 | --- | --- |
 | C99 core and tests | A C toolchain (`cc`, linker, and `ar`). No Rust, Cargo, CMake, or Node.js. |
 | Full C daemon from dependency source | The C toolchain plus a C++ toolchain for upstream RandomX, CMake/Make, Git, curl, and unzip. No Rust or Cargo. The helper builds pinned RandomX, SQIsign and SQLite locally. |
-| HTML/BaseDOM GUI in a browser | The current optional loopback development adapter uses Node.js 22+. It is separate from the C daemon. |
-| Native CrossWeb desktop GUI | CrossWeb uses a C-compiler/`nob` native host with the platform's webview SDK. The HTML/ES modules do not require Node.js at runtime. An integrated, release-equivalent Scruple desktop app is not yet available. |
+| Native CrossWeb desktop GUI | The C toolchain, Git, `pkg-config`, GTK 3, WebKitGTK 4.1 and libsoup 3. No Node.js, npm, Rust or bundler. The managed-node launch uses the daemon built in step 2. |
+| Optional browser preview | Node.js 22+ runs the development adapter separately from the daemon. |
 
 ## 1. Check out and build the C core
 
@@ -53,7 +53,61 @@ build the C code with `./nob node` instead. Set `*_INCLUDE_DIR` and
 `*_LIBRARY` for RandomX, SQIsign and SQLite to their installed paths.
 See the [native node build notes](SYNC.md#persistent-local-node).
 
-## 3. Start a private node and check it
+## 3. Build and open the native desktop
+
+On Debian-style Linux with WebKitGTK 2.40 or newer:
+
+```sh
+sudo apt-get install pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
+./nob gui-native
+build/gui-native/scruple-c-gui build/gui-native/assets --devnet build/scruple-c-node
+```
+
+Run these from the repository root in a graphical Linux session. CrossWeb
+compiles the host with your C compiler and stages the pinned HTML, BaseDOM
+and CrossWeb files. The window should show **DEVNET**, validated height
+**0**, and no connected peers. This is a fresh private chain, so it should
+stay at genesis. The app chooses a loopback RPC port, prints the private
+data directory, and stops its own node when you close the window. It does
+not join a network, start mining, or create a wallet on this path.
+
+For pre-fetched dependency checkouts, see the [offline build options](../gui/README.md#build-and-launch-the-linux-desktop-gui).
+This is a Linux source build, not a packaged release or a WSL compatibility
+claim. The installed-layout smoke test validates a fresh staging directory,
+genesis and child shutdown on its runner. It does not establish the
+minimum supported distribution.
+
+### Optional: enable the native wallet toolbar
+
+The node helper builds **verification-only** SQIsign. Use a separate
+signing-enabled build for the wallet, without replacing the node's
+dependency checkout. From the repository root:
+
+```sh
+sudo apt-get install python3 libssl-dev libargon2-dev
+git clone https://github.com/SQISign/the-sqisign.git build/sqisign-wallet
+git -C build/sqisign-wallet checkout --detach 6d017708db403bf83977fa70770fc4f7f9e9ff21
+python3 tools/patch_sqisign_seeded_keygen.py build/sqisign-wallet
+cmake -S build/sqisign-wallet -B build/sqisign-wallet-out -DCMAKE_BUILD_TYPE=Release \
+  -DSQISIGN_BUILD_TYPE=ref -DENABLE_TESTS=OFF -DENABLE_SIGN=ON -DBUILD_SHARED_LIBS=ON
+cmake --build build/sqisign-wallet-out --target sqisign_p324_3
+export SQISIGN_INCLUDE_DIR="$PWD/build/sqisign-wallet/include"
+export SQISIGN_LIBRARY="$PWD/build/sqisign-wallet-out/src/libsqisign_p324_3.so"
+export LD_LIBRARY_PATH="$PWD/build/sqisign-wallet-out/src${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+./nob build
+SCRUPLE_GUI_WALLET=1 WALLET_LIBARGON2=1 ./nob gui-native
+build/gui-native/scruple-c-gui build/gui-native/assets --devnet build/scruple-c-node
+```
+
+The example uses libargon2 for encrypted wallets. If your OpenSSL 3.2+
+already provides Argon2id, you can omit `WALLET_LIBARGON2=1` and the
+libargon2 development package. The C wallet toolbar can create or open
+a compatible private wallet.
+Use a disposable wallet on this devnet. The wallet can preview estimates
+against an attached node, but desktop sending is only available on its
+own managed private devnet. See [native wallet behavior](../gui/NATIVE-WALLET.md).
+
+## 4. Optional: start a standalone private node
 
 In the first terminal, from the repository root:
 
@@ -73,7 +127,7 @@ A fresh node reports `"network":"devnet"` and `"height":0`. With the
 flags above it has no peers, and it will stay at genesis. That's expected.
 Keep its RPC cookie private; press Ctrl+C in the first terminal to stop it.
 
-## 4. Optional: open the read-only browser GUI
+## 5. Optional: open the read-only browser preview
 
 Leave the devnet node running. From a new terminal:
 

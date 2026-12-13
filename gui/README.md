@@ -10,10 +10,10 @@ Use a C compiler, Git, `pkg-config` and the system GTK 3, WebKitGTK 4.1 (2.40 or
 sudo apt install gcc git pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
 ```
 
-From the repository root:
+From the repository root (or follow the [clean-checkout walkthrough](../docs/GETTING-STARTED.md)):
 
 ```sh
-cc -o nob nob.c
+cc -std=c99 -O2 nob.c -o nob
 ./nob gui-native
 ```
 
@@ -29,8 +29,8 @@ build/gui-native/scruple-c-gui build/gui-native/assets --devnet build/scruple-c-
 This starts a new genesis-only devnet with a fresh private data directory,
 no peer listener, no DNS seeds, and an automatically allocated loopback RPC
 port. Closing the app stops and reaps only its own daemon. The terminal
-reports the temporary directory so you can inspect its log. There is no
-wallet creation, mining, or public-network mode.
+reports the temporary directory so you can inspect its log. This default build does not include the optional wallet toolbar. Managed
+devnet never starts mining or joins a public network.
 
 You can also connect to a separately managed node. For a C node built with
 the project's normal node dependencies:
@@ -121,9 +121,9 @@ node. **Rescan wallet** retries independently if the node is unavailable. A
 scan is a view of that node's current tip, not proof that it is synchronized.
 **Wallet balance** reads the local confirmed outputs with spendable, immature,
 frozen mature and locally reserved amounts listed separately. A changed tip
-makes the result unavailable rather than mixing two chain views. Unconfirmed
-incoming funds, full mempool reconciliation and history are not displayed. The browser preview cannot create,
-open, or modify a wallet.
+makes the result unavailable rather than mixing two chain views. The **Wallet history** dialog lists up to 20 recent transactions reported by
+the local node, including pending activity, but it is not full reconciliation.
+The browser preview cannot create, open, or modify a wallet.
 
 Only a wallet-enabled desktop launched with `--devnet` can send a test
 payment, from a fresh `wallet.json` in that session's default private
@@ -137,6 +137,6 @@ network. **Show official legacy format** switches both the address and QR
 to the format used by the Rust receive screen. No online QR service is used.
 
 The toolbar is not yet the full official Wallet view. Wallet discovery,
-wallet-file migration, BYOE, full balance/history, address book and labels,
-persistent writer lock while a wallet
-is selected, and sending are still open.
+wallet-file migration, BYOE, complete history and reconciliation, address
+book and labels, a persistent writer lock, and public-network sending
+are still open.
