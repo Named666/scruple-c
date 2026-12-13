@@ -32,4 +32,19 @@ XslPreviewStatus xsl_wallet_preview(const char *, XslWalletPassphrase, void *,
 XslPreviewStatus xsl_wallet_preview_private(const char *, XslWalletPassphrase, void *,
                                            const XslRpcClient *, XslNetwork, const char *,
                                            const uint64_t *, uint64_t, uint64_t, XslWalletPreview *);
+enum { XSL_REVIEWED_COIN_MAX = 64 };
+typedef struct {
+    const XslUtxo *coins;
+    size_t count;
+    uint64_t height;
+    const char *tip_hash;
+} XslReviewedCoins;
+
+/* Read-only exact selected-coin quote. The reviewed inputs come from a
+ * Coins snapshot, not from arbitrary spend requests. All must still match
+ * owned, mature, v1, unfrozen and unreserved live outputs at the reviewed
+ * tip; this never silently substitutes or appends automatic inputs. */
+XslPreviewStatus xsl_wallet_preview_selected_private(const char *, XslWalletPassphrase, void *,
+    const XslRpcClient *, XslNetwork, const char *recipient, const uint64_t *amount,
+    uint64_t rate, uint64_t floor, const XslReviewedCoins *, XslWalletPreview *);
 #endif

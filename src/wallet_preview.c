@@ -155,9 +155,44 @@ static XslPreviewStatus fetch(const XslRpcPin *pin, XslHash *keys, size_t count,
     return XSL_PREVIEW_OK;
 }
 
-XslPreviewStatus xsl_wallet_select_live(XslJsonView payload, const XslRpcPin *pin,
+static int same_coin(const XslUtxo *a, const XslUtxo *b)
+{
+    return !coin_order(a, b) && a->coinbase == b->coinbase &&
+        a->output.address_version == b->output.address_version &&
+        a->output.amount == b->output.amount &&
+        !hash_order(a->output.address_hash, b->output.address_hash) &&
+        !hash_order(a->output.creating_txid, b->output.creating_txid);
+}
+
+static XslPreviewStatus quote_reviewed(const Coins *coins, const XslReviewedCoins *selection,
+    uint8_t version, const uint64_t *amount, uint64_t rate, uint64_t floor, XslWalletPreview *out)
+{
+    XslUtxo chosen[XSL_REVIEWED_COIN_MAX];
+    size_t count = 0;
+    for (size_t i = 0; i < selection->count; ++i) {
+        const XslUtxo *requested = &selection->coins[i];
+        const XslUtxo *live = coins->count ?
+            bsearch(requested, coins->coins, coins->count, sizeof *live, coin_order) : NULL;
+        if (!live || !same_coin(requested, live)) {
+            out->selection = XSL_WALLET_QUOTE_INSUFFICIENT;
+            return XSL_PREVIEW_QUOTE;
+        }
+        int duplicate = 0;
+        for (size_t j = 0; j < count; ++j)
+            if (!coin_order(&chosen[j], live)) { duplicate = 1; break; }
+        if (!duplicate) chosen[count++] = *live;
+    }
+    qsort(chosen, count, sizeof *chosen, coin_order);
+    out->selection = xsl_wallet_quote(chosen, count, version, amount, rate, floor, &out->quote);
+    if (out->selection != XSL_WALLET_QUOTE_OK) return XSL_PREVIEW_QUOTE;
+    memcpy(out->selected, chosen, count * sizeof *chosen);
+    return XSL_PREVIEW_OK;
+}
+
+static XslPreviewStatus select_live(XslJsonView payload, const XslRpcPin *pin,
                                         XslNetwork network, uint8_t version, const uint64_t *amount,
-                                        uint64_t rate, uint64_t floor, XslWalletPreview *out)
+                                        uint64_t rate, uint64_t floor, const XslReviewedCoins *reviewed,
+                                        XslWalletPreview *out)
 {
     const XslNetworkParams *params = xsl_network_params(network);
     if (!params) return XSL_PREVIEW_INVALID;
@@ -175,17 +210,30 @@ XslPreviewStatus xsl_wallet_select_live(XslJsonView payload, const XslRpcPin *pi
     XslWalletTip first, last;
     r = xsl_wallet_read_tip(pin, network, &first, &out->rpc);
     if (r != XSL_PREVIEW_OK) goto done;
+    if (reviewed) {
+        XslHash hash;
+        if (!xsl_wallet_unhex(reviewed->tip_hash, 64, hash) ||
+            first.height != reviewed->height || hash_order(first.id, hash)) {
+            r = XSL_PREVIEW_CHAIN;
+            goto done;
+        }
+    }
     r = fetch(pin, keys, count, &first, params->coinbase_maturity, &locks, &coins, &out->rpc);
     if (r != XSL_PREVIEW_OK) goto done;
     r = xsl_wallet_read_tip(pin, network, &last, &out->rpc);
     if (r != XSL_PREVIEW_OK) goto done;
     if (first.height != last.height || hash_order(first.id, last.id)) { r = XSL_PREVIEW_CHAIN; goto done; }
-    size_t picked[XSL_MAX_TX_IO];
-    out->selection = coins.count ? xsl_wallet_select(coins.coins, coins.count, version, amount, rate,
+    if (reviewed) {
+        r = quote_reviewed(&coins, reviewed, version, amount, rate, floor, out);
+        if (r != XSL_PREVIEW_OK) goto done;
+    } else {
+        size_t picked[XSL_MAX_TX_IO];
+        out->selection = coins.count ? xsl_wallet_select(coins.coins, coins.count, version, amount, rate,
                                                     floor, picked, &out->quote)
                                  : XSL_WALLET_QUOTE_INSUFFICIENT;
-    if (out->selection != XSL_WALLET_QUOTE_OK) { r = XSL_PREVIEW_QUOTE; goto done; }
-    for (size_t i = 0; i < out->quote.inputs; ++i) out->selected[i] = coins.coins[picked[i]];
+        if (out->selection != XSL_WALLET_QUOTE_OK) { r = XSL_PREVIEW_QUOTE; goto done; }
+        for (size_t i = 0; i < out->quote.inputs; ++i) out->selected[i] = coins.coins[picked[i]];
+    }
     out->height = first.height;
     memcpy(out->tip, first.id, XSL_HASH_SIZE);
 done:
@@ -195,10 +243,17 @@ done:
     return r;
 }
 
+XslPreviewStatus xsl_wallet_select_live(XslJsonView payload, const XslRpcPin *pin,
+    XslNetwork network, uint8_t version, const uint64_t *amount, uint64_t rate, uint64_t floor,
+    XslWalletPreview *out)
+{
+    return select_live(payload, pin, network, version, amount, rate, floor, NULL, out);
+}
+
 static XslPreviewStatus preview(const char *path, XslWalletPassphrase password, void *ctx,
                                    const XslRpcClient *rpc, XslNetwork network, const char *recipient,
                                    const uint64_t *amount, uint64_t rate, uint64_t floor,
-                                   XslWalletPreview *out, int private_only)
+                                   XslWalletPreview *out, int private_only, const XslReviewedCoins *reviewed)
 {
     XslHash recipient_hash;
     uint8_t version;
@@ -213,7 +268,7 @@ static XslPreviewStatus preview(const char *path, XslWalletPassphrase password, 
     XslRpcPin *pin = NULL;
     out->rpc = xsl_rpc_pin(rpc, &pin);
     XslPreviewStatus r = out->rpc == XSL_RPC_CALL_OK
-        ? xsl_wallet_select_live(doc.payload, pin, network, version, amount, rate, floor, out)
+        ? select_live(doc.payload, pin, network, version, amount, rate, floor, reviewed, out)
         : XSL_PREVIEW_RPC;
     xsl_rpc_unpin(pin);
     xsl_wallet_document_wipe(&doc);
@@ -226,7 +281,7 @@ XslPreviewStatus xsl_wallet_preview(const char *path, XslWalletPassphrase passwo
                                    const uint64_t *amount, uint64_t rate, uint64_t floor,
                                    XslWalletPreview *out)
 {
-    return preview(path, password, ctx, rpc, network, recipient, amount, rate, floor, out, 0);
+    return preview(path, password, ctx, rpc, network, recipient, amount, rate, floor, out, 0, NULL);
 }
 
 XslPreviewStatus xsl_wallet_preview_private(const char *path, XslWalletPassphrase password, void *ctx,
@@ -234,5 +289,16 @@ XslPreviewStatus xsl_wallet_preview_private(const char *path, XslWalletPassphras
                                            const uint64_t *amount, uint64_t rate, uint64_t floor,
                                            XslWalletPreview *out)
 {
-    return preview(path, password, ctx, rpc, network, recipient, amount, rate, floor, out, 1);
+    return preview(path, password, ctx, rpc, network, recipient, amount, rate, floor, out, 1, NULL);
+}
+
+
+XslPreviewStatus xsl_wallet_preview_selected_private(const char *path, XslWalletPassphrase password,
+    void *ctx, const XslRpcClient *rpc, XslNetwork network, const char *recipient, const uint64_t *amount,
+    uint64_t rate, uint64_t floor, const XslReviewedCoins *reviewed, XslWalletPreview *out)
+{
+    if (!reviewed || !reviewed->coins || !reviewed->count ||
+        reviewed->count > XSL_REVIEWED_COIN_MAX || !xsl_rpc_client_hash(reviewed->tip_hash))
+        return XSL_PREVIEW_INVALID;
+    return preview(path, password, ctx, rpc, network, recipient, amount, rate, floor, out, 1, reviewed);
 }
