@@ -54,6 +54,13 @@ XslRpcCallResult xsl_rpc_pinned_read(const XslRpcPin *, XslRpcReadMethod, uint64
  * hold the wallet key set and active tip fixed across nonzero offsets. */
 XslRpcCallResult xsl_rpc_pinned_history_page(const XslRpcPin *, uint64_t offset, uint64_t limit,
     const char *const hashes[], size_t count, XslRpcAnswer *);
+/* Private desktop preparation only. This is not in the WebView allowlist.
+ * Accepts a canonical devnet Bech32m address; caller validates node and reply. */
+XslRpcCallResult xsl_rpc_pinned_devnet_template(const XslRpcPin *, const char *, XslRpcAnswer *);
+/* Deliver one reviewed devnet block. Caller binds the node to devnet and
+ * validates exact active membership; a reply is not proof of an active block. */
+XslRpcCallResult xsl_rpc_pinned_devnet_submit_block(const XslRpcPin *, const uint8_t *, size_t,
+                                                   XslRpcAnswer *);
 XslRpcCallResult xsl_rpc_pinned_submit(const XslRpcPin *, const char *, const char *,
                                      uint64_t, int);
 void xsl_rpc_answer_free(XslRpcAnswer *);
