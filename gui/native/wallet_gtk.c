@@ -770,10 +770,15 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
                 op->recipient, op->amount, &reviewed, &op->preview);
         } else op->preview_status = scruple_gui_wallet_payment_preview(op->path, pass, &wallet_rpc,
             op->recipient, op->amount, &op->preview);
-    } else if (op->action == PAYMENT_REVIEW)
-        op->send_status = scruple_gui_wallet_review(op->path, pass, &wallet_rpc,
+    } else if (op->action == PAYMENT_REVIEW) {
+        if (op->preview_count) {
+            const XslReviewedCoins reviewed = {op->preview_coins, op->preview_count,
+                                                op->coin_height, op->coin_tip};
+            op->send_status = scruple_gui_wallet_selected_review(op->path, pass, &wallet_rpc,
+                op->recipient, op->amount, &reviewed, &op->review, &op->review_info);
+        } else op->send_status = scruple_gui_wallet_review(op->path, pass, &wallet_rpc,
             op->recipient, op->amount, &op->review, &op->review_info);
-    else if (op->action == PAYMENT_CONFIRM)
+    } else if (op->action == PAYMENT_CONFIRM)
         op->send_status = scruple_gui_wallet_confirm_leased(op->review, pass, &op->receipt, &op->session->lock);
     else if (op->action == PAYMENT_STATUS)
         op->observation_status = scruple_gui_wallet_observe(op->path, pass, &wallet_rpc,
@@ -851,6 +856,8 @@ static void select_coin(GtkTreeSelection *selection, GtkDialog *d)
         gtk_button_set_label(GTK_BUTTON(action), frozen ? "_Unfreeze selected coin" : "_Freeze selected coin");
     gtk_dialog_set_response_sensitive(d, GTK_RESPONSE_YES, count == 1 && !label_oversized);
     gtk_dialog_set_response_sensitive(d, GTK_RESPONSE_OK, eligible);
+    if (gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_REJECT))
+        gtk_dialog_set_response_sensitive(d, GTK_RESPONSE_REJECT, eligible);
 }
 
 static void payment_form(GtkWindow *, gboolean review, const WalletScan *snapshot,
@@ -959,6 +966,10 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
     gtk_dialog_add_button(GTK_DIALOG(d), "Edit coin _label", GTK_RESPONSE_YES);
     gtk_dialog_add_button(GTK_DIALOG(d), "_Preview with selected coins", GTK_RESPONSE_OK);
     gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_OK, FALSE);
+    if (devnet_wallet && !strcmp(devnet_wallet, op->path)) {
+        gtk_dialog_add_button(GTK_DIALOG(d), "_Review selected devnet payment", GTK_RESPONSE_REJECT);
+        gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_REJECT, FALSE);
+    }
     gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_APPLY, FALSE);
     gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_YES, FALSE);
     gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_ACCEPT);
@@ -1033,7 +1044,7 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
     g_object_unref(d);
     if ((response == GTK_RESPONSE_APPLY || response == GTK_RESPONSE_YES) && count == 1 && indexes[0] < page->count)
         review_coin(parent, op, &page->rows[indexes[0]], response == GTK_RESPONSE_YES);
-    else if (response == GTK_RESPONSE_OK && eligible && count) {
+    else if ((response == GTK_RESPONSE_OK || response == GTK_RESPONSE_REJECT) && eligible && count) {
         XslUtxo coins[XSL_REVIEWED_COIN_MAX];
         for (size_t i = 0; i < count; ++i) {
             if (indexes[i] >= page->count) return;
@@ -1043,7 +1054,7 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
             memcpy(coins[i].output.address_hash, row->address_hash, sizeof row->address_hash);
             memcpy(coins[i].output.creating_txid, row->creating_txid, sizeof row->creating_txid);
         }
-        payment_form(parent, FALSE, op, coins, count);
+        payment_form(parent, response == GTK_RESPONSE_REJECT, op, coins, count);
     }
 }
 
@@ -1152,6 +1163,22 @@ static void show_review(GtkWindow *parent, WalletScan *op)
     gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(label), 70);
     gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 8);
+    if (op->preview_count) {
+        GString *selected = g_string_new("Exact selected inputs (height:transaction:output):");
+        for (size_t i = 0; i < op->preview_count; ++i) {
+            XslOutPoint point = op->preview_coins[i].point;
+            g_string_append_printf(selected, "\n%" PRIu64 ":%" PRIu32 ":%" PRIu32,
+                                   point.height, point.tx_index, point.out_index);
+        }
+        GtkWidget *points = gtk_label_new(selected->str);
+        g_string_free(selected, TRUE);
+        gtk_label_set_selectable(GTK_LABEL(points), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(points), 0);
+        GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+        gtk_widget_set_size_request(scroll, -1, 88);
+        gtk_container_add(GTK_CONTAINER(scroll), points);
+        gtk_box_pack_start(GTK_BOX(box), scroll, FALSE, TRUE, 4);
+    }
     GtkWidget *verified = gtk_check_button_new_with_label("I verified the recipient, amount and fee");
     gtk_box_pack_start(GTK_BOX(box), verified, FALSE, FALSE, 4);
     GtkWidget *password = secret_input(box, "Re-enter wallet passphrase (blank if unencrypted)");
@@ -1606,7 +1633,8 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
         g_free(path);
         return;
     }
-    GtkWidget *d = dialog(parent, review ? "Review private devnet payment" :
+    GtkWidget *d = dialog(parent, review ?
+                          (snapshot ? "Review with selected devnet coins" : "Review private devnet payment") :
                           snapshot ? "Preview with selected coins" : "Preview wallet payment",
                           review ? "_Prepare review only" : "_Preview only");
     g_object_ref_sink(d);
@@ -1614,8 +1642,8 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
     if (snapshot) {
         char info[120];
-        g_snprintf(info, sizeof info, "%zu selected inputs at local height %" PRIu64 ". Preview only.",
-                   count, snapshot->coins.height);
+        g_snprintf(info, sizeof info, "%zu selected inputs at local height %" PRIu64 ". %s",
+                   count, snapshot->coins.height, review ? "Prepare review only. Private devnet." : "Preview only.");
         gtk_box_pack_start(GTK_BOX(box), gtk_label_new(info), FALSE, FALSE, 4);
         gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
     }

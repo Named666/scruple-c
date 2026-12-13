@@ -62,6 +62,8 @@ XslWalletCreateResult scruple_gui_wallet_recover_leased(const char *, const char
     const char *, const XslWalletLock *);
 XslWalletAppendResult scruple_gui_wallet_receive_leased(const char *, const char *,
     XslWalletReceive *, const XslWalletLock *);
+XslDevnetSendStatus scruple_gui_wallet_selected_review(const char *, const char *, const XslRpcClient *,
+    const char *, const char *, const XslReviewedCoins *, XslDevnetReview **, XslDevnetReviewInfo *);
 XslDevnetSendStatus scruple_gui_wallet_confirm_leased(XslDevnetReview *, const char *,
     XslDevnetSendReceipt *, const XslWalletLock *);
 /* Derived entropy remains caller-owned and must be wiped by the caller. */

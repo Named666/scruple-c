@@ -248,6 +248,16 @@ XslDevnetSendStatus scruple_gui_wallet_confirm(XslDevnetReview *review, const ch
     return xsl_wallet_confirm_devnet(review, passphrase, &password, receipt);
 }
 
+XslDevnetSendStatus scruple_gui_wallet_selected_review(const char *path, const char *password,
+    const XslRpcClient *rpc, const char *recipient, const char *amount_xsl,
+    const XslReviewedCoins *reviewed, XslDevnetReview **out, XslDevnetReviewInfo *info)
+{
+    uint64_t amount;
+    if (!reviewed || !amount_xsl || !parse_xsl(amount_xsl, &amount)) return XSL_DEVNET_SEND_INVALID;
+    const XslDevnetPayment order = {recipient, amount, 1, UINT64_MAX};
+    return xsl_wallet_review_selected_devnet(path, passphrase, &password, rpc, &order, reviewed, out, info);
+}
+
 XslDevnetSendStatus scruple_gui_wallet_confirm_leased(XslDevnetReview *review, const char *password,
     XslDevnetSendReceipt *receipt, const XslWalletLock *lease)
 {
