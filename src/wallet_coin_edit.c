@@ -1,4 +1,5 @@
 #include "wallet_coin_edit.h"
+#include "wallet_coin_label.h"
 #include "wallet_rpc_coin.h"
 #include "wallet_write_internal.h"
 #include "wallet_file.h"
@@ -145,12 +146,13 @@ done:
     return result;
 }
 
-XslCoinFreeze xsl_wallet_freeze_leased(const char *path, XslWalletPassphrase pass, void *ctx,
+typedef XslCoinEdit (*CoinTransform)(XslJsonView, const XslWalletCoinRow *, const void *, XslWalletBytes *);
+
+static XslCoinFreeze mutate_leased(const char *path, XslWalletPassphrase pass, void *ctx,
     const XslRpcClient *rpc, const XslWalletLock *lease, const char *tip, uint64_t height,
-    const XslWalletCoinRow *coin, int desired)
+    const XslWalletCoinRow *coin, CoinTransform transform, const void *arg)
 {
-    if (!path || !rpc || !coin || !tip || !xsl_rpc_client_hash(tip) ||
-        coin->point.height > height || (desired != 0 && desired != 1))
+    if (!path || !rpc || !coin || !tip || !xsl_rpc_client_hash(tip) || coin->point.height > height)
         return XSL_COIN_FREEZE_INVALID;
     if (!xsl_wallet_lock_matches(lease, path)) return XSL_COIN_FREEZE_LOCK;
     XslWalletDocument doc;
@@ -164,8 +166,7 @@ XslCoinFreeze xsl_wallet_freeze_leased(const char *path, XslWalletPassphrase pas
         if (matched == 0) result = XSL_COIN_FREEZE_STALE;
         goto done;
     }
-    XslCoinEdit edit = xsl_wallet_edit_frozen(doc.payload, &coin->point, coin->frozen,
-                                             desired, &payload);
+    XslCoinEdit edit = transform(doc.payload, coin, arg, &payload);
     switch (edit) {
     case XSL_COIN_EDIT_CHANGED:
         if (!xsl_wallet_edit_envelope(&doc, payload, &envelope)) {
@@ -200,4 +201,34 @@ done:
     xsl_wallet_bytes_wipe(payload);
     xsl_wallet_document_wipe(&doc);
     return result;
+}
+
+
+static XslCoinEdit set_frozen(XslJsonView payload, const XslWalletCoinRow *coin,
+                              const void *desired, XslWalletBytes *out)
+{
+    return xsl_wallet_edit_frozen(payload, &coin->point, coin->frozen, *(const int *)desired, out);
+}
+
+XslCoinFreeze xsl_wallet_freeze_leased(const char *path, XslWalletPassphrase pass, void *ctx,
+    const XslRpcClient *rpc, const XslWalletLock *lease, const char *tip, uint64_t height,
+    const XslWalletCoinRow *coin, int desired)
+{
+    if (desired != 0 && desired != 1) return XSL_COIN_FREEZE_INVALID;
+    return mutate_leased(path, pass, ctx, rpc, lease, tip, height, coin, set_frozen, &desired);
+}
+
+static XslCoinEdit set_label(XslJsonView payload, const XslWalletCoinRow *coin,
+                             const void *draft, XslWalletBytes *out)
+{
+    if (coin->label_too_long || !memchr(coin->label, 0, sizeof coin->label))
+        return XSL_COIN_EDIT_INVALID;
+    return xsl_wallet_edit_coin_label(payload, &coin->point, coin->label, draft, out);
+}
+
+XslCoinFreeze xsl_wallet_coin_label_leased(const char *path, XslWalletPassphrase pass, void *ctx,
+    const XslRpcClient *rpc, const XslWalletLock *lease, const char *tip, uint64_t height,
+    const XslWalletCoinRow *coin, const char *draft)
+{
+    return mutate_leased(path, pass, ctx, rpc, lease, tip, height, coin, set_label, draft);
 }

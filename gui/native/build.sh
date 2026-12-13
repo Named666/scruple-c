@@ -80,7 +80,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     for unit in gui/native/wallet.c gui/native/wallet_byoe.c gui/native/wallet_catalog.c gui/native/wallet_receive.c gui/native/wallet_history.c gui/native/wallet_reservations.c gui/native/wallet_qr.c gui/vendor-src/qrcode/qrcodegen.c src/wallet_create.c src/wallet_append.c src/wallet_document.c \
         src/wallet_scan.c src/wallet_rescan.c src/wallet_rpc_coin.c src/wallet_balance.c src/wallet_preview.c \
         src/wallet_send_devnet.c src/wallet_pending.c src/wallet_pending_status.c src/wallet_tx.c src/sqi_verify_ref.c \
-        src/wallet_update.c src/wallet_coin_edit.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \
+        src/wallet_update.c src/wallet_coin_edit.c src/wallet_coin_label.c src/wallet_sqi.c src/wallet_key.c src/wallet_lock.c src/wallet_crypto.c src/bip39.c \
         vendor/utf8proc/utf8proc.c; do
         obj="$stage/wallet-$(basename "$unit" .c).o"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $argon_define \
@@ -99,6 +99,10 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             gui/test/native-wallet-coin-edit.c src/rpc_json.c src/rpc_client.c "$@" \
             -o "$stage/native-wallet-coin-edit-test"
         "$stage/native-wallet-coin-edit-test"
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+            gui/test/native-wallet-coin-label.c src/rpc_json.c src/rpc_client.c "$@" \
+            -o "$stage/native-wallet-coin-label-test"
+        "$stage/native-wallet-coin-label-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             gui/test/native-wallet.c src/rpc_json.c src/rpc_client.c "$@" -o "$stage/native-wallet-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native -Ivendor/blake3 -I"$SQISIGN_INCLUDE_DIR" \

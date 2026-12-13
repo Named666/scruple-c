@@ -62,6 +62,8 @@ if [ "${SCRUPLE_GUI_TEST_RESCAN:-0}" = 1 ]; then
             --blocks 1 --to "xsl1:1111111111111111111111111111111111111111111111111111111111111111" >/dev/null
         build/gui-native/native-wallet-test desktop-balance "$temp/synthetic-wallet.json" \
             "127.0.0.1:$port" "$temp/node/.cookie" 2 100000000
+        build/gui-native/native-wallet-test desktop-coin-label "$temp/synthetic-wallet.json" \
+            "127.0.0.1:$port" "$temp/node/.cookie"
         build/gui-native/native-wallet-test desktop-freeze "$temp/synthetic-wallet.json" \
             "127.0.0.1:$port" "$temp/node/.cookie"
         before=$(sha256sum "$temp/synthetic-wallet.json")
