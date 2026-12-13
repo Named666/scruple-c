@@ -190,8 +190,9 @@ static int parse_xsl(const char *s, uint64_t *grains)
     return *grains != 0;
 }
 
-XslPreviewStatus scruple_gui_wallet_payment_preview(const char *path, const char *password,
-    const XslRpcClient *rpc, const char *recipient, const char *amount_xsl, ScruplePaymentPreview *out)
+static XslPreviewStatus payment_preview(const char *path, const char *password,
+    const XslRpcClient *rpc, const char *recipient, const char *amount_xsl,
+    const XslReviewedCoins *reviewed, ScruplePaymentPreview *out)
 {
     int network;
     uint8_t version;
@@ -202,8 +203,11 @@ XslPreviewStatus scruple_gui_wallet_payment_preview(const char *path, const char
         (amount_xsl && !parse_xsl(amount_xsl, &amount))) return XSL_PREVIEW_INVALID;
     XslWalletPreview *full = calloc(1, sizeof *full);
     if (!full) return XSL_PREVIEW_LIMIT;
-    XslPreviewStatus status = xsl_wallet_preview_private(path, passphrase, &password, rpc,
-        (XslNetwork)network, recipient, amount_xsl ? &amount : NULL, 0, 0, full);
+    const uint64_t *value = amount_xsl ? &amount : NULL;
+    XslPreviewStatus status = reviewed ? xsl_wallet_preview_selected_private(path, passphrase, &password, rpc,
+        (XslNetwork)network, recipient, value, 0, 0, reviewed, full) :
+        xsl_wallet_preview_private(path, passphrase, &password, rpc,
+        (XslNetwork)network, recipient, value, 0, 0, full);
     out->selection = full->selection;
     if (status == XSL_PREVIEW_OK) {
         out->quote = full->quote;
@@ -212,6 +216,20 @@ XslPreviewStatus scruple_gui_wallet_payment_preview(const char *path, const char
     }
     free(full);
     return status;
+}
+
+XslPreviewStatus scruple_gui_wallet_payment_preview(const char *path, const char *password,
+    const XslRpcClient *rpc, const char *recipient, const char *amount, ScruplePaymentPreview *out)
+{
+    return payment_preview(path, password, rpc, recipient, amount, NULL, out);
+}
+
+XslPreviewStatus scruple_gui_wallet_selected_preview(const char *path, const char *password,
+    const XslRpcClient *rpc, const char *recipient, const char *amount, const XslReviewedCoins *reviewed,
+    ScruplePaymentPreview *out)
+{
+    if (!reviewed) return XSL_PREVIEW_INVALID;
+    return payment_preview(path, password, rpc, recipient, amount, reviewed, out);
 }
 
 XslDevnetSendStatus scruple_gui_wallet_review(const char *path, const char *password,
