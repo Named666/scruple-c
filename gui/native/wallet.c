@@ -40,6 +40,18 @@ XslWalletCreateResult scruple_gui_wallet_create_leased(const char *path, const c
     return lease ? create_wallet(path, password, phrase, receive, lease) : XSL_WALLET_CREATE_INPUT;
 }
 
+
+XslWalletCreateResult scruple_gui_wallet_create_byoe_leased(const char *path, const char *password,
+    const uint8_t entropy[static XSL_WALLET_ENTROPY_BYTES],
+    char phrase[static XSL_BIP39_PHRASE_MAX], XslWalletReceive *receive, const XslWalletLock *lease)
+{
+    XslWalletReceive first = {0};
+    XslWalletCreateResult status = xsl_wallet_create_leased(path, entropy,
+        XSL_WALLET_ENTROPY_BYTES, 1, password, phrase, first.address, lease);
+    if (status == XSL_WALLET_CREATE_OK) *receive = first;
+    return status;
+}
+
 XslWalletViewResult scruple_gui_wallet_open(const char *path, const char *password,
     XslWalletReceive *receive, int *encrypted)
 {

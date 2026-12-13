@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "wallet_entropy.h"
 
 #include "blake3.h"
@@ -43,7 +44,7 @@ static void wipe(void *p, size_t n)
 static XslWalletEntropyStatus mix_rng(blake3_hasher *h, int separator)
 {
     uint8_t random_bytes[32];
-    int fd = open("/dev/urandom", O_RDONLY);
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return XSL_WALLET_ENTROPY_RANDOM_FAILURE;
     size_t got = 0;
     while (got < sizeof random_bytes) {
@@ -71,34 +72,41 @@ static XslWalletEntropyStatus normalized_symbols(const char *input, int coins,
     blake3_hasher_init(&h);
     blake3_hasher_update(&h, coins ? "scruple-byoe-coins-v1" : "scruple-byoe-dice-v1",
                          coins ? 21 : 20);
+    XslWalletEntropyStatus status = XSL_WALLET_ENTROPY_INVALID;
     size_t count = 0;
     const unsigned char *p = (const unsigned char *)input;
     while (*p) {
         uint32_t cp;
         int result = utf8_next(&p, &cp);
-        if (result < 0) return XSL_WALLET_ENTROPY_INVALID;
+        if (result < 0) goto done;
         if (unicode_space(cp)) continue;
         unsigned char normalized;
         if (coins) {
             if (cp == '0' || cp == 'T' || cp == 't') normalized = '0';
             else if (cp == '1' || cp == 'H' || cp == 'h') normalized = '1';
-            else return XSL_WALLET_ENTROPY_INVALID;
+            else goto done;
         } else {
-            if (cp < '1' || cp > '6') return XSL_WALLET_ENTROPY_INVALID;
+            if (cp < '1' || cp > '6') goto done;
             normalized = (unsigned char)cp;
         }
         blake3_hasher_update(&h, &normalized, 1);
         ++count;
     }
-    if (count == 0) return XSL_WALLET_ENTROPY_INVALID;
-    if (!mix && count < (coins ? 256u : 99u)) return XSL_WALLET_ENTROPY_TOO_SHORT;
+    if (count == 0) goto done;
+    if (!mix && count < (coins ? 256u : 99u)) {
+        status = XSL_WALLET_ENTROPY_TOO_SHORT;
+        goto done;
+    }
     if (mix) {
-        XslWalletEntropyStatus status = mix_rng(&h, 1);
-        if (status != XSL_WALLET_ENTROPY_OK) return status;
+        status = mix_rng(&h, 1);
+        if (status != XSL_WALLET_ENTROPY_OK) goto done;
     }
     blake3_hasher_finalize(&h, output, 32);
     if (count_out) *count_out = count;
-    return XSL_WALLET_ENTROPY_OK;
+    status = XSL_WALLET_ENTROPY_OK;
+done:
+    wipe(&h, sizeof h);
+    return status;
 }
 
 XslWalletEntropyStatus xsl_wallet_entropy_dice(const char *s, int mix, uint8_t out[static 32])
@@ -133,23 +141,19 @@ XslWalletEntropyStatus xsl_wallet_entropy_hex(const char *text, int mix, uint8_t
         if (hi<0||lo<0) { wipe(decoded,sizeof decoded); return XSL_WALLET_ENTROPY_INVALID; }
         decoded[i]=(uint8_t)((hi<<4)|lo);
     }
-    if (!mix) memcpy(out,decoded,32);
+    XslWalletEntropyStatus status = XSL_WALLET_ENTROPY_OK;
+    if (!mix) memcpy(out, decoded, sizeof decoded);
     else {
-        blake3_hasher h; blake3_hasher_init(&h);
-        blake3_hasher_update(&h,"scruple-byoe-hex-v1",19);
-        blake3_hasher_update(&h,decoded,32);
-        uint8_t random_bytes[32];
-        int fd=open("/dev/urandom",O_RDONLY);
-        if(fd<0){wipe(decoded,sizeof decoded);return XSL_WALLET_ENTROPY_RANDOM_FAILURE;}
-        size_t got=0;
-        while(got<sizeof random_bytes){ssize_t nr=read(fd,random_bytes+got,sizeof random_bytes-got);if(nr<0&&errno==EINTR)continue;if(nr<=0){close(fd);wipe(decoded,sizeof decoded);wipe(random_bytes,sizeof random_bytes);return XSL_WALLET_ENTROPY_RANDOM_FAILURE;}got+=(size_t)nr;}
-        close(fd);
-        blake3_hasher_update(&h,random_bytes,sizeof random_bytes);
-        blake3_hasher_finalize(&h,out,32);
-        wipe(random_bytes,sizeof random_bytes);
+        blake3_hasher h;
+        blake3_hasher_init(&h);
+        blake3_hasher_update(&h, "scruple-byoe-hex-v1", 19);
+        blake3_hasher_update(&h, decoded, sizeof decoded);
+        status = mix_rng(&h, 0);
+        if (status == XSL_WALLET_ENTROPY_OK) blake3_hasher_finalize(&h, out, 32);
+        wipe(&h, sizeof h);
     }
-    wipe(decoded,sizeof decoded);
-    return XSL_WALLET_ENTROPY_OK;
+    wipe(decoded, sizeof decoded);
+    return status;
 }
 
 XslWalletEntropyStatus xsl_wallet_entropy_text(const char *text, int mix, uint8_t out[static 32])
@@ -166,12 +170,13 @@ XslWalletEntropyStatus xsl_wallet_entropy_text(const char *text, int mix, uint8_
         blake3_hasher_update(&h,le,sizeof le);
         blake3_hasher_update(&h,text,n);
         XslWalletEntropyStatus status=mix_rng(&h,0);
-        if (status!=XSL_WALLET_ENTROPY_OK) return status;
+        if (status != XSL_WALLET_ENTROPY_OK) { wipe(&h, sizeof h); return status; }
     } else {
         blake3_hasher_update(&h,"scruple-byoe-text-v1",20);
         blake3_hasher_update(&h,text,n);
     }
     blake3_hasher_finalize(&h,out,32);
+    wipe(&h, sizeof h);
     return XSL_WALLET_ENTROPY_OK;
 }
 
