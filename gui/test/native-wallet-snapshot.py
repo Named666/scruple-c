@@ -146,13 +146,15 @@ with TemporaryDirectory(prefix="scruple-desktop-coins-") as temp:
             seen.append(method)
             if method == "info":
                 reorg = (mode == "coins-stale" and len(seen) == 3
-                         or mode == "coins-freeze-reorg" and len(seen) == 6)
+                         or mode in ("coins-freeze-reorg", "coins-selected-reorg") and len(seen) == 6)
                 tip = "2" if reorg else "1"
                 data = {"height": 4, "tip_hash": tip * 64, "network": "devnet"}
             else:
                 assert method == "utxos" and len(req["params"]["addr_hashes"]) == 1
                 data = [row(3, 2, 1), row(4, 0, 0, mature=False), row(3, 1, 1), row(1, 9, 0),
                         row(3, 2, 0), row(3, 2, 0)]
+                if mode.startswith("coins-selected"):
+                    data.append(row(2, 0, 0, amount=100000))
                 if mode == "coins-conflict":
                     data.append(row(3, 2, 0, amount=8000))
                 if mode != "coins-foreign":
@@ -164,7 +166,8 @@ with TemporaryDirectory(prefix="scruple-desktop-coins-") as temp:
             self.end_headers()
             self.wfile.write(body)
 
-    for mode in ("coins-classify", "coins-stale", "coins-conflict", "coins-foreign", "coins-freeze-reorg"):
+    for mode in ("coins-classify", "coins-stale", "coins-conflict", "coins-foreign", "coins-freeze-reorg",
+                 "coins-selected", "coins-selected-reorg"):
         seen.clear()
         with HTTPServer(("127.0.0.1", 0), CoinFixture) as server:
             worker = Thread(target=server.serve_forever, daemon=True)
@@ -178,7 +181,9 @@ with TemporaryDirectory(prefix="scruple-desktop-coins-") as temp:
         if mode in ("coins-conflict", "coins-foreign"):
             assert seen == ["info", "utxos"]
         else:
-            assert seen == ["info", "utxos", "info"] * (2 if mode == "coins-freeze-reorg" else 1)
+            passes = 5 if mode == "coins-selected" else 2 if mode.endswith("-reorg") else 1
+            assert seen == ["info", "utxos", "info"] * passes
         assert wallet.read_bytes() == before
 print("Coin rows match Rust ordering and spendability; stale tips and inconsistent duplicates are rejected.")
 print("Freeze refuses a same-height reorg immediately before writing, leaving the wallet unchanged.")
+print("Selected quotes exclude unselected coins, reject non-spendable inputs and refuse a same-height reorg.")

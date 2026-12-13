@@ -17,6 +17,15 @@
 static const char *fixture_pass(void *unused) { (void)unused; return PASS; }
 static const char *wrong_pass(void *unused) { (void)unused; return "wrong"; }
 
+static XslUtxo coin_witness(const XslWalletCoinRow *row)
+{
+    XslUtxo result = {.point = row->point, .coinbase = row->coinbase,
+        .output = {.amount = row->amount, .address_version = row->address_version}};
+    memcpy(result.output.address_hash, row->address_hash, sizeof row->address_hash);
+    memcpy(result.output.creating_txid, row->creating_txid, sizeof row->creating_txid);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     assert(argc >= 3 && argc <= 7);
@@ -71,6 +80,37 @@ int main(int argc, char **argv)
         XslRpcClient rpc = {argv[3], argv[4], 2000};
         XslWalletCoinPage page;
         XslWalletBalanceResult r = scruple_gui_wallet_coins(argv[2], NULL, &rpc, &page);
+        if (!strcmp(argv[1], "coins-selected") || !strcmp(argv[1], "coins-selected-reorg")) {
+            assert(r == XSL_WALLET_BALANCE_OK && page.count == 6 && page.rows[3].selectable &&
+                   page.rows[4].selectable && page.rows[5].selectable);
+            XslUtxo selected[3] = {coin_witness(&page.rows[3]), coin_witness(&page.rows[5]),
+                                  coin_witness(&page.rows[5])};
+            XslReviewedCoins reviewed = {.coins = selected, .count = 3, .height = page.height, .tip_hash = page.tip};
+            XslHash recipient_hash = {0x71};
+            char recipient[XSL_ADDRESS_TEXT_MAX];
+            assert(xsl_address_format_bech32m(XSL_DEVNET, 1, recipient_hash, recipient, sizeof recipient));
+            XslWalletPreview q;
+            XslPreviewStatus status = xsl_wallet_preview_selected_private(argv[2], NULL, NULL, &rpc,
+                XSL_DEVNET, recipient, NULL, 1, 0, &reviewed, &q);
+            if (!strcmp(argv[1], "coins-selected-reorg")) {
+                assert(status == XSL_PREVIEW_CHAIN && !q.quote.inputs && !q.height);
+                return 0;
+            }
+            assert(status == XSL_PREVIEW_OK && q.quote.inputs == 2 && q.quote.outputs == 1 &&
+                   q.quote.send + q.quote.fee == UINT64_C(14000));
+            assert(q.selected[0].point.height == 1 && q.selected[1].point.height == 3 &&
+                   q.selected[1].point.tx_index == 1);
+            reviewed.count = XSL_REVIEWED_COIN_MAX + 1;
+            assert(xsl_wallet_preview_selected_private(argv[2], NULL, NULL, &rpc, XSL_DEVNET,
+                recipient, NULL, 1, 0, &reviewed, &q) == XSL_PREVIEW_INVALID);
+            reviewed.count = 2;
+            for (size_t j = 0; j < 3; ++j) {
+                selected[1] = coin_witness(&page.rows[j]); /* immature, frozen, reserved */
+                assert(xsl_wallet_preview_selected_private(argv[2], NULL, NULL, &rpc, XSL_DEVNET,
+                    recipient, NULL, 1, 0, &reviewed, &q) == XSL_PREVIEW_QUOTE && !q.quote.inputs);
+            }
+            return 0;
+        }
         if (!strcmp(argv[1], "coins-freeze-reorg")) {
             assert(r == XSL_WALLET_BALANCE_OK && page.count == 5);
             XslWalletLock lock;
@@ -286,6 +326,50 @@ int main(int argc, char **argv)
         assert(scruple_gui_wallet_payment_preview(argv[2], PASS, &rpc, to, NULL, &q) == XSL_PREVIEW_OK);
         assert(q.quote.send == UINT64_C(99999696) && q.quote.fee == 304 && q.quote.bytes == 304);
         assert(q.quote.change == 0 && q.quote.inputs == 1 && q.quote.outputs == 1);
+        return 0;
+    } else if (!strcmp(argv[1], "desktop-selected-preview")) {
+        assert(argc == 5);
+        XslRpcClient rpc = {argv[3], argv[4], 2500};
+        XslWalletCoinPage page;
+        assert(scruple_gui_wallet_coins(argv[2], PASS, &rpc, &page) == XSL_WALLET_BALANCE_OK);
+        assert(page.count == 1 && page.rows[0].selectable);
+        const XslWalletCoinRow *row = page.rows;
+        XslUtxo selected[2] = {coin_witness(row)};
+        selected[1] = selected[0];
+        XslReviewedCoins reviewed = {.coins = selected, .count = 2, .height = page.height, .tip_hash = page.tip};
+        XslHash recipient_hash = {0x71};
+        char recipient[XSL_ADDRESS_TEXT_MAX];
+        assert(xsl_address_format_bech32m(XSL_DEVNET, 1, recipient_hash, recipient, sizeof recipient));
+        XslWalletPreview q;
+        uint64_t amount = UINT64_C(10000000);
+        assert(xsl_wallet_preview_selected_private(argv[2], fixture_pass, NULL, &rpc, XSL_DEVNET,
+            recipient, &amount, 1, 0, &reviewed, &q) == XSL_PREVIEW_OK);
+        assert(q.quote.inputs == 1 && q.quote.outputs == 2 && q.quote.fee == 341 &&
+               q.quote.change == UINT64_C(89999659) && q.quote.bytes == 341);
+        assert(!memcmp(q.selected[0].output.creating_txid, row->creating_txid, sizeof row->creating_txid));
+        assert(xsl_wallet_preview_selected_private(argv[2], fixture_pass, NULL, &rpc, XSL_DEVNET,
+            recipient, NULL, 1, 0, &reviewed, &q) == XSL_PREVIEW_OK);
+        assert(q.quote.inputs == 1 && q.quote.outputs == 1 && q.quote.fee == 304 &&
+               q.quote.send == UINT64_C(99999696) && q.quote.bytes == 304);
+        selected[1].output.creating_txid[0] ^= 1;
+        assert(xsl_wallet_preview_selected_private(argv[2], fixture_pass, NULL, &rpc, XSL_DEVNET,
+            recipient, &amount, 1, 0, &reviewed, &q) == XSL_PREVIEW_QUOTE);
+        assert(!q.quote.inputs);
+        reviewed.count = 1;
+        --reviewed.height;
+        assert(xsl_wallet_preview_selected_private(argv[2], fixture_pass, NULL, &rpc, XSL_DEVNET,
+            recipient, &amount, 1, 0, &reviewed, &q) == XSL_PREVIEW_CHAIN);
+        ++reviewed.height;
+        XslWalletLock lock;
+        assert(xsl_wallet_lock_acquire(argv[2], &lock) == XSL_WALLET_LOCK_OK);
+        assert(xsl_wallet_freeze_leased(argv[2], fixture_pass, NULL, &rpc, &lock,
+            page.tip, page.height, row, 1) == XSL_COIN_FREEZE_OK);
+        assert(xsl_wallet_preview_selected_private(argv[2], fixture_pass, NULL, &rpc, XSL_DEVNET,
+            recipient, &amount, 1, 0, &reviewed, &q) == XSL_PREVIEW_QUOTE);
+        page.rows[0].frozen = 1;
+        assert(xsl_wallet_freeze_leased(argv[2], fixture_pass, NULL, &rpc, &lock,
+            page.tip, page.height, row, 0) == XSL_COIN_FREEZE_OK);
+        xsl_wallet_lock_release(&lock);
         return 0;
     } else if (!strcmp(argv[1], "desktop-coin-label")) {
         assert(argc == 5);
