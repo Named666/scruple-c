@@ -1072,7 +1072,7 @@ static void exercise_byoe(Test *test)
 }
 
 typedef enum { READ_COINS, CANCEL_FREEZE, WRONG_FREEZE, FREEZE_COIN, UNFREEZE_COIN,
-               CANCEL_LABEL, SAVE_LABEL, REMOVE_LABEL, READ_EMPTY_LABEL, QUOTE_COINS, SWEEP_COINS, REVIEW_CANCEL_COINS } CoinAction;
+               CANCEL_LABEL, SAVE_LABEL, REMOVE_LABEL, READ_EMPTY_LABEL, QUOTE_COINS, SWEEP_COINS, REVIEW_CANCEL_COINS, REVIEW_SWEEP_COINS } CoinAction;
 
 static const char coin_label_fixture[] = "Devnet 備考";
 
@@ -1083,13 +1083,19 @@ typedef struct {
     gboolean prompted, displayed, reviewed, result;
 } CoinsFixture;
 
+static gboolean is_coin_review(CoinAction action)
+{
+    return action == REVIEW_CANCEL_COINS || action == REVIEW_SWEEP_COINS;
+}
+
 static gboolean drive_coins(gpointer data)
 {
     CoinsFixture *f = data;
     const gboolean label_action = f->action >= CANCEL_LABEL && f->action <= REMOVE_LABEL;
     const gboolean cancelled = f->action == CANCEL_FREEZE || f->action == CANCEL_LABEL;
     const gboolean preview = f->action == QUOTE_COINS || f->action == SWEEP_COINS;
-    const gboolean review = f->action == REVIEW_CANCEL_COINS;
+    const gboolean sweep_review = f->action == REVIEW_SWEEP_COINS;
+    const gboolean review = is_coin_review(f->action);
     GtkDialog *d = dialog_named("Read wallet coins");
     if (d && !f->prompted) {
         GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
@@ -1163,12 +1169,12 @@ static gboolean drive_coins(gpointer data)
             GtkWidget *max = find_type(GTK_WIDGET(d), GTK_TYPE_CHECK_BUTTON, NULL);
             g_assert_nonnull(recipient);
             g_assert_nonnull(amount);
-            if (review) g_assert_null(max);  /* Fixed amount only. */
-            else g_assert_nonnull(max);
+            g_assert_nonnull(max);
             g_assert_nonnull(label_prefix(GTK_WIDGET(d), "1 selected inputs at local height"));
             gtk_entry_set_text(GTK_ENTRY(recipient), f->recipient);
             gtk_entry_set_text(GTK_ENTRY(amount), "0.1");
-            if (max) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(max), f->action == SWEEP_COINS);
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(max), f->action == SWEEP_COINS || sweep_review);
+            g_assert_cmpint(gtk_widget_get_sensitive(amount), ==, f->action != SWEEP_COINS && !sweep_review);
             GtkWidget *fee = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Fee rate (grains per byte)");
             g_assert_nonnull(fee);
             if (f->action == SWEEP_COINS) {
@@ -1213,7 +1219,14 @@ static gboolean drive_coins(gpointer data)
             const char *quote = label_prefix(GTK_WIDGET(d), "Private devnet only");
             g_assert_nonnull(quote);
             g_assert_nonnull(strstr(quote, "Target fee rate: 7 gr/B"));
-            g_assert_nonnull(strstr(quote, "Fee: 0.00002387 XSL (2387 grains)"));
+            if (sweep_review) {
+                g_assert_nonnull(strstr(quote, "Send Max: one recipient"));
+                g_assert_nonnull(strstr(quote, "Fee: 0.00002128 XSL (2128 grains)"));
+                g_assert_nonnull(strstr(quote, "1 inputs, 1 outputs, 304 bytes"));
+                g_assert_nonnull(strstr(quote, "Change: 0.00000000 XSL"));
+            } else {
+                g_assert_nonnull(strstr(quote, "Fee: 0.00002387 XSL (2387 grains)"));
+            }
             GtkWidget *submit = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_ACCEPT);
             g_assert_false(gtk_widget_get_sensitive(submit));
             f->result = TRUE;
@@ -1267,7 +1280,7 @@ static void exercise_coin_action(Test *test, unsigned rows, const char *state, c
     g_assert_cmpint(f.reviewed, ==, action != READ_COINS && action != READ_EMPTY_LABEL);
     gboolean saved = action == FREEZE_COIN || action == UNFREEZE_COIN || action == SAVE_LABEL || action == REMOVE_LABEL;
     g_assert_cmpint(f.result, ==, saved || action == WRONG_FREEZE || action == QUOTE_COINS ||
-                    action == SWEEP_COINS || action == REVIEW_CANCEL_COINS);
+                    action == SWEEP_COINS || is_coin_review(action));
     if (saved)
         g_assert_true(a != b || memcmp(before, after, a));
     else {
@@ -1343,6 +1356,7 @@ static gboolean exercise(gpointer data)
         exercise_coin_action(test, 1, "Spendable", "2", QUOTE_COINS);
         exercise_coin_action(test, 1, "Spendable", "2", SWEEP_COINS);
         exercise_coin_action(test, 1, "Spendable", "2", REVIEW_CANCEL_COINS);
+        exercise_coin_action(test, 1, "Spendable", "2", REVIEW_SWEEP_COINS);
         exercise_coins(test, 1, "Spendable", "2");
         GError *error = NULL;
         g_assert_true(g_file_get_contents(test->path, &test->original, &test->original_size, &error));

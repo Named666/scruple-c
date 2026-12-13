@@ -773,7 +773,12 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         } else op->preview_status = scruple_gui_wallet_payment_preview(op->path, pass, &wallet_rpc,
             op->recipient, op->amount, op->fee_rate, &op->preview);
     } else if (op->action == PAYMENT_REVIEW) {
-        if (op->preview_count) {
+        if (!op->amount) {
+            const XslReviewedCoins reviewed = {op->preview_coins, op->preview_count,
+                                               op->coin_height, op->coin_tip};
+            op->send_status = scruple_gui_wallet_sweep_review(op->path, pass, &wallet_rpc,
+                op->recipient, op->fee_rate, op->preview_count ? &reviewed : NULL, &op->review, &op->review_info);
+        } else if (op->preview_count) {
             const XslReviewedCoins reviewed = {op->preview_coins, op->preview_count,
                                                 op->coin_height, op->coin_tip};
             op->send_status = scruple_gui_wallet_selected_review(op->path, pass, &wallet_rpc,
@@ -1146,13 +1151,14 @@ static void show_review(GtkWindow *parent, WalletScan *op)
     uint64_t total = q->send + q->fee;
     char *detail = g_strdup_printf(
         "Private devnet only. This cannot spend mainnet funds.\n"
-        "Verify the full recipient before signing:\n%s\n\n"
+        "%sVerify the full recipient before signing:\n%s\n\n"
         "Amount: %" PRIu64 ".%08" PRIu64 " XSL\n"
         "Fee: %" PRIu64 ".%08" PRIu64 " XSL (%" PRIu64 " grains)\n"
         "Change: %" PRIu64 ".%08" PRIu64 " XSL\n"
         "Total debited: %" PRIu64 ".%08" PRIu64 " XSL\n"
         "%zu inputs, %zu outputs, %zu bytes · height %" PRIu64 ".\n"
         "Target fee rate: %" PRIu64 " gr/B. This quote expires two minutes after preparation.%s",
+        op->amount ? "" : "Send Max: one recipient receives the reviewed inputs minus the fee. No change returns.\n",
         info->recipient, q->send / unit, q->send % unit, q->fee / unit, q->fee % unit, q->fee,
         q->change / unit, q->change % unit, total / unit, total % unit,
         q->inputs, q->outputs, q->bytes, info->height, op->fee_rate,
@@ -1741,6 +1747,11 @@ static gboolean parse_fee_rate(const char *s, uint64_t *rate)
     return TRUE;
 }
 
+static void sweep_toggled(GtkToggleButton *toggle, GtkWidget *amount)
+{
+    gtk_widget_set_sensitive(amount, !gtk_toggle_button_get_active(toggle));
+}
+
 static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *snapshot,
                          const XslUtxo *coins, size_t count)
 {
@@ -1778,8 +1789,10 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
     GCancellable *fee_request = start_fee_presets(box, fee);
     GtkWidget *fee_error = gtk_label_new("");
     gtk_box_pack_start(GTK_BOX(box), fee_error, FALSE, FALSE, 4);
-    GtkWidget *max = review ? NULL : gtk_check_button_new_with_label("Estimate Send Max instead of the entered amount");
-    if (max) gtk_box_pack_start(GTK_BOX(box), max, FALSE, FALSE, 4);
+    GtkWidget *max = gtk_check_button_new_with_label(review ?
+        "Review Send Max on private devnet" : "Estimate Send Max instead of the entered amount");
+    gtk_box_pack_start(GTK_BOX(box), max, FALSE, FALSE, 4);
+    g_signal_connect(max, "toggled", G_CALLBACK(sweep_toggled), amount);
     GtkWidget *password = secret_input(box, "Wallet passphrase (blank if unencrypted)");
     g_object_ref(password);
     gtk_widget_show_all(d);
@@ -1800,7 +1813,7 @@ static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *s
         *op = (WalletScan){.path = path, .password = g_strdup(gtk_entry_get_text(GTK_ENTRY(password))),
             .session = (review || snapshot) ? session_ref(selected_wallet(parent)) : NULL,
             .action = review ? PAYMENT_REVIEW : PAYMENT_PREVIEW, .recipient = g_strdup(gtk_entry_get_text(GTK_ENTRY(recipient))),
-            .amount = max && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(max)) ? NULL :
+            .amount = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(max)) ? NULL :
                        g_strdup(gtk_entry_get_text(GTK_ENTRY(amount))), .fee_rate = fee_rate};
         if (snapshot) {
             op->preview_count = count;
