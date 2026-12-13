@@ -496,6 +496,7 @@ static int send_devnet(int argc, char **argv)
     case XSL_DEVNET_SEND_COIN: fputs("error: no matching mature coin with that txid and exact amount plus fee\n", stderr); break;
     case XSL_DEVNET_SEND_SIGN: fputs("error: transaction signing or policy check failed\n", stderr); break;
     case XSL_DEVNET_SEND_CHANGE:
+    case XSL_DEVNET_SEND_REVIEW_CHANGED:
     case XSL_DEVNET_SEND_FEE_LIMIT: fputs("error: invalid payment plan\n", stderr); break;
     case XSL_DEVNET_SEND_FROZEN: fputs("error: coin is frozen\n", stderr); break;
     case XSL_DEVNET_SEND_RESERVED: fputs("error: coin is already reserved\n", stderr); break;
@@ -560,6 +561,7 @@ static int pay_devnet(int argc, char **argv)
     case XSL_DEVNET_SEND_FROZEN:
     case XSL_DEVNET_SEND_RESERVED: fputs("error: selected coin is frozen or reserved\n", stderr); break;
     case XSL_DEVNET_SEND_CHANGE: fputs("error: unable to safely allocate change\n", stderr); break;
+    case XSL_DEVNET_SEND_REVIEW_CHANGED:
     case XSL_DEVNET_SEND_FEE_LIMIT:
         fprintf(stderr, "error: quoted fee (%" PRIu64 " grains) exceeds the maximum fee\n", quote.fee);
         break;

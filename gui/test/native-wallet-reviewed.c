@@ -1,0 +1,44 @@
+/* Private devnet fixture. No UI or CLI entry point can submit this test. */
+#include "wallet_send_devnet.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *password(void *unused)
+{
+    (void)unused;
+    return "native-wallet-fixture-only";
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 5);
+    XslRpcClient rpc = {argv[2], argv[3], 3000};
+    uint8_t hash[32] = {0x71};
+    char to[XSL_ADDRESS_TEXT_MAX];
+    assert(xsl_address_format_bech32m(XSL_DEVNET, 1, hash, to, sizeof to));
+    XslDevnetPayment order = {to, UINT64_C(10000000), 1, 500};
+    XslDevnetReview *review;
+    XslDevnetReviewInfo info;
+    assert(xsl_wallet_review_devnet(argv[1], password, NULL, &rpc, &order, &review, &info)
+           == XSL_DEVNET_SEND_OK);
+    assert(!strcmp(info.recipient, to) && info.quote.send == order.amount && info.quote.fee == 341);
+    assert(info.quote.change == UINT64_C(89999659) && info.quote.inputs == 1 && info.quote.outputs == 2);
+    puts("review-ready");
+    fflush(stdout);
+    assert(getchar() == '\n');
+    XslDevnetSendReceipt receipt, again;
+    XslDevnetSendStatus status = xsl_wallet_confirm_devnet(review, password, NULL, &receipt);
+    if (!strcmp(argv[4], "changed")) {
+        assert(status == XSL_DEVNET_SEND_REVIEW_CHANGED && !receipt.txid[0]);
+    } else {
+        assert(!strcmp(argv[4], "sent") && status == XSL_DEVNET_SEND_OK);
+        assert(receipt.rpc == XSL_RPC_CALL_OK && strlen(receipt.txid) == 64);
+        puts(receipt.txid);
+    }
+    assert(xsl_wallet_confirm_devnet(review, password, NULL, &again) == XSL_DEVNET_SEND_REVIEW_CHANGED);
+    assert(!again.txid[0]);
+    xsl_wallet_review_free(review);
+    return 0;
+}

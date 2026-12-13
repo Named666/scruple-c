@@ -93,6 +93,11 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
     if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             gui/test/native-wallet.c src/rpc_json.c src/rpc_client.c "$@" -o "$stage/native-wallet-test"
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Ivendor/blake3 -I"$SQISIGN_INCLUDE_DIR" \
+            -DENABLE_SIGN -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF \
+            gui/test/native-wallet-reviewed.c src/wallet_send_devnet.c src/wallet_pending.c \
+            src/wallet_tx.c src/sqi_verify_ref.c src/rpc_json.c src/rpc_client.c "$@" \
+            -o "$stage/native-wallet-reviewed-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
@@ -127,6 +132,6 @@ if [ -f "$stage/native-ipc-test" ]; then
     mv "$stage/native-ipc-test" "$stage/native-devnet-test" "$out/"
 fi
 if [ -f "$stage/native-wallet-test" ]; then
-    mv "$stage/native-wallet-test" "$stage/native-wallet-dialog-test" "$out/"
+    mv "$stage/native-wallet-test" "$stage/native-wallet-dialog-test" "$stage/native-wallet-reviewed-test" "$out/"
 fi
 printf 'Built %s/%s\n' "$out" "$binary"

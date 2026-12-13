@@ -61,3 +61,7 @@ if [ "$desktop" = 1 ]; then
     build/gui-native/scruple-c-gui-smoke "$PWD/build/gui-native/assets" "127.0.0.1:$port" \
         "$temp/node/.cookie" "$PWD/gui/test/native-smoke.js"
 fi
+if [ "${SCRUPLE_GUI_TEST_RESCAN:-0}" = 1 ] && [ -n "${SCRUPLE_GUI_TEST_MINER:-}" ]; then
+    python3 gui/test/native-wallet-reviewed.py build/gui-native/native-wallet-reviewed-test \
+        "$temp/synthetic-wallet.json" "127.0.0.1:$port" "$temp/node/.cookie" "$SCRUPLE_GUI_TEST_MINER"
+fi
