@@ -156,12 +156,12 @@ int main(int argc, char **argv)
         return nob_cmd_run(&cmd) ? 0 : 1;
     }
     const char *sources[] = {
-        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/mempool.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c", "src/wallet_hd.c", "src/address.c", "src/wallet_entropy.c", "src/wallet_file.c", "src/wallet_quote.c",
+        "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/mempool.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c", "src/wallet_hd.c", "src/address.c", "src/wallet_entropy.c", "src/wallet_file.c", "src/wallet_quote.c", "src/wallet_rbf_quote.c",
         "src/pool_work.c", "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
-        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/mempool.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o", "build/wallet_hd.o", "build/address.o", "build/wallet_entropy.o", "build/wallet_file.o", "build/wallet_quote.o",
+        "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/mempool.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o", "build/wallet_hd.o", "build/address.o", "build/wallet_entropy.o", "build/wallet_file.o", "build/wallet_quote.o", "build/wallet_rbf_quote.o",
         "build/pool_work.o", "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
@@ -460,5 +460,12 @@ int main(int argc, char **argv)
                    "src/rpc_json.c", "build/libscruple.a", "-o", "build/pool-session-test");
     if (!nob_cmd_run(&cmd)) return 1;
     nob_cmd_append(&cmd, "build/pool-session-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic", "-Wall",
+                   "-Wextra", "-Werror", "-Isrc");
+    if (sanitize) nob_cmd_append(&cmd, "-fsanitize=address,undefined");
+    nob_cmd_append(&cmd, "tests/wallet_rbf/quote.c", "build/libscruple.a", "-o", "build/wallet-rbf-quote-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, "build/wallet-rbf-quote-test");
     return nob_cmd_run(&cmd) ? 0 : 1;
 }

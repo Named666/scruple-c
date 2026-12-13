@@ -258,6 +258,40 @@ XslWireStatus xsl_tx_bump_inspect(const uint8_t *data, size_t len, XslTxBumpWire
     return r.error;
 }
 
+size_t xsl_tx_bump_encode(const uint8_t *tx, size_t tx_len, const XslRbfShrinkProof *proofs,
+                          size_t count, uint8_t *out, size_t cap)
+{
+    uint8_t number[XSL_VARINT_MAX];
+    if (!tx || !out || !tx_len || count > XSL_MAX_RBF_SHRINK_PROOFS || (count && !proofs))
+        return 0;
+    const size_t prefix = xsl_varint_encode(count, number);
+    XslTxWire tx_wire;
+    if (tx_len > cap || prefix > cap - tx_len || xsl_tx_inspect(tx, tx_len, &tx_wire) != XSL_WIRE_OK)
+        return 0;
+    size_t total = tx_len + prefix;
+    for (size_t i = 0; i < count; ++i) {
+        const XslRbfShrinkProof *proof = &proofs[i];
+        if (!proof->auth || !proof->auth_len || sizeof proof->old_txid > cap - total)
+            return 0;
+        total += sizeof proof->old_txid;
+        if (proof->auth_len > cap - total) return 0;
+        Reader reader = {proof->auth, proof->auth_len, 0, XSL_WIRE_OK};
+        read_auth(&reader, NULL);
+        if (finish(&reader) != XSL_WIRE_OK) return 0;
+        total += proof->auth_len;
+    }
+    memcpy(out, tx, tx_len);
+    memcpy(out + tx_len, number, prefix);
+    size_t pos = tx_len + prefix;
+    for (size_t i = 0; i < count; ++i) {
+        memcpy(out + pos, proofs[i].old_txid, sizeof proofs[i].old_txid);
+        pos += sizeof proofs[i].old_txid;
+        memcpy(out + pos, proofs[i].auth, proofs[i].auth_len);
+        pos += proofs[i].auth_len;
+    }
+    return total;
+}
+
 XslWireStatus xsl_dsproof_inspect(const uint8_t *data, size_t len, XslDsProofWire *out)
 {
     Reader r = {data, len, 0, XSL_WIRE_OK};

@@ -297,8 +297,13 @@ static XslWireStatus run(const char *mode, char *value)
         XslTxBumpWire bump;
         s = xsl_tx_bump_inspect(data, len, &bump);
         if (s == XSL_WIRE_OK) {
+            uint8_t *encoded = malloc(len);
+            if (!encoded) return XSL_WIRE_BOUNDS;
+            size_t size = xsl_tx_bump_encode(data, bump.tx_len, bump.proofs, bump.proof_count, encoded, len);
+            int same = size == len && !memcmp(data, encoded, len);
+            free(encoded);
             XslTxIds txids;
-            if (xsl_tx_ids(data, bump.tx_len, &txids) != XSL_WIRE_OK) return XSL_WIRE_BOUNDS;
+            if (!same || xsl_tx_ids(data, bump.tx_len, &txids) != XSL_WIRE_OK) return XSL_WIRE_BOUNDS;
             printf("%zu %zu ", bump.tx_len, bump.proof_count);
             hex(txids.txid, sizeof txids.txid);
             for (size_t i = 0; i < bump.proof_count; ++i) {

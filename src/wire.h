@@ -67,6 +67,11 @@ XslWireStatus xsl_tx_inspect(const uint8_t *data, size_t len, XslTxWire *out);
 /* Layout only; callers must enforce envelope byte limits, ownership signatures,
  * conflicts, replacement policy and fee checks before using a bump. */
 XslWireStatus xsl_tx_bump_inspect(const uint8_t *data, size_t len, XslTxBumpWire *out);
+/* Encode already prepared transaction and authorizations with canonical wire
+ * checks only. Input spans must not overlap out. Returns 0 and does not
+ * modify out on invalid input or insufficient capacity. No signing or I/O. */
+size_t xsl_tx_bump_encode(const uint8_t *tx, size_t tx_len, const XslRbfShrinkProof *,
+                          size_t proof_count, uint8_t *out, size_t cap);
 typedef struct {
     XslOutPoint point;
     uint8_t original_id[32];
