@@ -30,7 +30,8 @@ This starts a new genesis-only devnet with a fresh private data directory,
 no peer listener, no DNS seeds, and an automatically allocated loopback RPC
 port. Closing the app stops and reaps only its own daemon. The terminal
 reports the temporary directory so you can inspect its log. This default build does not include the optional wallet toolbar. Managed
-devnet never starts mining or joins a public network.
+devnet never starts mining automatically or joins a public network. See the
+[optional single-block devnet mining control](MINING-DEVNET.md).
 
 You can also connect to a separately managed node. For a C node built with
 the project's normal node dependencies:

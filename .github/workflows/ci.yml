@@ -162,7 +162,11 @@ jobs:
           export SQISIGN_INCLUDE_DIR="$PWD/sqisign-ref/include"
           export SQISIGN_LIBRARY="$PWD/sqisign-ref/build/src/libsqisign_p324_3.so"
           export LD_LIBRARY_PATH="$PWD/sqisign-ref/build/src"
-          SCRUPLE_GUI_WALLET=1 WALLET_LIBARGON2=1 SCRUPLE_GUI_SMOKE_BUILD=1 ./nob gui-native
+          rx_header=$(find upstream/target/release/build -path '*/out/include/randomx.h' -print -quit)
+          test -n "$rx_header"
+          rx_dir=$(dirname "$(dirname "$rx_header")")
+          export RANDOMX_INCLUDE_DIR="$PWD/$rx_dir/include" RANDOMX_LIBRARY="$PWD/$rx_dir/lib/librandomx.a"
+          SCRUPLE_GUI_WALLET=1 WALLET_LIBARGON2=1 SCRUPLE_GUI_SMOKE_BUILD=1 SCRUPLE_GUI_SOLO=1 ./nob gui-native
           export SCRUPLE_GUI_TEST_RESCAN=1
           export SCRUPLE_GUI_TEST_MINER="$PWD/upstream/target/release/scruple"
           python3 gui/test/native-wallet-interop.py build/gui-native/native-wallet-test upstream/target/release/scruple
@@ -175,6 +179,8 @@ jobs:
             build/gui-native/native-wallet-dialog-test
           TMPDIR="$scratch" xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
             build/gui-native/native-wallet-dialog-test "$PWD/build/scruple-c-node" "$SCRUPLE_GUI_TEST_MINER"
+          TMPDIR="$scratch" xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
+            build/gui-native/native-solo-dialog-test "$PWD/build/scruple-c-node"
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" python3 gui/test/native-staged-smoke.py
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh build/scruple-c-node --desktop
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh upstream/target/release/scruple --desktop
