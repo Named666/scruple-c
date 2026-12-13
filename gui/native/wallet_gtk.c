@@ -24,6 +24,7 @@ static const char wallet_bar_key[] = "scruple-native-wallet-bar";
 static const char wallet_selection_label[] = "scruple-wallet-selection-label";
 static const char wallet_actions_key[] = "scruple-selected-wallet-actions";
 static const char wallet_encryption_key[] = "scruple-wallet-encryption-action";
+static const char wallet_lock_action_key[] = "scruple-wallet-lock-action";
 static XslRpcClient wallet_rpc;
 static gboolean working;
 static char *devnet_wallet, *wallets_directory, *startup_wallet_file;
@@ -468,6 +469,8 @@ static void show_wallet_selection(GtkWindow *parent, WalletSession *session)
         gtk_widget_set_sensitive(g_ptr_array_index(actions, i), path != NULL);
     GtkWidget *encrypt = g_object_get_data(owner, wallet_encryption_key);
     gtk_widget_set_sensitive(encrypt, session && !session->encrypted);
+    GtkWidget *lock = g_object_get_data(owner, wallet_lock_action_key);
+    gtk_widget_set_sensitive(lock, session && session->encrypted);
 }
 
 /* Commit the new selection only after successful open or creation. The
@@ -486,6 +489,20 @@ static void close_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
     if (!working) select_wallet(parent, NULL, FALSE);
+}
+
+static void lock_selected_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    WalletSession *session = selected_wallet(parent);
+    if (working || !session || !session->encrypted) return;
+    char *name = g_filename_display_basename(session->path);
+    select_wallet(parent, NULL, FALSE);
+    char *description = g_strdup_printf("Locked wallet: %s", name);
+    GtkLabel *label = g_object_get_data(G_OBJECT(parent), wallet_selection_label);
+    gtk_label_set_text(label, description);
+    g_free(description);
+    g_free(name);
 }
 
 static void entropy_source(GtkComboBox *combo, GtkEntry *entry)
@@ -2157,6 +2174,11 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     g_object_set_data(G_OBJECT(window), wallet_encryption_key, encrypt);
     gtk_box_pack_start(GTK_BOX(selection), encrypt, FALSE, FALSE, 0);
     g_signal_connect(encrypt, "clicked", G_CALLBACK(encrypt_wallet), window);
+    GtkWidget *lock = gtk_button_new_with_mnemonic("_Lock wallet");
+    gtk_widget_set_name(lock, "wallet-lock-selected");
+    g_object_set_data(G_OBJECT(window), wallet_lock_action_key, lock);
+    gtk_box_pack_start(GTK_BOX(selection), lock, FALSE, FALSE, 0);
+    g_signal_connect(lock, "clicked", G_CALLBACK(lock_selected_wallet), window);
     g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
     g_object_set_data(G_OBJECT(window), wallet_selection_label, label);
     GPtrArray *actions = g_ptr_array_new();

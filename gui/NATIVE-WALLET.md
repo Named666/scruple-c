@@ -26,10 +26,12 @@ checks cancel, incorrect password and exact re-display in GTK.
 The selected file and its encryption status appear in the native toolbar.
 It holds a [Rust-compatible exclusive file lease](https://github.com/Named666/scruple-c/pull/123)
 while a wallet is selected. Close, switch, and shutdown release it
-after any outstanding work finishes. A failed or canceled switch leaves the
-previous selection and lease in place. This file lease is not the official
-GUI's application-level lock/unlock mode; C does not retain the passphrase
-or keep decrypted keys resident. The [discovered-wallet switcher](https://github.com/Named666/scruple-c/pull/125)
+after any outstanding work finishes. **Lock wallet** closes an encrypted
+wallet and releases its lease without rewriting the file. Reopen it through
+the switcher and enter its passphrase to unlock it. A failed or canceled
+switch leaves the previous selection and lease in place. Unlike the Rust
+desktop, the C toolbar asks again for operations that require decryption
+rather than keeping the wallet passphrase or decrypted keys resident. The [discovered-wallet switcher](https://github.com/Named666/scruple-c/pull/125)
 passed rendered encrypted and plaintext switching, cancel and lock release.
 
 The native Linux tests drive the real GTK dialogs under Xvfb and cover
@@ -39,7 +41,7 @@ randomness by default. The separate rendered WebKit smoke covers CrossWeb.
 [Startup selection](https://github.com/Named666/scruple-c/pull/148) accepts
 an explicit file or a named wallet. [Encrypt wallet](https://github.com/Named666/scruple-c/pull/147)
 upgrades a selected plaintext file without changing its decrypted contents.
-Remaining gaps include application-level lock/unlock, other wallet workflows,
+Remaining gaps include resident unlocked-session behavior, other wallet workflows,
 advanced send and reconciliation, and multisig and its paper backups. No WSL or public-network test is part of
 these checks.
 

@@ -877,6 +877,9 @@ static void exercise_encryption(Test *test)
     xsl_wallet_crypto_wipe(phrase, sizeof phrase);
     switch_fixture(test, SWITCH_PLAIN, plain, plain);
     g_assert_true(gtk_widget_is_sensitive(button));
+    GtkWidget *lock_button = find_type(test->toolbar, GTK_TYPE_BUTTON, "_Lock wallet");
+    g_assert_nonnull(lock_button);
+    g_assert_false(gtk_widget_is_sensitive(lock_button));
     require_lock(plain, XSL_WALLET_LOCK_BUSY);
 
     char *before, *after;
@@ -908,6 +911,7 @@ static void exercise_encryption(Test *test)
     g_assert_true(fx.saw_result);
     require_selection(test, plain);
     g_assert_false(gtk_widget_is_sensitive(button));
+    g_assert_true(gtk_widget_is_sensitive(lock_button));
     require_lock(plain, XSL_WALLET_LOCK_BUSY);
     g_assert_cmpint(scruple_gui_wallet_open(plain, "wrong", &reopened, &encrypted), ==, XSL_WALLET_VIEW_AUTH);
     g_assert_cmpint(scruple_gui_wallet_open(plain, PASSWORD, &reopened, &encrypted), ==, XSL_WALLET_VIEW_OK);
@@ -1063,6 +1067,35 @@ static void exercise_legacy_backup(Test *test)
         g_free(path);
     }
     xsl_wallet_crypto_wipe(seed, sizeof seed);
+}
+
+static void exercise_lock_action(Test *test)
+{
+    GtkWidget *lock = find_type(test->toolbar, GTK_TYPE_BUTTON, "_Lock wallet");
+    GtkWidget *receive = find_type(test->toolbar, GTK_TYPE_BUTTON, "_New receive address");
+    g_assert_nonnull(lock);
+    g_assert_true(gtk_widget_is_sensitive(lock));
+    g_assert_true(gtk_widget_is_sensitive(receive));
+    char *before, *after;
+    gsize n, m;
+    g_assert_true(g_file_get_contents(test->path, &before, &n, NULL));
+    require_lock(test->path, XSL_WALLET_LOCK_BUSY);
+    gtk_button_clicked(GTK_BUTTON(lock));
+    char *name = g_filename_display_basename(test->path);
+    char *locked = g_strdup_printf("Locked wallet: %s", name);
+    g_assert_nonnull(find_type(test->toolbar, GTK_TYPE_LABEL, locked));
+    g_free(locked);
+    g_free(name);
+    g_assert_false(gtk_widget_is_sensitive(lock));
+    g_assert_false(gtk_widget_is_sensitive(receive));
+    require_lock(test->path, XSL_WALLET_LOCK_OK);
+    switch_fixture(test, SWITCH_VALID, test->path, test->path);
+    require_lock(test->path, XSL_WALLET_LOCK_BUSY);
+    g_assert_true(g_file_get_contents(test->path, &after, &m, NULL));
+    g_assert_cmpuint(n, ==, m);
+    g_assert_true(!memcmp(before, after, n));
+    g_free(before);
+    g_free(after);
 }
 
 static void exercise_recovery_lock(Test *test)
@@ -1565,6 +1598,7 @@ static gboolean exercise(gpointer data)
     exercise_encryption(test);
     exercise_startup_unlock(test);
     exercise_legacy_backup(test);
+    exercise_lock_action(test);
     exercise_recovery_lock(test);
     exercise_byoe(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
