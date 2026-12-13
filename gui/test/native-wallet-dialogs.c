@@ -1138,9 +1138,11 @@ static gboolean drive_coins(gpointer data)
         gtk_dialog_response(d, f->action == CANCEL_FREEZE ? GTK_RESPONSE_CANCEL : GTK_RESPONSE_ACCEPT);
     }
     if (f->reviewed && f->action != CANCEL_FREEZE && !f->result) {
-        d = dialog_named(f->action == FREEZE_COIN ? "Coin frozen" :
-                         f->action == UNFREEZE_COIN ? "Coin unfrozen" : "Coin unchanged");
+        d = dialog_named(NULL);
         if (d) {
+            const char *expected = f->action == FREEZE_COIN ? "Coin frozen" :
+                                   f->action == UNFREEZE_COIN ? "Coin unfrozen" : "Coin unchanged";
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), expected));
             f->result = TRUE;
             gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
         }
