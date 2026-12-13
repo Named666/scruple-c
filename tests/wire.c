@@ -94,6 +94,36 @@ static void transactions(void)
     assert(xsl_tx_inspect((const uint8_t[]){0, 0, 0, 1, 3}, 5, &tx) == XSL_WIRE_BOUNDS);
 }
 
+static void tx_bump(void)
+{
+    const uint8_t tx[264] = {0, 0, 0, 1, 1};
+    const uint8_t auth[260] = {1, 0x31};
+    const XslRbfShrinkProof proofs[] = {
+        {.old_txid = {0x42}, .auth = auth, .auth_len = sizeof auth},
+        {.old_txid = {0x43}, .auth = auth, .auth_len = sizeof auth},
+    };
+    uint8_t wire[sizeof tx + 1 + 2 * (32 + sizeof auth)];
+    XslTxBumpWire parsed;
+    size_t n = xsl_tx_bump_encode(tx, sizeof tx, NULL, 0, wire, sizeof wire);
+    assert(n == sizeof tx + 1 && xsl_tx_bump_inspect(wire, n, &parsed) == XSL_WIRE_OK);
+    assert(!parsed.proof_count && parsed.tx_len == sizeof tx && !memcmp(wire, tx, sizeof tx));
+    n = xsl_tx_bump_encode(tx, sizeof tx, proofs, 2, wire, sizeof wire);
+    assert(n == sizeof wire && xsl_tx_bump_inspect(wire, n, &parsed) == XSL_WIRE_OK);
+    assert(parsed.proof_count == 2 && parsed.tx_len == sizeof tx && wire[sizeof tx] == 2);
+    for (size_t i = 0; i < parsed.proof_count; ++i) {
+        assert(parsed.proofs[i].auth_len == sizeof auth);
+        assert(!memcmp(parsed.proofs[i].old_txid, proofs[i].old_txid, 32));
+        assert(!memcmp(parsed.proofs[i].auth, auth, sizeof auth));
+    }
+    uint8_t expected[sizeof wire];
+    memcpy(expected, wire, sizeof expected);
+    assert(!xsl_tx_bump_encode(tx, sizeof tx, proofs, 2, wire, sizeof wire - 1));
+    assert(!xsl_tx_bump_encode(tx, sizeof tx - 1, proofs, 2, wire, sizeof wire));
+    const XslRbfShrinkProof truncated = {.auth = auth, .auth_len = sizeof auth - 1};
+    assert(!xsl_tx_bump_encode(tx, sizeof tx, &truncated, 1, wire, sizeof wire));
+    assert(!memcmp(expected, wire, sizeof expected));
+}
+
 static void blocks(void)
 {
     uint8_t bytes[XSL_HEADER_SIZE + 1 + 3 + 4 + 1] = {0};
@@ -331,6 +361,7 @@ int main(void)
     varints();
     headers();
     transactions();
+    tx_bump();
     blocks();
     commitments();
     difficulty();
@@ -340,6 +371,6 @@ int main(void)
     coinbase_delta();
     sqisign_encoding();
     sqisign_arithmetic();
-    puts("wire, commitments, difficulty, header context, block body and SQIsign: 12 groups passed");
+    puts("wire, commitments, difficulty, header context, block body and SQIsign: 13 groups passed");
     return 0;
 }
