@@ -71,6 +71,14 @@ def history(txid, result):
     assert wallet.read_bytes() == before
 
 
+def reservations(txid, result):
+    before = wallet.read_bytes()
+    subprocess.run([binary, wallet, addr, cookie, "reservations", txid, result],
+                   check=True, timeout=25)
+    assert wallet.read_bytes() == before
+
+
+reservations("-", "empty")
 history("-", "mined")
 observe("12" * 32, "missing")
 
@@ -144,10 +152,12 @@ tx = rpc("get_tx", txid=txid)
 assert tx["status"] == "mempool" and tx["fee"] == 341 and tx["bytes"] == 341
 observe(txid, "mempool")
 history(txid, "mempool")
+reservations(txid, "held")
 mine()
 assert rpc("get_tx", txid=txid)["status"] == "confirmed"
 observe(txid, "confirmed")
 history(txid, "confirmed")
+reservations(txid, "held")
 wallet.chmod(0o644)
 try:
     observe(txid, "unsafe-file")
@@ -194,3 +204,4 @@ assert len(coins) == 1 and coins[0]["utxo"]["output"]["amount"] == 10000000
 print("Reviewed payment refused changed wallet, tip and creating txid; exact devnet payment confirmed once.")
 print("Desktop observer distinguished mempool, exact confirmation and same-height tip change without writing the wallet.")
 print("Recent history matched mined, pending outgoing and confirmed outgoing amounts and fees.")
+print("Local reservation inspection leaves locks unchanged before and after confirmation.")

@@ -8,6 +8,7 @@
 #include "wallet_pending_status.h"
 #include "wallet_receive.h"
 #include "wallet_history.h"
+#include "wallet_reservations.h"
 
 /* Private native UI entry points; none are registered with CrossWeb IPC. */
 XslWalletCreateResult scruple_gui_wallet_create(const char *, const char *,
@@ -44,4 +45,6 @@ ScrupleHistoryStatus scruple_gui_wallet_history(const char *path, const char *pa
     const XslRpcClient *, XslNetwork, ScrupleWalletHistory *);
 ScrupleHistoryStatus scruple_gui_wallet_history_page(const char *path, const char *password,
     const XslRpcClient *, XslNetwork, ScrupleHistoryCursor, ScrupleWalletHistory *);
+ScrupleReservationStatus scruple_gui_wallet_reservations(const char *path, const char *password,
+    ScrupleReservations *);
 #endif

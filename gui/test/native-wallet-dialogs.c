@@ -10,7 +10,7 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
@@ -380,9 +380,39 @@ static gboolean handle_history(Test *test)
     return G_SOURCE_CONTINUE;
 }
 
+static gboolean handle_reservations(Test *test)
+{
+    GtkDialog *d = dialog_named("Read local input reservations");
+    if (d && !test->saw_prompt) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(pass);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+        test->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Local input reservations");
+    if (d && !test->saw_result) {
+        if (test->action == RESERVE_EMPTY)
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Reserved inputs in the wallet file: 0."));
+        else {
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Reserved inputs in the wallet file: 1."));
+            const char *row = label_prefix(GTK_WIDGET(d), "Transaction ");
+            g_assert_nonnull(row);
+            g_assert_nonnull(strstr(row, test->txid));
+            g_assert_nonnull(strstr(row, "1 of 1 inputs are still reserved locally."));
+        }
+        test->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static gboolean handle_dialog(gpointer data)
 {
     Test *test = data;
+    if (test->action >= RESERVE_EMPTY) return handle_reservations(test);
     if (test->action >= HISTORY_EMPTY) return handle_history(test);
     if (test->action >= NEXT_ZERO) return handle_next(test);
     if (test->action >= CHECK_MEMPOOL) return handle_observe(test);
@@ -509,6 +539,22 @@ static void exercise_history(Test *test, Action action)
     g_assert_true(test->saw_result);
 }
 
+static void exercise_reservations(Test *test, Action action)
+{
+    test->action = action;
+    test->saw_prompt = test->saw_result = FALSE;
+    GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON, "_Local reservations");
+    g_assert_nonnull(button);
+    guint tick = g_timeout_add(40, handle_dialog, test);
+    guint watchdog = g_timeout_add_seconds(35, timeout, test);
+    gtk_button_clicked(GTK_BUTTON(button));
+    while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+    g_source_remove(tick);
+    g_source_remove(watchdog);
+    g_assert_true(test->saw_prompt);
+    g_assert_true(test->saw_result);
+}
+
 static gboolean exercise(gpointer data)
 {
     Test *test = data;
@@ -545,6 +591,7 @@ static gboolean exercise(gpointer data)
         g_assert_true(xsl_address_format_bech32m(XSL_DEVNET, 1, hash, test->recipient, sizeof test->recipient));
         exercise_next(test, NEXT_ZERO);
         exercise_history(test, HISTORY_EMPTY);
+        exercise_reservations(test, RESERVE_EMPTY);
         mine(test, funding);
         exercise_history(test, HISTORY_MINED);
         exercise_next(test, NEXT_EXHAUSTED);
@@ -566,6 +613,7 @@ static gboolean exercise(gpointer data)
             g_assert_cmpint(test->saw_result, ==, test->action != CANCEL_SEND);
         }
         exercise_history(test, HISTORY_PENDING);
+        exercise_reservations(test, RESERVE_HELD);
         exercise_history(test, HISTORY_BROWSE);
         GtkWidget *check = find_type(test->toolbar, GTK_TYPE_BUTTON, "Check devnet _payment");
         g_assert_nonnull(check);
@@ -593,6 +641,7 @@ static gboolean exercise(gpointer data)
         }
         tx_status(test, "confirmed");
         exercise_history(test, HISTORY_CONFIRMED);
+        exercise_reservations(test, RESERVE_HELD);
         g_free(test->original);
         g_print("Rendered GTK private devnet payment: cancel and stale quote did not send; reviewed fee and exact tx confirmed.\n");
     } else {

@@ -182,3 +182,9 @@ ScrupleHistoryStatus scruple_gui_wallet_history_page(const char *path, const cha
 {
     return scruple_wallet_history_page(path, passphrase, &password, rpc, network, cursor, out);
 }
+
+ScrupleReservationStatus scruple_gui_wallet_reservations(const char *path, const char *password,
+    ScrupleReservations *out)
+{
+    return scruple_wallet_reservations(path, passphrase, &password, out);
+}
