@@ -39,6 +39,8 @@ typedef struct {
 } ScruplePaymentPreview;
 XslPreviewStatus scruple_gui_wallet_payment_preview(const char *, const char *, const XslRpcClient *,
     const char *recipient, const char *amount_xsl, ScruplePaymentPreview *);
+XslPreviewStatus scruple_gui_wallet_selected_preview(const char *, const char *, const XslRpcClient *,
+    const char *, const char *, const XslReviewedCoins *, ScruplePaymentPreview *);
 XslDevnetSendStatus scruple_gui_wallet_review(const char *path, const char *password,
     const XslRpcClient *, const char *recipient, const char *amount_xsl,
     XslDevnetReview **, XslDevnetReviewInfo *);

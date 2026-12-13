@@ -719,6 +719,8 @@ typedef struct {
     XslCoinFreeze freeze_status;
     char coin_tip[65];
     char *coin_label;
+    XslUtxo *preview_coins;
+    size_t preview_count;
     uint64_t coin_height;
     int freeze;
     char *recipient, *amount;
@@ -760,10 +762,15 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         forget_passphrase(op->phrase);
         op->phrase = NULL;
     }
-    if (op->action == PAYMENT_PREVIEW)
-        op->preview_status = scruple_gui_wallet_payment_preview(op->path, pass, &wallet_rpc,
+    if (op->action == PAYMENT_PREVIEW) {
+        if (op->preview_count) {
+            const XslReviewedCoins reviewed = {op->preview_coins, op->preview_count,
+                                                op->coin_height, op->coin_tip};
+            op->preview_status = scruple_gui_wallet_selected_preview(op->path, pass, &wallet_rpc,
+                op->recipient, op->amount, &reviewed, &op->preview);
+        } else op->preview_status = scruple_gui_wallet_payment_preview(op->path, pass, &wallet_rpc,
             op->recipient, op->amount, &op->preview);
-    else if (op->action == PAYMENT_REVIEW)
+    } else if (op->action == PAYMENT_REVIEW)
         op->send_status = scruple_gui_wallet_review(op->path, pass, &wallet_rpc,
             op->recipient, op->amount, &op->review, &op->review_info);
     else if (op->action == PAYMENT_CONFIRM)
@@ -806,21 +813,48 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
 
 static void queue_wallet_action(GtkWindow *parent, WalletScan *op);
 
-static void select_coin(GtkTreeSelection *selection, GtkDialog *d)
+enum { COIN_FROZEN = 6, COIN_INDEX, COIN_LABEL_OVERSIZED, COIN_QUOTE_ELIGIBLE };
+
+static size_t coin_selection(GtkTreeSelection *selection, guint *indexes, gboolean *quote,
+                             gboolean *frozen, gboolean *label_oversized)
 {
     GtkTreeModel *model;
-    GtkTreeIter row;
-    gboolean selected = gtk_tree_selection_get_selected(selection, &model, &row);
-    GtkWidget *action = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_APPLY);
-    gtk_widget_set_sensitive(action, selected);
-    gboolean label_oversized = TRUE;
-    if (selected) {
-        gboolean frozen;
-        gtk_tree_model_get(model, &row, 6, &frozen, 8, &label_oversized, -1);
-        gtk_button_set_label(GTK_BUTTON(action), frozen ? "_Unfreeze selected coin" : "_Freeze selected coin");
+    GList *paths = gtk_tree_selection_get_selected_rows(selection, &model);
+    size_t count = 0;
+    *quote = paths != NULL;
+    for (GList *p = paths; p; p = p->next) {
+        GtkTreeIter row;
+        gboolean eligible;
+        guint index;
+        if (!gtk_tree_model_get_iter(model, &row, p->data) || count == XSL_REVIEWED_COIN_MAX) {
+            *quote = FALSE;
+            count = 0;
+            break;
+        }
+        gtk_tree_model_get(model, &row, COIN_INDEX, &index, COIN_QUOTE_ELIGIBLE, &eligible,
+                           COIN_FROZEN, frozen, COIN_LABEL_OVERSIZED, label_oversized, -1);
+        if (!eligible) *quote = FALSE;
+        if (indexes) indexes[count] = index;
+        ++count;
     }
-    gtk_dialog_set_response_sensitive(d, GTK_RESPONSE_YES, selected && !label_oversized);
+    g_list_free_full(paths, (GDestroyNotify)gtk_tree_path_free);
+    return count;
 }
+
+static void select_coin(GtkTreeSelection *selection, GtkDialog *d)
+{
+    gboolean eligible, frozen = FALSE, label_oversized = TRUE;
+    size_t count = coin_selection(selection, NULL, &eligible, &frozen, &label_oversized);
+    GtkWidget *action = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_APPLY);
+    gtk_widget_set_sensitive(action, count == 1);
+    if (count == 1)
+        gtk_button_set_label(GTK_BUTTON(action), frozen ? "_Unfreeze selected coin" : "_Freeze selected coin");
+    gtk_dialog_set_response_sensitive(d, GTK_RESPONSE_YES, count == 1 && !label_oversized);
+    gtk_dialog_set_response_sensitive(d, GTK_RESPONSE_OK, eligible);
+}
+
+static void payment_form(GtkWindow *, gboolean review, const WalletScan *snapshot,
+                         const XslUtxo *, size_t count);
 
 static void review_coin(GtkWindow *parent, const WalletScan *snapshot, const XslWalletCoinRow *coin,
                          gboolean editing_label)
@@ -923,6 +957,8 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
     g_object_ref_sink(d);
     gtk_dialog_add_button(GTK_DIALOG(d), "_Freeze selected coin", GTK_RESPONSE_APPLY);
     gtk_dialog_add_button(GTK_DIALOG(d), "Edit coin _label", GTK_RESPONSE_YES);
+    gtk_dialog_add_button(GTK_DIALOG(d), "_Preview with selected coins", GTK_RESPONSE_OK);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_OK, FALSE);
     gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_APPLY, FALSE);
     gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_YES, FALSE);
     gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_ACCEPT);
@@ -931,7 +967,7 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
     char summary[160];
     g_snprintf(summary, sizeof summary,
-        page->count ? "%zu of %zu confirmed wallet outputs at height %" PRIu64 ". Select a coin to change its local freeze state or label." :
+        page->count ? "%zu of %zu confirmed wallet outputs at height %" PRIu64 ". Select coins to preview a payment, or select one to edit it." :
                       "No confirmed wallet outputs (%zu of %zu) at height %" PRIu64 ".",
         page->count, page->total, page->height);
     GtkWidget *label = gtk_label_new(summary);
@@ -940,9 +976,9 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
 
     static const char *const titles[] = {"Outpoint", "State", "Amount (XSL)",
                                          "Confirmations", "Label", "Creating transaction"};
-    GtkListStore *store = gtk_list_store_new(9, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
+    GtkListStore *store = gtk_list_store_new(10, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
                                             G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
-                                            G_TYPE_BOOLEAN, G_TYPE_UINT, G_TYPE_BOOLEAN);
+                                            G_TYPE_BOOLEAN, G_TYPE_UINT, G_TYPE_BOOLEAN, G_TYPE_BOOLEAN);
     const uint64_t unit = UINT64_C(100000000);
     for (size_t i = 0; i < page->count; ++i) {
         const XslWalletCoinRow *c = &page->rows[i];
@@ -965,8 +1001,9 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
                      g_utf8_make_valid(c->label, -1);
         GtkTreeIter row;
         gtk_list_store_insert_with_values(store, &row, -1, 0, point, 1, state, 2, amount,
-                                         3, conf, 4, name, 5, txid, 6, (gboolean)c->frozen, 7, (guint)i,
-                                         8, (gboolean)c->label_too_long, -1);
+                                         3, conf, 4, name, 5, txid, COIN_FROZEN, (gboolean)c->frozen,
+                                         COIN_INDEX, (guint)i, COIN_LABEL_OVERSIZED, (gboolean)c->label_too_long,
+                                         COIN_QUOTE_ELIGIBLE, c->selectable && c->address_version == 1 && c->amount != 0, -1);
         g_free(name);
         g_free(state);
     }
@@ -980,24 +1017,34 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
         gtk_tree_view_append_column(GTK_TREE_VIEW(table), column);
     }
     GtkTreeSelection *selection = gtk_tree_view_get_selection(GTK_TREE_VIEW(table));
+    gtk_tree_selection_set_mode(selection, GTK_SELECTION_MULTIPLE);
     g_signal_connect(selection, "changed", G_CALLBACK(select_coin), d);
     g_object_ref(selection);
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
     gtk_container_add(GTK_CONTAINER(scroll), table);
     gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 6);
     gtk_widget_show_all(d);
-    guint selected = G_MAXUINT;
+    guint indexes[XSL_REVIEWED_COIN_MAX];
     gint response = gtk_dialog_run(GTK_DIALOG(d));
-    if (response == GTK_RESPONSE_APPLY || response == GTK_RESPONSE_YES) {
-        GtkTreeModel *model;
-        GtkTreeIter row;
-        if (gtk_tree_selection_get_selected(selection, &model, &row))
-            gtk_tree_model_get(model, &row, 7, &selected, -1);
-    }
+    gboolean eligible, frozen, oversized;
+    size_t count = coin_selection(selection, indexes, &eligible, &frozen, &oversized);
     g_object_unref(selection);
     gtk_widget_destroy(d);
     g_object_unref(d);
-    if (selected < page->count) review_coin(parent, op, &page->rows[selected], response == GTK_RESPONSE_YES);
+    if ((response == GTK_RESPONSE_APPLY || response == GTK_RESPONSE_YES) && count == 1 && indexes[0] < page->count)
+        review_coin(parent, op, &page->rows[indexes[0]], response == GTK_RESPONSE_YES);
+    else if (response == GTK_RESPONSE_OK && eligible && count) {
+        XslUtxo coins[XSL_REVIEWED_COIN_MAX];
+        for (size_t i = 0; i < count; ++i) {
+            if (indexes[i] >= page->count) return;
+            const XslWalletCoinRow *row = &page->rows[indexes[i]];
+            coins[i] = (XslUtxo){.point = row->point, .coinbase = row->coinbase,
+                .output = {.amount = row->amount, .address_version = row->address_version}};
+            memcpy(coins[i].output.address_hash, row->address_hash, sizeof row->address_hash);
+            memcpy(coins[i].output.creating_txid, row->creating_txid, sizeof row->creating_txid);
+        }
+        payment_form(parent, FALSE, op, coins, count);
+    }
 }
 
 static void show_balance(GtkWindow *parent, const WalletScan *op)
@@ -1032,7 +1079,8 @@ static void show_payment_preview(GtkWindow *parent, const WalletScan *op)
         if (op->preview_status == XSL_PREVIEW_INVALID)
             message = "Use a checksummed Scruple address and a positive decimal XSL amount with up to eight places, or choose Send Max.";
         else if (op->preview_status == XSL_PREVIEW_CHAIN)
-            message = "The destination does not match the node network, or the chain changed. Check the network and try again.";
+            message = op->preview_count ? "The network or chain tip changed. Reopen Coins and select again." :
+                "The destination does not match the node network, or the chain changed. Check the network and try again.";
         else if (op->preview_status == XSL_PREVIEW_QUOTE && op->preview.selection == XSL_WALLET_QUOTE_INSUFFICIENT)
             message = "Not enough mature, unfrozen and unreserved coins for this estimate.";
         notice(parent, GTK_MESSAGE_WARNING, "Payment preview unavailable", message);
@@ -1052,7 +1100,7 @@ static void show_payment_preview(GtkWindow *parent, const WalletScan *op)
         names[p->network], p->height, op->recipient, q->send / unit, q->send % unit,
         q->fee / unit, q->fee % unit, q->change / unit, q->change % unit,
         q->inputs, q->outputs, q->bytes);
-    notice(parent, GTK_MESSAGE_INFO, "Payment preview only", detail);
+    notice(parent, GTK_MESSAGE_INFO, op->preview_count ? "Selected-coin preview only" : "Payment preview only", detail);
     g_free(detail);
 }
 
@@ -1413,6 +1461,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
     g_free(op->recipient);
     g_free(op->amount);
     g_free(op->coin_label);
+    g_free(op->preview_coins);
     xsl_wallet_crypto_wipe(op->backup, sizeof op->backup);
     session_unref(op->session);
     g_free(op);
@@ -1536,13 +1585,16 @@ static GtkWidget *preview_entry(GtkWidget *box, const char *label, int max)
     gtk_box_pack_start(GTK_BOX(box), caption, FALSE, FALSE, 2);
     GtkWidget *entry = gtk_entry_new();
     gtk_entry_set_max_length(GTK_ENTRY(entry), max);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), label);
     gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 2);
     return entry;
 }
 
-static void payment_form(GtkWindow *parent, gboolean review)
+static void payment_form(GtkWindow *parent, gboolean review, const WalletScan *snapshot,
+                         const XslUtxo *coins, size_t count)
 {
-    if (working) return;
+    if (working || (snapshot && (!count || count > XSL_REVIEWED_COIN_MAX ||
+        snapshot->session != selected_wallet(parent) || !gtk_widget_get_visible(GTK_WIDGET(parent))))) return;
     char *path = g_strdup(selected_path(parent));
     if (!path) {
         notice(parent, GTK_MESSAGE_INFO, "Open a wallet first", "Choose Create wallet or Open wallet.");
@@ -1554,11 +1606,19 @@ static void payment_form(GtkWindow *parent, gboolean review)
         g_free(path);
         return;
     }
-    GtkWidget *d = dialog(parent, review ? "Review private devnet payment" : "Preview wallet payment",
+    GtkWidget *d = dialog(parent, review ? "Review private devnet payment" :
+                          snapshot ? "Preview with selected coins" : "Preview wallet payment",
                           review ? "_Prepare review only" : "_Preview only");
     g_object_ref_sink(d);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    if (snapshot) {
+        char info[120];
+        g_snprintf(info, sizeof info, "%zu selected inputs at local height %" PRIu64 ". Preview only.",
+                   count, snapshot->coins.height);
+        gtk_box_pack_start(GTK_BOX(box), gtk_label_new(info), FALSE, FALSE, 4);
+        gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
+    }
     GtkWidget *recipient = preview_entry(box, "Recipient (network-specific address)", XSL_ADDRESS_TEXT_MAX - 1);
     GtkWidget *amount = preview_entry(box, "Amount (XSL)", 32);
     GtkWidget *max = review ? NULL : gtk_check_button_new_with_label("Estimate Send Max instead of the entered amount");
@@ -1568,13 +1628,21 @@ static void payment_form(GtkWindow *parent, gboolean review)
     gtk_widget_show_all(d);
     WalletScan *op = NULL;
     if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT &&
-        gtk_widget_get_visible(GTK_WIDGET(parent)) && !g_strcmp0(path, selected_path(parent))) {
+        gtk_widget_get_visible(GTK_WIDGET(parent)) && !g_strcmp0(path, selected_path(parent)) &&
+        (!snapshot || snapshot->session == selected_wallet(parent))) {
         op = g_new0(WalletScan, 1);
         *op = (WalletScan){.path = path, .password = g_strdup(gtk_entry_get_text(GTK_ENTRY(password))),
-            .session = review ? session_ref(selected_wallet(parent)) : NULL,
+            .session = (review || snapshot) ? session_ref(selected_wallet(parent)) : NULL,
             .action = review ? PAYMENT_REVIEW : PAYMENT_PREVIEW, .recipient = g_strdup(gtk_entry_get_text(GTK_ENTRY(recipient))),
             .amount = max && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(max)) ? NULL :
                        g_strdup(gtk_entry_get_text(GTK_ENTRY(amount)))};
+        if (snapshot) {
+            op->preview_count = count;
+            op->preview_coins = g_new(XslUtxo, count);
+            memcpy(op->preview_coins, coins, count * sizeof *coins);
+            op->coin_height = snapshot->coins.height;
+            memcpy(op->coin_tip, snapshot->coins.tip, sizeof op->coin_tip);
+        }
     }
     gtk_entry_set_text(GTK_ENTRY(password), "");
     g_object_unref(password);
@@ -1587,13 +1655,13 @@ static void payment_form(GtkWindow *parent, gboolean review)
 static void preview_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
-    payment_form(parent, FALSE);
+    payment_form(parent, FALSE, NULL, NULL, 0);
 }
 
 static void review_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
-    payment_form(parent, TRUE);
+    payment_form(parent, TRUE, NULL, NULL, 0);
 }
 
 static void observe_wallet(GtkButton *button, GtkWindow *parent)
