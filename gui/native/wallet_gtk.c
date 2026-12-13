@@ -9,6 +9,8 @@
 static const char wallet_path_key[] = "scruple-native-wallet-path";
 static const char last_txid_key[] = "scruple-native-last-devnet-txid";
 static const char wallet_bar_key[] = "scruple-native-wallet-bar";
+static const char wallet_selection_label[] = "scruple-wallet-selection-label";
+static const char wallet_actions_key[] = "scruple-selected-wallet-actions";
 static XslRpcClient wallet_rpc;
 static gboolean working;
 static char *devnet_wallet;
@@ -281,6 +283,34 @@ static void display_backup(GtkWindow *parent, char phrase[static XSL_BIP39_PHRAS
     g_object_unref(d);
 }
 
+/* This is a selection, not a resident unlocked/decrypted wallet. Replace
+ * it only after the target was opened or created successfully. Child
+ * actions never inherit a payment receipt from another selection. */
+static void select_wallet(GtkWindow *parent, const char *path, gboolean encrypted)
+{
+    GObject *owner = G_OBJECT(parent);
+    g_object_set_data_full(owner, wallet_path_key, g_strdup(path), g_free);
+    g_object_set_data(owner, last_txid_key, NULL);
+    GtkLabel *label = g_object_get_data(owner, wallet_selection_label);
+    if (path) {
+        char *name = g_filename_display_basename(path);
+        char *description = g_strdup_printf("Selected wallet: %s (%s)", name,
+                                             encrypted ? "encrypted" : "unencrypted");
+        gtk_label_set_text(label, description);
+        g_free(description);
+        g_free(name);
+    } else gtk_label_set_text(label, "No wallet selected");
+    GPtrArray *actions = g_object_get_data(owner, wallet_actions_key);
+    for (guint i = 0; i < actions->len; ++i)
+        gtk_widget_set_sensitive(g_ptr_array_index(actions, i), path != NULL);
+}
+
+static void close_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    if (!working) select_wallet(parent, NULL, FALSE);
+}
+
 static void create_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
@@ -290,10 +320,11 @@ static void create_wallet(GtkButton *button, GtkWindow *parent)
     if (!pass) { g_free(path); return; }
     XslWalletReceive address;
     char phrase[XSL_BIP39_PHRASE_MAX] = {0};
-    XslWalletCreateResult result = scruple_gui_wallet_create(path, *pass ? pass : NULL, phrase, &address);
+    const gboolean encrypted = *pass != 0;
+    XslWalletCreateResult result = scruple_gui_wallet_create(path, encrypted ? pass : NULL, phrase, &address);
     forget_passphrase(pass);
     if (result == XSL_WALLET_CREATE_OK) {
-        g_object_set_data_full(G_OBJECT(parent), wallet_path_key, g_strdup(path), g_free);
+        select_wallet(parent, path, encrypted);
         display_backup(parent, phrase);
         if (gtk_widget_get_visible(GTK_WIDGET(parent)))
             show_address(parent, "Wallet created", &address);
@@ -318,7 +349,7 @@ static void open_wallet(GtkButton *button, GtkWindow *parent)
     XslWalletViewResult result = scruple_gui_wallet_open(path, *pass ? pass : NULL, &address, &encrypted);
     forget_passphrase(pass);
     if (result == XSL_WALLET_VIEW_OK) {
-        g_object_set_data_full(G_OBJECT(parent), wallet_path_key, g_strdup(path), g_free);
+        select_wallet(parent, path, encrypted);
         show_address(parent, encrypted ? "Encrypted wallet opened" : "Unencrypted wallet opened", &address);
     } else notice(parent, GTK_MESSAGE_ERROR, "Wallet not opened",
                   "Check the passphrase and select a private Scruple wallet file (permissions 0600).");
@@ -349,6 +380,7 @@ typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMEN
 typedef struct {
     char *path, *password, *phrase;
     WalletAction action;
+    gboolean encrypted;
     XslWalletCreateResult creation;
     XslRescanResult scan;
     XslRescanSummary summary;
@@ -383,6 +415,7 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
     WalletScan *op = data;
     const char *pass = *op->password ? op->password : NULL;
     if (op->phrase) {
+        op->encrypted = pass != NULL;
         op->creation = scruple_gui_wallet_recover(op->path, op->phrase, pass);
         forget_passphrase(op->phrase);
         op->phrase = NULL;
@@ -816,7 +849,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
                    : op->creation == XSL_WALLET_CREATE_EXISTS ? "A wallet already exists at that path."
                    : "The new wallet could not be saved.");
         } else {
-            g_object_set_data_full(source, wallet_path_key, g_strdup(op->path), g_free);
+            if (op->action == RECOVER) select_wallet(parent, op->path, op->encrypted);
             if (op->scan == XSL_RESCAN_OK) {
                 char *details = g_strdup_printf(
                     "%zu matching unspent outputs; %" PRIu64 ".%08" PRIu64 " XSL at the local node's current tip.",
@@ -1036,6 +1069,15 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     GtkWidget *payments = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *selection = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *label = gtk_label_new("No wallet selected");
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    GtkWidget *close = gtk_button_new_with_mnemonic("C_lose wallet");
+    gtk_box_pack_start(GTK_BOX(selection), label, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(selection), close, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), selection, FALSE, FALSE, 0);
+    g_signal_connect(close, "clicked", G_CALLBACK(close_wallet), window);
     gtk_box_pack_start(GTK_BOX(toolbar), bar, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), payments, FALSE, FALSE, 0);
     gtk_container_set_border_width(GTK_CONTAINER(toolbar), 6);
@@ -1051,6 +1093,11 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *reservations = gtk_button_new_with_mnemonic("_Local reservations");
     GtkWidget *backup = gtk_button_new_with_mnemonic("Recovery _words");
     g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
+    g_object_set_data(G_OBJECT(window), wallet_selection_label, label);
+    GPtrArray *actions = g_ptr_array_new();
+    g_object_set_data_full(G_OBJECT(window), wallet_actions_key, actions, (GDestroyNotify)g_ptr_array_unref);
+    GtkWidget *const selected_only[] = {close, receive, rescan, balance, preview, next, history, reservations, backup};
+    for (size_t i = 0; i < G_N_ELEMENTS(selected_only); ++i) g_ptr_array_add(actions, selected_only[i]);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), receive, FALSE, FALSE, 0);
@@ -1071,6 +1118,8 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
         gtk_box_pack_start(GTK_BOX(payments), send, FALSE, FALSE, 0);
         GtkWidget *observe = gtk_button_new_with_mnemonic("Check devnet _payment");
         gtk_box_pack_start(GTK_BOX(payments), observe, FALSE, FALSE, 0);
+        g_ptr_array_add(actions, send);
+        g_ptr_array_add(actions, observe);
         g_signal_connect(observe, "clicked", G_CALLBACK(observe_wallet), window);
         g_signal_connect(send, "clicked", G_CALLBACK(review_wallet), window);
     }
@@ -1081,5 +1130,6 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     g_signal_connect(create, "clicked", G_CALLBACK(create_wallet), window);
     g_signal_connect(open, "clicked", G_CALLBACK(open_wallet), window);
     g_signal_connect(receive, "clicked", G_CALLBACK(receive_address), window);
+    select_wallet(window, NULL, FALSE);
     return toolbar;
 }

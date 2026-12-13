@@ -113,7 +113,10 @@ SCRUPLE_GUI_WALLET=1 ./nob gui-native
 
 Launch as above. **Create wallet** generates 24 recovery words and derives
 receive index 0. Write the words down offline when prompted. **Open wallet**
-opens an existing private file (mode 0600); **New receive address** writes the
+opens or switches to an existing private file (mode 0600). The toolbar names the selected
+wallet and shows whether its file is encrypted. **Close wallet** clears the
+selection and disables wallet actions until another file is opened. It does
+not delete or rewrite the file. **New receive address** writes the
 next receive address back to that file. The UI prompts again for a passphrase
 on each operation; it does not keep a decrypted wallet open in memory. These
 controls are native GTK, not WebView IPC. **Recovery words** reopens the
