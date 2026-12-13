@@ -1,5 +1,5 @@
 #include "wallet_pending_status.h"
-#include "wallet_document.h"
+#include "wallet_pending_internal.h"
 #include "wallet_payment_internal.h"
 #include "block.h"
 #include "wire_internal.h"
@@ -30,6 +30,19 @@ static int decode(XslJsonView view, size_t cap, XslWalletBytes *out)
     return ok;
 }
 
+int xsl_wallet_decode_pending(XslJsonView saved, const char *txid, XslWalletBytes *out)
+{
+    XslTxWire wire;
+    XslTxIds tx;
+    XslHash expected;
+    return xsl_rpc_client_hash(txid) &&
+        decode(saved, XSL_MAX_TRANSACTION_BYTES, out) &&
+        xsl_tx_inspect(out->data, out->size, &wire) == XSL_WIRE_OK &&
+        !wire.is_coinbase && wire.input_count && wire.auth_count &&
+        xsl_tx_ids(out->data, out->size, &tx) == XSL_WIRE_OK &&
+        xsl_wallet_unhex(txid, 64, expected) && !memcmp(expected, tx.txid, sizeof expected);
+}
+
 static XslPendingStatus local_tx(const char *path, const char *txid, XslWalletPassphrase password,
                                 void *ctx, XslWalletBytes *out, XslPendingObservation *observation,
                                 int private_only)
@@ -44,13 +57,7 @@ static XslPendingStatus local_tx(const char *path, const char *txid, XslWalletPa
     if (!f[0].start) { r = XSL_PENDING_STATUS_LOCAL_MISSING; goto done; }
     if (!xsl_json_fields(f[0], ids, row, 1)) goto done;
     if (!row[0].start) { r = XSL_PENDING_STATUS_LOCAL_MISSING; goto done; }
-    XslTxWire wire;
-    XslTxIds tx;
-    XslHash expected;
-    if (!decode(row[0], XSL_MAX_TRANSACTION_BYTES, out) ||
-        xsl_tx_inspect(out->data, out->size, &wire) != XSL_WIRE_OK || wire.is_coinbase ||
-        !wire.input_count || !wire.auth_count || xsl_tx_ids(out->data, out->size, &tx) != XSL_WIRE_OK ||
-        !xsl_wallet_unhex(txid, 64, expected) || memcmp(expected, tx.txid, 32)) goto done;
+    if (!xsl_wallet_decode_pending(row[0], txid, out)) goto done;
     r = XSL_PENDING_STATUS_UNKNOWN; /* Local bytes are valid; not yet observed. */
 done:
     xsl_wallet_document_wipe(&doc);

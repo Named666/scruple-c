@@ -339,7 +339,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS } WalletAction;
 
 typedef struct {
     char *path, *password, *phrase;
@@ -365,6 +365,8 @@ typedef struct {
     ScrupleWalletHistory history;
     ScrupleHistoryCursor history_cursor;
     ScrupleHistoryStatus history_status;
+    ScrupleReservationStatus reservation_status;
+    ScrupleReservations reservations;
 } WalletScan;
 
 static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -401,6 +403,8 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         op->history_status = op->receive_net < 0 ? SCRUPLE_HISTORY_RPC :
             scruple_gui_wallet_history_page(op->path, pass, &history_rpc, (XslNetwork)op->receive_net,
                                             op->history_cursor, &op->history);
+    } else if (op->action == RESERVATIONS) {
+        op->reservation_status = scruple_gui_wallet_reservations(op->path, pass, &op->reservations);
     } else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
@@ -727,6 +731,52 @@ static void show_history(GtkWindow *parent, const WalletScan *op)
     queue_wallet_action(parent, read);
 }
 
+static void show_reservations(GtkWindow *parent, const WalletScan *op)
+{
+    if (op->reservation_status != SCRUPLE_RESERVATIONS_OK) {
+        const char *detail = "Check the private wallet file and passphrase.";
+        if (op->reservation_status == SCRUPLE_RESERVATIONS_INVALID)
+            detail = "The saved reservations or transaction records are inconsistent. No changes were made.";
+        else if (op->reservation_status == SCRUPLE_RESERVATIONS_LIMIT)
+            detail = "This wallet has too many saved reservations to inspect safely here. No partial results are shown.";
+        notice(parent, GTK_MESSAGE_WARNING, "Local reservations unavailable", detail);
+        return;
+    }
+    const ScrupleReservations *r = &op->reservations;
+    GtkWidget *d = dialog(parent, "Local input reservations", "_Done");
+    g_object_ref_sink(d);
+    gtk_window_set_default_size(GTK_WINDOW(d), 630, 385);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    char *summary = g_strdup_printf(
+        "Reserved inputs in the wallet file: %zu. Linked to saved transactions: %zu. Unlinked: %zu.\n"
+        "This local record does not prove a payment is pending or confirmed. Nothing was released or resent.",
+        r->total, r->linked, r->total - r->linked);
+    gtk_box_pack_start(GTK_BOX(box), history_label(summary, FALSE), FALSE, FALSE, 6);
+    g_free(summary);
+    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+    GtkWidget *rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_container_add(GTK_CONTAINER(scroll), rows);
+    gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 8);
+    if (!r->count)
+        gtk_box_pack_start(GTK_BOX(rows), history_label("No saved transactions could be linked to reservations.", FALSE),
+                           FALSE, FALSE, 6);
+    else if (r->transactions > r->count)
+        gtk_box_pack_start(GTK_BOX(rows), history_label("Showing the first 20 linked transactions by ID.", FALSE),
+                           FALSE, FALSE, 6);
+    for (size_t i = 0; i < r->count; ++i) {
+        const ScrupleReservationRow *row = &r->rows[i];
+        char *text = g_strdup_printf("Transaction %s\n%zu of %zu inputs are still reserved locally.",
+                                     row->txid, row->held, row->inputs);
+        gtk_box_pack_start(GTK_BOX(rows), history_label(text, TRUE), FALSE, FALSE, 4);
+        g_free(text);
+    }
+    gtk_widget_show_all(d);
+    gtk_dialog_run(GTK_DIALOG(d));
+    gtk_widget_destroy(d);
+    g_object_unref(d);
+}
+
 static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
 {
     (void)unused;
@@ -741,6 +791,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         else if (op->action == PAYMENT_STATUS) show_observation(parent, op);
         else if (op->action == NEXT_RECEIVE) show_next_receive(parent, op);
         else if (op->action == HISTORY) show_history(parent, op);
+        else if (op->action == RESERVATIONS) show_reservations(parent, op);
         else if (op->action == BALANCE) show_balance(parent, op);
         else if (op->creation != XSL_WALLET_CREATE_OK) {
             notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
@@ -794,7 +845,8 @@ static void start_scan(GtkWindow *parent, WalletAction action)
     char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" :
                                 action == BALANCE ? "Read wallet balance" :
                                 action == NEXT_RECEIVE ? "Find next unused receive address" :
-                                action == HISTORY ? "Read recent wallet history" : "Rescan wallet",
+                                action == HISTORY ? "Read recent wallet history" :
+                                action == RESERVATIONS ? "Read local input reservations" : "Rescan wallet",
                                 recovery, recovery ? &words : NULL);
     if (!pass) { g_free(path); return; }
     WalletScan *op = g_new0(WalletScan, 1);
@@ -818,6 +870,12 @@ static void next_receive_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
     start_scan(parent, NEXT_RECEIVE);
+}
+
+static void reservations_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, RESERVATIONS);
 }
 
 static void history_wallet(GtkButton *button, GtkWindow *parent)
@@ -950,6 +1008,7 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *preview = gtk_button_new_with_mnemonic("_Payment preview");
     GtkWidget *next = gtk_button_new_with_mnemonic("Next _unused receive");
     GtkWidget *history = gtk_button_new_with_mnemonic("Wallet _history");
+    GtkWidget *reservations = gtk_button_new_with_mnemonic("_Local reservations");
     g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
@@ -959,6 +1018,8 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_box_pack_start(GTK_BOX(bar), balance, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(payments), history, FALSE, FALSE, 0);
     g_signal_connect(history, "clicked", G_CALLBACK(history_wallet), window);
+    gtk_box_pack_start(GTK_BOX(payments), reservations, FALSE, FALSE, 0);
+    g_signal_connect(reservations, "clicked", G_CALLBACK(reservations_wallet), window);
     gtk_box_pack_start(GTK_BOX(payments), next, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(payments), preview, FALSE, FALSE, 0);
     g_signal_connect(next, "clicked", G_CALLBACK(next_receive_wallet), window);

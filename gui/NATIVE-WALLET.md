@@ -111,3 +111,11 @@ uses the same active tip and saved key set as the first confirmed page,
 or asks the user to restart from a fresh view. The browse limit is an offset
 of 10,000 confirmed transactions. Vault history, transaction expansion and
 reconciliation remain open.
+
+**Local reservations** inspects the wallet file without contacting a node.
+It counts reserved inputs, and links them to a saved transaction only when
+the exact transaction ID and encoded input agree. Older wallet files with
+no saved transaction bytes can still show unlinked reservations. This is
+separate from mempool and block status: a confirmation does not by itself
+clear the local file. Inconsistent overlapping records report an error
+instead of guessing. The dialog never unlocks funds or resends a payment.

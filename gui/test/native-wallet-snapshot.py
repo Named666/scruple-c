@@ -93,3 +93,22 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
 print("Desktop balance, next receive, and history refuse mixed tips without reloading cookies.")
 print("Desktop history bounds its page and rejects inconsistent confirmations.")
 print("Confirmed browsing has stable offsets and rejects a changed wallet key set or tip.")
+
+with TemporaryDirectory(prefix="scruple-local-reservation-") as temp:
+    root = Path(temp)
+    wallet = root / "reservation.json"
+    wallet.touch(mode=0o600)
+    point = {"height": 2, "tx_index": 0, "out_index": 0}
+    for command, result in [
+        ("reservations-unlinked", {"pending_spent": [point]}),
+        ("reservations-invalid", {"pending_spent": [point, point]}),
+        ("reservations-invalid", {"pending_spent": [point], "pending_tx_raw": {"ab" * 32: "ff"}}),
+        ("reservations-unsafe", {"pending_spent": [point]}),
+    ]:
+        wallet.write_text(json.dumps(result))
+        if command == "reservations-unsafe":
+            wallet.chmod(0o644)
+        before = wallet.read_bytes()
+        subprocess.run([binary, command, wallet], check=True, timeout=30)
+        assert wallet.read_bytes() == before
+print("Orphaned, duplicate, malformed and unsafe-mode reservation fixtures passed.")

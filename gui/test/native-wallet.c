@@ -63,6 +63,18 @@ int main(int argc, char **argv)
         assert(scruple_gui_wallet_next_receive(argv[2], PASS, &rpc, XSL_DEVNET, &next) == SCRUPLE_RECEIVE_STALE);
         assert(!next.key.address[0]);
         return 0;
+    } else if (!strncmp(argv[1], "reservations-", 13)) {
+        assert(argc == 3);
+        ScrupleReservations r;
+        ScrupleReservationStatus status = scruple_gui_wallet_reservations(argv[2], PASS, &r);
+        if (!strcmp(argv[1], "reservations-unlinked"))
+            assert(status == SCRUPLE_RESERVATIONS_OK && r.total == 1 && !r.linked &&
+                   !r.count && !r.transactions);
+        else if (!strcmp(argv[1], "reservations-unsafe"))
+            assert(status == SCRUPLE_RESERVATIONS_WALLET && !r.total);
+        else assert(!strcmp(argv[1], "reservations-invalid") &&
+                    status == SCRUPLE_RESERVATIONS_INVALID && !r.total);
+        return 0;
     } else if (!strcmp(argv[1], "history-browse")) {
         assert(argc == 5);
         XslRpcClient rpc = {argv[3], argv[4], 2000};

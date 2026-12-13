@@ -2,6 +2,7 @@
 #include "wallet_send_devnet.h"
 #include "wallet_pending_status.h"
 #include "wallet_history.h"
+#include "wallet_reservations.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -17,6 +18,17 @@ int main(int argc, char **argv)
 {
     assert(argc == 5 || argc == 7);
     XslRpcClient rpc = {argv[2], argv[3], 3000};
+    if (argc == 7 && !strcmp(argv[4], "reservations")) {
+        ScrupleReservations r;
+        assert(scruple_wallet_reservations(argv[1], password, NULL, &r) == SCRUPLE_RESERVATIONS_OK);
+        if (!strcmp(argv[6], "empty")) assert(!r.total && !r.count);
+        else {
+            assert(!strcmp(argv[6], "held") && r.total == 1 && r.count == 1 && r.linked == 1);
+            assert(r.transactions == 1 && r.rows[0].held == 1 && r.rows[0].inputs == 1);
+            assert(!strcmp(r.rows[0].txid, argv[5]));
+        }
+        return 0;
+    }
     if (argc == 7 && !strcmp(argv[4], "history")) {
         ScrupleWalletHistory h;
         ScrupleHistoryStatus result = scruple_wallet_history(argv[1], password, NULL, &rpc, XSL_DEVNET, &h);
