@@ -111,6 +111,15 @@ encrypted file format. Then run:
 SCRUPLE_GUI_WALLET=1 ./nob gui-native
 ```
 
+In managed private devnet, **Browse wallets** shows the app's `wallets/` directory
+and its default `wallet.json` when present. Browsing never unlocks, writes, or
+sends a wallet. Choose an entry to open it; encrypted files prompt for their
+passphrase. **Open wallet** still lets you choose a file directly. An attached
+node does not cause the desktop to scan its filesystem. Append
+`--wallets /path/to/wallets` to either native launch command to choose a
+different local discovery directory explicitly.
+
+
 Launch as above. **Create wallet** generates 24 recovery words and derives
 receive index 0. Write the words down offline when prompted. **Open wallet**
 opens or switches to an existing private file (mode 0600). The toolbar names the selected

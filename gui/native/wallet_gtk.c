@@ -1,5 +1,6 @@
 #include "wallet_gtk.h"
 #include "wallet.h"
+#include "wallet_catalog.h"
 #include "wallet_crypto.h"
 #include "wallet_qr.h"
 
@@ -13,17 +14,27 @@ static const char wallet_selection_label[] = "scruple-wallet-selection-label";
 static const char wallet_actions_key[] = "scruple-selected-wallet-actions";
 static XslRpcClient wallet_rpc;
 static gboolean working;
-static char *devnet_wallet;
+static char *devnet_wallet, *wallets_directory;
 
 void scruple_gui_wallet_rpc(const char *loopback, const char *cookie, const char *owned_directory)
 {
     wallet_rpc = (XslRpcClient){loopback, cookie, 2500};
     g_clear_pointer(&devnet_wallet, g_free);
+    g_clear_pointer(&wallets_directory, g_free);
     if (owned_directory) {
         char *path = g_build_filename(owned_directory, "wallet.json", NULL);
         devnet_wallet = g_canonicalize_filename(path, NULL);
         g_free(path);
+        path = g_build_filename(owned_directory, "wallets", NULL);
+        wallets_directory = g_canonicalize_filename(path, NULL);
+        g_free(path);
     }
+}
+
+void scruple_gui_wallet_catalog_directory(const char *directory)
+{
+    g_clear_pointer(&wallets_directory, g_free);
+    if (directory) wallets_directory = g_canonicalize_filename(directory, NULL);
 }
 
 void scruple_gui_wallet_drain(void)
@@ -32,6 +43,7 @@ void scruple_gui_wallet_drain(void)
      * managed node stays alive until the existing operation has drained. */
     while (working) g_main_context_iteration(NULL, TRUE);
     g_clear_pointer(&devnet_wallet, g_free);
+    g_clear_pointer(&wallets_directory, g_free);
 }
 
 static GtkWidget *dialog(GtkWindow *parent, const char *title, const char *action)
@@ -408,19 +420,21 @@ static void create_wallet(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
-static void open_wallet(GtkButton *button, GtkWindow *parent)
+/* The catalog suggests candidates only; every route uses the same private
+ * file validation and session acquisition before accepting a wallet. */
+static void open_wallet_path(GtkWindow *parent, const char *path, gboolean prompt)
 {
-    (void)button;
-    if (working) return;
-    char *path = choose(parent, FALSE);
-    if (!path) return;
-    char *pass = ask_passphrase(parent, "Open Scruple wallet", FALSE, NULL);
-    if (!pass) { g_free(path); return; }
+    char *pass = prompt ? ask_passphrase(parent, "Open Scruple wallet", FALSE, NULL) : NULL;
+    if ((prompt && !pass) || !gtk_widget_get_visible(GTK_WIDGET(parent))) {
+        forget_passphrase(pass);
+        return;
+    }
     WalletSession *session = lock_wallet(parent, path);
-    if (!session) { forget_passphrase(pass); g_free(path); return; }
+    if (!session) { forget_passphrase(pass); return; }
     XslWalletReceive address;
     int encrypted;
-    XslWalletViewResult result = scruple_gui_wallet_open(path, *pass ? pass : NULL, &address, &encrypted);
+    XslWalletViewResult result = scruple_gui_wallet_open(path, pass && *pass ? pass : NULL,
+                                                         &address, &encrypted);
     forget_passphrase(pass);
     if (result == XSL_WALLET_VIEW_OK && xsl_wallet_lock_matches(&session->lock, path)) {
         select_wallet(parent, session, encrypted);
@@ -428,7 +442,137 @@ static void open_wallet(GtkButton *button, GtkWindow *parent)
     } else notice(parent, GTK_MESSAGE_ERROR, "Wallet not opened",
                   "Check the passphrase and select a private Scruple wallet file (permissions 0600).");
     session_unref(session);
+}
+
+static void open_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    if (working) return;
+    char *path = choose(parent, FALSE);
+    if (path) open_wallet_path(parent, path, TRUE);
     g_free(path);
+}
+
+typedef struct {
+    char *directory, *explicit_wallet;
+    ScrupleWalletCatalog catalog;
+} CatalogJob;
+
+static void catalog_free(gpointer data)
+{
+    CatalogJob *job = data;
+    scruple_wallet_catalog_free(&job->catalog);
+    g_free(job->directory);
+    g_free(job->explicit_wallet);
+    g_free(job);
+}
+
+static void run_catalog(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    CatalogJob *job = data;
+    g_task_return_boolean(task, scruple_wallet_catalog(job->directory, job->explicit_wallet,
+                                                        &job->catalog));
+}
+
+typedef struct {
+    GtkDialog *dialog;
+    GtkLabel *path;
+    const ScrupleWalletCatalog *catalog;
+    int selected;
+} CatalogPicker;
+
+static void catalog_choice(GtkComboBox *combo, CatalogPicker *picker)
+{
+    int row = gtk_combo_box_get_active(combo);
+    gboolean valid = row >= 0 && (size_t)row < picker->catalog->count;
+    gtk_dialog_set_response_sensitive(picker->dialog, GTK_RESPONSE_ACCEPT,
+                                      valid && row != picker->selected);
+    char *path = valid ? g_filename_display_name(picker->catalog->rows[row].path) : NULL;
+    gtk_label_set_text(picker->path, path ? path : "");
+    g_free(path);
+}
+
+static void show_catalog(GtkWindow *parent, const ScrupleWalletCatalog *catalog)
+{
+    GtkWidget *d = dialog(parent, "Discovered wallets", "_Open selected wallet");
+    g_object_ref_sink(d);
+    gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_ACCEPT, FALSE);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    const char *detail = !catalog->count ? "No private wallet files found. Use Open wallet to choose a file." :
+        catalog->limited ? "Only part of the directory could be listed. Use Open wallet for other files." :
+        "Choose a wallet. No wallet is opened or changed until you confirm.";
+    GtkWidget *label = gtk_label_new(detail);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 4);
+    GtkWidget *list = gtk_combo_box_text_new();
+    /* Keep the combo alive even if a parent close destroys the dialog during
+     * the nested GTK loop, and never reuse a row after the dialog closes. */
+    gtk_box_pack_start(GTK_BOX(box), list, FALSE, FALSE, 4);
+    g_object_ref(list);
+    GtkWidget *file = gtk_label_new("");
+    gtk_label_set_line_wrap(GTK_LABEL(file), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(file), 60);
+    gtk_box_pack_start(GTK_BOX(box), file, FALSE, FALSE, 4);
+    CatalogPicker picker = {GTK_DIALOG(d), GTK_LABEL(file), catalog, -1};
+    for (size_t i = 0; i < catalog->count; ++i) {
+        const ScrupleWalletEntry *entry = &catalog->rows[i];
+        gboolean selected = !g_strcmp0(entry->path, selected_path(parent));
+        if (selected) picker.selected = (int)i;
+        char *name = g_filename_display_name(entry->name);
+        char *text = g_strdup_printf("%s [%s]%s", name,
+            entry->encrypted ? "encrypted" : "unencrypted", selected ? " · selected" : "");
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(list), text);
+        g_free(text);
+        g_free(name);
+    }
+    g_signal_connect(list, "changed", G_CALLBACK(catalog_choice), &picker);
+    if (picker.selected >= 0) gtk_combo_box_set_active(GTK_COMBO_BOX(list), picker.selected);
+    gtk_widget_set_sensitive(list, catalog->count != 0);
+    gtk_widget_show_all(d);
+    int row = gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT ?
+        gtk_combo_box_get_active(GTK_COMBO_BOX(list)) : -1;
+    g_signal_handlers_disconnect_by_data(list, &picker);
+    gtk_widget_destroy(d);
+    g_object_unref(list);
+    g_object_unref(d);
+    if (row >= 0 && row != picker.selected && (size_t)row < catalog->count &&
+        gtk_widget_get_visible(GTK_WIDGET(parent))) {
+        const ScrupleWalletEntry *picked = &catalog->rows[row];
+        open_wallet_path(parent, picked->path, picked->encrypted);
+    }
+}
+
+static void finish_catalog(GObject *source, GAsyncResult *result, gpointer unused)
+{
+    (void)unused;
+    CatalogJob *job = g_task_get_task_data(G_TASK(result));
+    GtkWindow *parent = GTK_WINDOW(source);
+    working = FALSE;
+    if (!gtk_widget_get_visible(GTK_WIDGET(parent))) return;
+    if (g_task_propagate_boolean(G_TASK(result), NULL)) show_catalog(parent, &job->catalog);
+    else notice(parent, GTK_MESSAGE_ERROR, "Wallet directory unavailable",
+                "Check the directory permissions or choose a file with Open wallet.");
+    if (gtk_widget_get_visible(GTK_WIDGET(parent)) && !working)
+        gtk_widget_set_sensitive(g_object_get_data(source, wallet_bar_key), TRUE);
+}
+
+static void browse_wallets(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    if (working) return;
+    CatalogJob *job = g_new0(CatalogJob, 1);
+    job->directory = g_strdup(wallets_directory);
+    job->explicit_wallet = g_strdup(devnet_wallet ? devnet_wallet : selected_path(parent));
+    gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(parent), wallet_bar_key), FALSE);
+    working = TRUE;
+    GTask *task = g_task_new(parent, NULL, finish_catalog, NULL);
+    g_task_set_task_data(task, job, catalog_free);
+    g_task_run_in_thread(task, run_catalog);
+    g_object_unref(task);
 }
 
 static void receive_address(GtkButton *button, GtkWindow *parent)
@@ -1170,8 +1314,11 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
     gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
     GtkWidget *close = gtk_button_new_with_mnemonic("C_lose wallet");
+    GtkWidget *browse = gtk_button_new_with_mnemonic("_Browse wallets");
     gtk_box_pack_start(GTK_BOX(selection), label, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(selection), browse, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(selection), close, FALSE, FALSE, 0);
+    g_signal_connect(browse, "clicked", G_CALLBACK(browse_wallets), window);
     gtk_box_pack_start(GTK_BOX(toolbar), selection, FALSE, FALSE, 0);
     g_signal_connect(close, "clicked", G_CALLBACK(close_wallet), window);
     gtk_box_pack_start(GTK_BOX(toolbar), bar, FALSE, FALSE, 0);

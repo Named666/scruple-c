@@ -851,6 +851,128 @@ static void exercise_recovery_lock(Test *test)
     test->path = former;
 }
 
+typedef struct {
+    const char *choice, *result;
+    gboolean cancel, prompt, saw_list, saw_prompt, saw_result;
+} CatalogFixture;
+
+static gboolean drive_catalog(gpointer data)
+{
+    CatalogFixture *f = data;
+    GtkDialog *d = dialog_named("Discovered wallets");
+    if (d && !f->saw_list) {
+        GtkWidget *list = find_type(GTK_WIDGET(d), GTK_TYPE_COMBO_BOX_TEXT, NULL);
+        g_assert_nonnull(list);
+        GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(list));
+        GtkTreeIter iter;
+        g_assert_true(gtk_tree_model_get_iter_first(model, &iter));
+        unsigned count = 0, choices = 0;
+        int pick = -1;
+        do {
+            char *label = NULL;
+            gtk_tree_model_get(model, &iter, 0, &label, -1);
+            if (!g_strcmp0(label, f->choice)) { pick = (int)count; ++choices; }
+            g_assert_true(g_str_has_prefix(label, "alpha ") || g_str_has_prefix(label, "wallet ") ||
+                          g_str_has_prefix(label, "Zebra "));
+            g_free(label);
+            ++count;
+        } while (gtk_tree_model_iter_next(model, &iter));
+        g_assert_cmpuint(count, ==, 3);
+        g_assert_cmpuint(choices, ==, 1);
+        f->saw_list = TRUE;
+        if (f->cancel) gtk_dialog_response(d, GTK_RESPONSE_CANCEL);
+        else {
+            gtk_combo_box_set_active(GTK_COMBO_BOX(list), pick);
+            gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        }
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Open Scruple wallet");
+    if (d && !f->saw_prompt) {
+        g_assert_true(f->prompt);
+        GtkWidget *p = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(p);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(p)));
+        gtk_entry_set_text(GTK_ENTRY(p), PASSWORD);
+        f->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named(f->result);
+    if (d && f->saw_list && !f->saw_result && !f->cancel) {
+        f->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void exercise_catalog(Test *test)
+{
+    char *dir = g_build_filename(test->directory, "wallets", NULL);
+    g_assert_cmpint(g_mkdir(dir, 0700), ==, 0);
+    char *alpha = g_build_filename(dir, "alpha.json", NULL);
+    char *zebra = g_build_filename(dir, "Zebra.json", NULL);
+    const char *const paths[] = {alpha, zebra};
+    char *before[2];
+    gsize lengths[2];
+    for (unsigned i = 0; i < G_N_ELEMENTS(paths); ++i) {
+        XslWalletReceive receive;
+        char phrase[XSL_BIP39_PHRASE_MAX];
+        g_assert_cmpint(scruple_gui_wallet_create(paths[i], i ? PASSWORD : NULL, phrase, &receive),
+                        ==, XSL_WALLET_CREATE_OK);
+        xsl_wallet_crypto_wipe(phrase, sizeof phrase);
+        g_assert_true(g_file_get_contents(paths[i], &before[i], &lengths[i], NULL));
+    }
+    GtkWidget *browse = find_type(test->toolbar, GTK_TYPE_BUTTON, "_Browse wallets");
+    g_assert_nonnull(browse);
+    CatalogFixture steps[] = {
+        {.choice = "alpha [unencrypted]", .cancel = TRUE},
+        {.choice = "Zebra [encrypted]", .result = "Encrypted wallet opened", .prompt = TRUE},
+        {.choice = "alpha [unencrypted]", .result = "Unencrypted wallet opened"},
+        {.choice = "wallet [encrypted]", .result = "Encrypted wallet opened", .prompt = TRUE},
+    };
+    const char *const expected[] = {test->path, zebra, alpha, test->path};
+    const size_t locked[] = {2, 1, 0, 2};
+    for (size_t i = 0; i < G_N_ELEMENTS(steps); ++i) {
+        CatalogFixture *step = &steps[i];
+        guint tick = g_timeout_add(40, drive_catalog, step);
+        guint watchdog = g_timeout_add_seconds(20, timeout, test);
+        gtk_button_clicked(GTK_BUTTON(browse));
+        while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+        g_source_remove(tick);
+        g_source_remove(watchdog);
+        g_assert_true(step->saw_list);
+        g_assert_cmpint(step->saw_prompt, ==, step->prompt);
+        g_assert_cmpint(step->saw_result, ==, !step->cancel);
+        char *basename = g_filename_display_basename(expected[i]);
+        char *label = g_strdup_printf("Selected wallet: %s (%s)", basename,
+                                       i == 2 ? "unencrypted" : "encrypted");
+        g_assert_nonnull(find_type(test->toolbar, GTK_TYPE_LABEL, label));
+        g_free(label);
+        g_free(basename);
+        for (size_t j = 0; j < G_N_ELEMENTS(paths); ++j)
+            require_lock(paths[j], j == locked[i] ? XSL_WALLET_LOCK_BUSY : XSL_WALLET_LOCK_OK);
+        require_lock(test->path, locked[i] == 2 ? XSL_WALLET_LOCK_BUSY : XSL_WALLET_LOCK_OK);
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(paths); ++i) {
+        char *after;
+        gsize len;
+        g_assert_true(g_file_get_contents(paths[i], &after, &len, NULL));
+        g_assert_cmpuint(len, ==, lengths[i]);
+        g_assert_cmpint(memcmp(before[i], after, len), ==, 0);
+        g_free(after);
+        g_free(before[i]);
+        char *sidecar = g_strconcat(paths[i], ".lock", NULL);
+        g_assert_cmpint(g_unlink(sidecar), ==, 0);
+        g_assert_cmpint(g_unlink(paths[i]), ==, 0);
+        g_free(sidecar);
+    }
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    g_free(dir);
+    g_free(alpha);
+    g_free(zebra);
+}
+
 static gboolean exercise(gpointer data)
 {
     Test *test = data;
@@ -876,6 +998,7 @@ static gboolean exercise(gpointer data)
     exercise_recovery_lock(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
     if (test->miner) {
+        exercise_catalog(test);
         g_assert_nonnull(send);
         XslWalletReceive source;
         int encrypted;
