@@ -61,7 +61,9 @@ On Debian-style Linux with WebKitGTK 2.40 or newer:
 ```sh
 sudo apt-get install pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
 ./nob gui-native
-build/gui-native/scruple-c-gui build/gui-native/assets --devnet build/scruple-c-node
+smoke_dir=$(mktemp -d /tmp/scruple-desktop-smoke.XXXXXXXX) &&
+  TMPDIR="$smoke_dir" build/gui-native/scruple-c-gui \
+    build/gui-native/assets --devnet build/scruple-c-node
 ```
 
 Run these from the repository root in a graphical Linux session. CrossWeb
@@ -71,6 +73,14 @@ and CrossWeb files. The window should show **DEVNET**, validated height
 stay at genesis. The app chooses a loopback RPC port, prints the private
 data directory, and stops its own node when you close the window. It does
 not join a network, start mining, or create a wallet on this path.
+
+Closing the app does not delete its data directory. After a successful
+smoke, remove only the new fixture directory printed by this command:
+`printf '%s\n' "$smoke_dir"`. If this is the exact directory you just
+created and it contains no wallet you want to keep, remove it from the same
+shell with `rm -r -- "$smoke_dir"`. On failure, keep that directory for
+`scruple-gui-*/node.log`. Do not share the RPC cookie or wallet files.
+Never remove all of `TMPDIR` or reuse a directory with existing data.
 
 For pre-fetched dependency checkouts, see the [offline build options](../gui/README.md#build-and-launch-the-linux-desktop-gui).
 This is a Linux source build, not a packaged release or a WSL compatibility
