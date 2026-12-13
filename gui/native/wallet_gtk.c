@@ -4,6 +4,7 @@
 #include "wallet_catalog.h"
 #include "wallet_crypto.h"
 #include "wallet_coin_edit.h"
+#include "wallet_coin_label.h"
 #include "wallet_qr.h"
 
 #include <inttypes.h>
@@ -701,7 +702,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     session_unref(session);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS, BACKUP, COINS, COIN_FREEZE } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY, RESERVATIONS, BACKUP, COINS, COIN_FREEZE, COIN_LABEL } WalletAction;
 
 typedef struct {
     char *path, *password, *phrase;
@@ -717,6 +718,7 @@ typedef struct {
     XslWalletCoinRow coin;
     XslCoinFreeze freeze_status;
     char coin_tip[65];
+    char *coin_label;
     uint64_t coin_height;
     int freeze;
     char *recipient, *amount;
@@ -790,6 +792,9 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
     else if (op->action == COIN_FREEZE) {
         op->freeze_status = xsl_wallet_freeze_leased(op->path, scan_passphrase, &pass, &wallet_rpc,
             &op->session->lock, op->coin_tip, op->coin_height, &op->coin, op->freeze);
+    } else if (op->action == COIN_LABEL) {
+        op->freeze_status = xsl_wallet_coin_label_leased(op->path, scan_passphrase, &pass, &wallet_rpc,
+            &op->session->lock, op->coin_tip, op->coin_height, &op->coin, op->coin_label);
     } else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
@@ -808,74 +813,98 @@ static void select_coin(GtkTreeSelection *selection, GtkDialog *d)
     gboolean selected = gtk_tree_selection_get_selected(selection, &model, &row);
     GtkWidget *action = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_APPLY);
     gtk_widget_set_sensitive(action, selected);
+    gboolean label_oversized = TRUE;
     if (selected) {
         gboolean frozen;
-        gtk_tree_model_get(model, &row, 6, &frozen, -1);
+        gtk_tree_model_get(model, &row, 6, &frozen, 8, &label_oversized, -1);
         gtk_button_set_label(GTK_BUTTON(action), frozen ? "_Unfreeze selected coin" : "_Freeze selected coin");
     }
+    gtk_dialog_set_response_sensitive(d, GTK_RESPONSE_YES, selected && !label_oversized);
 }
 
-static void review_freeze(GtkWindow *parent, const WalletScan *snapshot, const XslWalletCoinRow *coin)
+static void review_coin(GtkWindow *parent, const WalletScan *snapshot, const XslWalletCoinRow *coin,
+                         gboolean editing_label)
 {
     if (!snapshot->session || snapshot->session != selected_wallet(parent) ||
-        !gtk_widget_get_visible(GTK_WIDGET(parent))) return;
+        !gtk_widget_get_visible(GTK_WIDGET(parent)) || (editing_label && coin->label_too_long)) return;
     const int freeze = !coin->frozen;
-    GtkWidget *d = dialog(parent, freeze ? "Confirm coin freeze" : "Confirm coin unfreeze",
-                           freeze ? "_Freeze coin" : "_Unfreeze coin");
+    GtkWidget *d = dialog(parent, editing_label ? "Edit coin label" :
+                           freeze ? "Confirm coin freeze" : "Confirm coin unfreeze",
+                           editing_label ? "_Save label" : freeze ? "_Freeze coin" : "_Unfreeze coin");
     g_object_ref_sink(d);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
     char *text = g_strdup_printf(
         "%s %" PRIu64 ":%" PRIu32 ":%" PRIu32 " at local height %" PRIu64
-        "?\n\nThis changes only the selected wallet's freeze setting. It does not send a transaction or change any pending reservation.",
-        freeze ? "Freeze" : "Unfreeze", coin->point.height, coin->point.tx_index,
-        coin->point.out_index, snapshot->coins.height);
+        "?\n\n%s It does not send a transaction or change any pending reservation.",
+        editing_label ? "Label coin" : freeze ? "Freeze" : "Unfreeze", coin->point.height, coin->point.tx_index,
+        coin->point.out_index, snapshot->coins.height,
+        editing_label ? "Leave the label blank to remove it." : "This changes only the selected wallet's freeze setting.");
     GtkWidget *label = gtk_label_new(text);
     g_free(text);
     gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(label), 60);
     gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 6);
+    GtkWidget *name = NULL;
+    if (editing_label) {
+        name = gtk_entry_new();
+        gtk_entry_set_placeholder_text(GTK_ENTRY(name), "Coin label");
+        gtk_entry_set_max_length(GTK_ENTRY(name), XSL_WALLET_COIN_LABEL_BYTES - 1);
+        gtk_entry_set_text(GTK_ENTRY(name), coin->label);
+        gtk_box_pack_start(GTK_BOX(box), name, FALSE, FALSE, 4);
+        g_object_ref(name);
+    }
     GtkWidget *password = secret_input(box, "Wallet passphrase (blank if unencrypted)");
     g_object_ref(password);
     gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
     gtk_widget_show_all(d);
-    char *pass = NULL;
+    char *pass = NULL, *draft = NULL;
     if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT &&
-        gtk_widget_get_visible(GTK_WIDGET(parent)))
+        gtk_widget_get_visible(GTK_WIDGET(parent))) {
         pass = g_strdup(gtk_entry_get_text(GTK_ENTRY(password)));
+        if (name) draft = g_strdup(gtk_entry_get_text(GTK_ENTRY(name)));
+    }
+    if (name) g_object_unref(name);
     gtk_entry_set_text(GTK_ENTRY(password), "");
     g_object_unref(password);
     gtk_widget_destroy(d);
     g_object_unref(d);
     if (pass && !working && snapshot->session == selected_wallet(parent)) {
         WalletScan *op = g_new0(WalletScan, 1);
-        *op = (WalletScan){.action = COIN_FREEZE, .path = g_strdup(snapshot->path),
-            .session = session_ref(snapshot->session), .password = pass, .coin = *coin,
-            .coin_height = snapshot->coins.height, .freeze = freeze};
+        *op = (WalletScan){.action = editing_label ? COIN_LABEL : COIN_FREEZE,
+            .path = g_strdup(snapshot->path), .session = session_ref(snapshot->session), .password = pass,
+            .coin = *coin, .coin_height = snapshot->coins.height, .freeze = freeze, .coin_label = draft};
         memcpy(op->coin_tip, snapshot->coins.tip, sizeof op->coin_tip);
         queue_wallet_action(parent, op);
-    } else forget_passphrase(pass);
+    } else {
+        forget_passphrase(pass);
+        g_free(draft);
+    }
 }
 
-static void show_freeze(GtkWindow *parent, const WalletScan *op)
+static void show_coin_change(GtkWindow *parent, const WalletScan *op)
 {
+    gboolean label = op->action == COIN_LABEL;
     switch (op->freeze_status) {
     case XSL_COIN_FREEZE_OK:
-        notice(parent, GTK_MESSAGE_INFO, op->freeze ? "Coin frozen" : "Coin unfrozen",
+        notice(parent, GTK_MESSAGE_INFO, label ? "Coin label saved" : op->freeze ? "Coin frozen" : "Coin unfrozen",
                "Only wallet metadata changed. Reopen Coins to refresh the list.");
         break;
     case XSL_COIN_FREEZE_UNCHANGED:
-        notice(parent, GTK_MESSAGE_INFO, "Coin unchanged", "It already has that freeze state.");
+        notice(parent, GTK_MESSAGE_INFO, label ? "Coin label unchanged" : "Coin unchanged",
+               label ? "It already has that label." : "It already has that freeze state.");
         break;
     case XSL_COIN_FREEZE_UNCERTAIN:
         notice(parent, GTK_MESSAGE_WARNING, "Coin state not confirmed",
                "The wallet write may have happened. Reopen Coins and check before trying again.");
         break;
     default:
-        notice(parent, GTK_MESSAGE_WARNING, "Coin unchanged",
+        notice(parent, GTK_MESSAGE_WARNING, label ? "Coin label unchanged" : "Coin unchanged",
                op->freeze_status == XSL_COIN_FREEZE_STALE
-                 ? "The coin or chain tip changed. Reopen Coins to review it again."
-                 : "Check the wallet, passphrase and authenticated local node.");
+                 ? "The coin, label or chain tip changed. Reopen Coins to review it again."
+                 : label && op->freeze_status == XSL_COIN_FREEZE_INVALID
+                     ? "Use a label of at most 127 UTF-8 bytes after trimming."
+                     : "Check the wallet, passphrase and authenticated local node.");
         break;
     }
 }
@@ -893,14 +922,16 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
     GtkWidget *d = dialog(parent, "Coins", "_Done");
     g_object_ref_sink(d);
     gtk_dialog_add_button(GTK_DIALOG(d), "_Freeze selected coin", GTK_RESPONSE_APPLY);
+    gtk_dialog_add_button(GTK_DIALOG(d), "Edit coin _label", GTK_RESPONSE_YES);
     gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_APPLY, FALSE);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(d), GTK_RESPONSE_YES, FALSE);
     gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_ACCEPT);
     gtk_window_set_default_size(GTK_WINDOW(d), 880, 420);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
     char summary[160];
     g_snprintf(summary, sizeof summary,
-        page->count ? "%zu of %zu confirmed wallet outputs at height %" PRIu64 ". Select a coin to review a freeze or unfreeze." :
+        page->count ? "%zu of %zu confirmed wallet outputs at height %" PRIu64 ". Select a coin to change its local freeze state or label." :
                       "No confirmed wallet outputs (%zu of %zu) at height %" PRIu64 ".",
         page->count, page->total, page->height);
     GtkWidget *label = gtk_label_new(summary);
@@ -909,9 +940,9 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
 
     static const char *const titles[] = {"Outpoint", "State", "Amount (XSL)",
                                          "Confirmations", "Label", "Creating transaction"};
-    GtkListStore *store = gtk_list_store_new(8, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
+    GtkListStore *store = gtk_list_store_new(9, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
                                             G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
-                                            G_TYPE_BOOLEAN, G_TYPE_UINT);
+                                            G_TYPE_BOOLEAN, G_TYPE_UINT, G_TYPE_BOOLEAN);
     const uint64_t unit = UINT64_C(100000000);
     for (size_t i = 0; i < page->count; ++i) {
         const XslWalletCoinRow *c = &page->rows[i];
@@ -934,7 +965,8 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
                      g_utf8_make_valid(c->label, -1);
         GtkTreeIter row;
         gtk_list_store_insert_with_values(store, &row, -1, 0, point, 1, state, 2, amount,
-                                         3, conf, 4, name, 5, txid, 6, (gboolean)c->frozen, 7, (guint)i, -1);
+                                         3, conf, 4, name, 5, txid, 6, (gboolean)c->frozen, 7, (guint)i,
+                                         8, (gboolean)c->label_too_long, -1);
         g_free(name);
         g_free(state);
     }
@@ -955,7 +987,8 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
     gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 6);
     gtk_widget_show_all(d);
     guint selected = G_MAXUINT;
-    if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_APPLY) {
+    gint response = gtk_dialog_run(GTK_DIALOG(d));
+    if (response == GTK_RESPONSE_APPLY || response == GTK_RESPONSE_YES) {
         GtkTreeModel *model;
         GtkTreeIter row;
         if (gtk_tree_selection_get_selected(selection, &model, &row))
@@ -964,7 +997,7 @@ static void show_coins(GtkWindow *parent, const WalletScan *op)
     g_object_unref(selection);
     gtk_widget_destroy(d);
     g_object_unref(d);
-    if (selected < page->count) review_freeze(parent, op, &page->rows[selected]);
+    if (selected < page->count) review_coin(parent, op, &page->rows[selected], response == GTK_RESPONSE_YES);
 }
 
 static void show_balance(GtkWindow *parent, const WalletScan *op)
@@ -1346,7 +1379,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         else if (op->action == RESERVATIONS) show_reservations(parent, op);
         else if (op->action == BALANCE) show_balance(parent, op);
         else if (op->action == COINS) show_coins(parent, op);
-        else if (op->action == COIN_FREEZE) show_freeze(parent, op);
+        else if (op->action == COIN_FREEZE || op->action == COIN_LABEL) show_coin_change(parent, op);
         else if (op->action == BACKUP) {
             if (op->backup_status == XSL_WALLET_VIEW_OK) display_backup(parent, op->backup);
             else if (op->backup_status == XSL_WALLET_VIEW_NO_KEY)
@@ -1379,6 +1412,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
     g_free(op->path);
     g_free(op->recipient);
     g_free(op->amount);
+    g_free(op->coin_label);
     xsl_wallet_crypto_wipe(op->backup, sizeof op->backup);
     session_unref(op->session);
     g_free(op);
