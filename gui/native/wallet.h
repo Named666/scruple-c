@@ -25,6 +25,8 @@ XslWalletAppendResult scruple_gui_wallet_receive(const char *, const char *,
 XslWalletCreateResult scruple_gui_wallet_recover(const char *, const char *, const char *);
 XslRescanResult scruple_gui_wallet_rescan(const char *, const char *, const XslRpcClient *,
     XslRescanSummary *);
+XslRescanResult scruple_gui_wallet_rescan_leased(const char *, const char *,
+    const XslRpcClient *, XslRescanSummary *, const XslWalletLock *);
 XslWalletBalanceResult scruple_gui_wallet_balance(const char *, const char *, const XslRpcClient *,
     XslWalletBalance *);
 /* Sender-side estimate only; NULL amount explicitly means Send Max. */

@@ -2,6 +2,7 @@
 #define XSL_WALLET_RESCAN_H
 #include "rpc_client.h"
 #include "wallet_view.h"
+#include "wallet_lock.h"
 
 typedef enum {
     XSL_RESCAN_OK, XSL_RESCAN_INVALID, XSL_RESCAN_BUSY,
@@ -18,4 +19,7 @@ typedef struct {
 /* Atomically stores discovered HD keys and counters only. */
 XslRescanResult xsl_wallet_rescan(const char *, XslWalletPassphrase, void *,
                                 const XslRpcClient *, uint32_t, XslRescanSummary *);
+/* Caller retains the exact exclusive lease and serializes its use. */
+XslRescanResult xsl_wallet_rescan_leased(const char *, XslWalletPassphrase, void *,
+    const XslRpcClient *, uint32_t, XslRescanSummary *, const XslWalletLock *);
 #endif

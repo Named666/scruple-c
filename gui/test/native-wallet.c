@@ -210,7 +210,18 @@ int main(int argc, char **argv)
         XslRpcClient rpc = {argv[3], argv[4], 2000};
         XslRescanSummary summary;
         assert(scruple_gui_wallet_rescan(argv[2], "wrong", &rpc, &summary) == XSL_RESCAN_AUTH);
-        assert(scruple_gui_wallet_rescan(argv[2], PASS, &rpc, &summary) == XSL_RESCAN_OK);
+        XslWalletLock scan_lock, competing_lock;
+        assert(xsl_wallet_lock_acquire(argv[2], &scan_lock) == XSL_WALLET_LOCK_OK);
+        assert(scruple_gui_wallet_rescan(argv[2], PASS, &rpc, &summary) == XSL_RESCAN_BUSY);
+        assert(scruple_gui_wallet_rescan_leased(argv[2], "wrong", &rpc, &summary, &scan_lock)
+               == XSL_RESCAN_AUTH);
+        assert(scruple_gui_wallet_rescan_leased(argv[2], PASS, &rpc, &summary, &scan_lock)
+               == XSL_RESCAN_OK);
+        assert(xsl_wallet_lock_acquire(argv[2], &competing_lock) == XSL_WALLET_LOCK_BUSY);
+        xsl_wallet_lock_release(&scan_lock);
+        XslRescanSummary rejected;
+        assert(scruple_gui_wallet_rescan_leased(argv[2], PASS, &rpc, &rejected, &scan_lock)
+               == XSL_RESCAN_IO);
         if (!strcmp(argv[1], "funded-rescan")) {
             assert(summary.utxos == 1 && summary.balance == UINT64_C(100000000) && summary.highest_used == 38);
             assert(summary.derived >= XSL_WALLET_DEFAULT_GAP);
