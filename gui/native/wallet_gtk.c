@@ -6,6 +6,7 @@
 #include <string.h>
 
 static const char wallet_path_key[] = "scruple-native-wallet-path";
+static const char last_txid_key[] = "scruple-native-last-devnet-txid";
 static const char wallet_bar_key[] = "scruple-native-wallet-bar";
 static XslRpcClient wallet_rpc;
 static gboolean working;
@@ -236,7 +237,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS } WalletAction;
 
 typedef struct {
     char *path, *password, *phrase;
@@ -253,6 +254,9 @@ typedef struct {
     XslDevnetReviewInfo review_info;
     XslDevnetSendStatus send_status;
     XslDevnetSendReceipt receipt;
+    char txid[65];
+    XslPendingStatus observation_status;
+    XslPendingObservation observation;
 } WalletScan;
 
 static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -274,6 +278,9 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
             op->recipient, op->amount, &op->review, &op->review_info);
     else if (op->action == PAYMENT_CONFIRM)
         op->send_status = scruple_gui_wallet_confirm(op->review, pass, &op->receipt);
+    else if (op->action == PAYMENT_STATUS)
+        op->observation_status = scruple_gui_wallet_observe(op->path, pass, &wallet_rpc,
+            op->txid, &op->observation);
     else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
@@ -433,10 +440,54 @@ static void show_submission(GtkWindow *parent, const WalletScan *op)
         title = "Payment not submitted";
         detail = "Wallet reservation durability could not be verified. Inspect the wallet before trying again.";
     }
+    if (op->receipt.txid[0])
+        g_object_set_data_full(G_OBJECT(parent), last_txid_key, g_strdup(op->receipt.txid), g_free);
     char *message = op->receipt.txid[0] ? g_strdup_printf("%s\n\nTransaction: %s", detail, op->receipt.txid) : NULL;
     notice(parent, status == XSL_DEVNET_SEND_OK ? GTK_MESSAGE_INFO : GTK_MESSAGE_WARNING,
            title, message ? message : detail);
     g_free(message);
+}
+
+static void show_observation(GtkWindow *parent, const WalletScan *op)
+{
+    const char *title = "Payment status unknown";
+    const char *detail = "The node has not verified this saved payment. Inputs were not released and nothing was resent.";
+    char *confirmed = NULL;
+    switch (op->observation_status) {
+    case XSL_PENDING_STATUS_MEMPOOL:
+        title = "Payment in local mempool";
+        detail = "The node has the exact saved payment. It is not confirmed.";
+        break;
+    case XSL_PENDING_STATUS_CONFIRMED:
+        title = "Payment confirmed locally";
+        confirmed = g_strdup_printf("The exact saved payment appears at active height %" PRIu64 ".\nBlock: %s",
+                                    op->observation.height, op->observation.block_hash);
+        detail = confirmed;
+        break;
+    case XSL_PENDING_STATUS_STALE:
+        detail = "The local chain changed during the check. Check again; no wallet changes were made.";
+        break;
+    case XSL_PENDING_STATUS_LOCAL_MISSING:
+        detail = "This wallet has no saved signed payment for that transaction ID.";
+        break;
+    case XSL_PENDING_STATUS_BAD_WALLET:
+        detail = "Check the private wallet file and passphrase.";
+        break;
+    case XSL_PENDING_STATUS_BAD_REQUEST:
+        detail = "Enter a 64-character hexadecimal transaction ID.";
+        break;
+    case XSL_PENDING_STATUS_WRONG_NETWORK:
+    case XSL_PENDING_STATUS_RPC:
+        detail = "The private devnet could not be reached or verified.";
+        break;
+    case XSL_PENDING_STATUS_MISMATCH:
+        detail = "The node's transaction does not match this wallet's saved payment. Inputs were not released.";
+        break;
+    case XSL_PENDING_STATUS_UNKNOWN:
+        break;
+    }
+    notice(parent, GTK_MESSAGE_INFO, title, detail);
+    g_free(confirmed);
 }
 
 static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
@@ -450,6 +501,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         if (op->action == PAYMENT_PREVIEW) show_payment_preview(parent, op);
         else if (op->action == PAYMENT_REVIEW) show_review(parent, op);
         else if (op->action == PAYMENT_CONFIRM) show_submission(parent, op);
+        else if (op->action == PAYMENT_STATUS) show_observation(parent, op);
         else if (op->action == BALANCE) show_balance(parent, op);
         else if (op->creation != XSL_WALLET_CREATE_OK) {
             notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
@@ -592,10 +644,50 @@ static void review_wallet(GtkButton *button, GtkWindow *parent)
     payment_form(parent, TRUE);
 }
 
+static void observe_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    if (working) return;
+    char *path = g_strdup(g_object_get_data(G_OBJECT(parent), wallet_path_key));
+    if (!path || !devnet_wallet || strcmp(path, devnet_wallet)) {
+        notice(parent, GTK_MESSAGE_INFO, "Open this session's devnet wallet",
+               "This check is for payments saved in the session's default private wallet.");
+        g_free(path);
+        return;
+    }
+    GtkWidget *d = dialog(parent, "Check private devnet payment", "_Check read-only");
+    g_object_ref_sink(d);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    GtkWidget *txid = preview_entry(box, "Saved transaction ID", 64);
+    const char *last = g_object_get_data(G_OBJECT(parent), last_txid_key);
+    if (last) gtk_entry_set_text(GTK_ENTRY(txid), last);
+    GtkWidget *password = secret_input(box, "Wallet passphrase (blank if unencrypted)");
+    g_object_ref(password);
+    gtk_widget_show_all(d);
+    WalletScan *op = NULL;
+    if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT) {
+        op = g_new0(WalletScan, 1);
+        *op = (WalletScan){.path = path, .password = g_strdup(gtk_entry_get_text(GTK_ENTRY(password))),
+                           .action = PAYMENT_STATUS};
+        g_strlcpy(op->txid, gtk_entry_get_text(GTK_ENTRY(txid)), sizeof op->txid);
+    }
+    gtk_entry_set_text(GTK_ENTRY(password), "");
+    g_object_unref(password);
+    gtk_widget_destroy(d);
+    g_object_unref(d);
+    if (op) queue_wallet_action(parent, op);
+    else g_free(path);
+}
+
 GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
 {
+    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_container_set_border_width(GTK_CONTAINER(bar), 6);
+    GtkWidget *payments = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_pack_start(GTK_BOX(toolbar), bar, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), payments, FALSE, FALSE, 0);
+    gtk_container_set_border_width(GTK_CONTAINER(toolbar), 6);
     GtkWidget *create = gtk_button_new_with_mnemonic("_Create wallet");
     GtkWidget *open = gtk_button_new_with_mnemonic("_Open wallet");
     GtkWidget *receive = gtk_button_new_with_mnemonic("_New receive address");
@@ -603,17 +695,20 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *rescan = gtk_button_new_with_mnemonic("_Rescan wallet");
     GtkWidget *balance = gtk_button_new_with_mnemonic("Wallet _balance");
     GtkWidget *preview = gtk_button_new_with_mnemonic("_Payment preview");
-    g_object_set_data(G_OBJECT(window), wallet_bar_key, bar);
+    g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), receive, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), recover, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), rescan, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), balance, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(bar), preview, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(payments), preview, FALSE, FALSE, 0);
     if (owns_devnet) {
         GtkWidget *send = gtk_button_new_with_mnemonic("Send on private _devnet");
-        gtk_box_pack_start(GTK_BOX(bar), send, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(payments), send, FALSE, FALSE, 0);
+        GtkWidget *observe = gtk_button_new_with_mnemonic("Check devnet _payment");
+        gtk_box_pack_start(GTK_BOX(payments), observe, FALSE, FALSE, 0);
+        g_signal_connect(observe, "clicked", G_CALLBACK(observe_wallet), window);
         g_signal_connect(send, "clicked", G_CALLBACK(review_wallet), window);
     }
     g_signal_connect(preview, "clicked", G_CALLBACK(preview_wallet), window);
@@ -623,5 +718,5 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     g_signal_connect(create, "clicked", G_CALLBACK(create_wallet), window);
     g_signal_connect(open, "clicked", G_CALLBACK(open_wallet), window);
     g_signal_connect(receive, "clicked", G_CALLBACK(receive_address), window);
-    return bar;
+    return toolbar;
 }

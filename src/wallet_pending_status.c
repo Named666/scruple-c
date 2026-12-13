@@ -1,5 +1,6 @@
 #include "wallet_pending_status.h"
 #include "wallet_document.h"
+#include "wallet_payment_internal.h"
 #include "block.h"
 #include "wire_internal.h"
 
@@ -30,10 +31,11 @@ static int decode(XslJsonView view, size_t cap, XslWalletBytes *out)
 }
 
 static XslPendingStatus local_tx(const char *path, const char *txid, XslWalletPassphrase password,
-                                void *ctx, XslWalletBytes *out, XslPendingObservation *observation)
+                                void *ctx, XslWalletBytes *out, XslPendingObservation *observation,
+                                int private_only)
 {
     XslWalletDocument doc;
-    observation->wallet = xsl_wallet_document_load(path, 0, password, ctx, &doc);
+    observation->wallet = xsl_wallet_document_load(path, private_only, password, ctx, &doc);
     if (observation->wallet != XSL_WALLET_VIEW_OK) return XSL_PENDING_STATUS_BAD_WALLET;
     const char *const names[] = {"pending_tx_raw"}, *const ids[] = {txid};
     XslJsonView f[1], row[1];
@@ -135,9 +137,10 @@ done:
     return r;
 }
 
-XslPendingStatus xsl_wallet_pending_status(const char *path, const char *txid, XslNetwork network,
+static XslPendingStatus pending_status(const char *path, const char *txid, XslNetwork network,
                                           XslWalletPassphrase password, void *ctx,
-                                          const XslRpcClient *client, XslPendingObservation *obs)
+                                          const XslRpcClient *client, XslPendingObservation *obs,
+                                       int private_only)
 {
     static const char *const networks[] = {"mainnet", "testnet", "devnet"};
     if (!obs) return XSL_PENDING_STATUS_BAD_REQUEST;
@@ -150,10 +153,29 @@ XslPendingStatus xsl_wallet_pending_status(const char *path, const char *txid, X
     normalized[64] = 0;
     XslRpcPin *node = NULL;
     XslWalletBytes local = {0};
-    XslPendingStatus r = local_tx(path, normalized, password, ctx, &local, obs);
+    XslPendingStatus r = local_tx(path, normalized, password, ctx, &local, obs, private_only);
     if (r != XSL_PENDING_STATUS_UNKNOWN) goto done;
     obs->rpc = xsl_rpc_pin(client, &node);
     if (obs->rpc != XSL_RPC_CALL_OK) { r = XSL_PENDING_STATUS_RPC; goto done; }
+    if (private_only) {
+        XslWalletTip before, after;
+        XslPreviewStatus status = xsl_wallet_read_tip(node, network, &before, &obs->rpc);
+        if (status != XSL_PREVIEW_OK) {
+            r = status == XSL_PREVIEW_CHAIN ? XSL_PENDING_STATUS_WRONG_NETWORK : XSL_PENDING_STATUS_RPC;
+            goto done;
+        }
+        r = check_node(node, normalized, &local, obs);
+        if (r == XSL_PENDING_STATUS_RPC) goto done;
+        status = xsl_wallet_read_tip(node, network, &after, &obs->rpc);
+        if (status != XSL_PREVIEW_OK || before.height != after.height ||
+            memcmp(before.id, after.id, sizeof before.id) ||
+            (r == XSL_PENDING_STATUS_CONFIRMED && obs->height > after.height)) {
+            obs->height = 0;
+            obs->block_hash[0] = 0;
+            r = status == XSL_PREVIEW_RPC ? XSL_PENDING_STATUS_RPC : XSL_PENDING_STATUS_STALE;
+        }
+        goto done;
+    }
     XslRpcAnswer info;
     obs->rpc = xsl_rpc_pinned_read(node, XSL_RPC_READ_INFO, 0, NULL, 0, &info);
     if (obs->rpc != XSL_RPC_CALL_OK) { r = XSL_PENDING_STATUS_RPC; goto done; }
@@ -168,4 +190,16 @@ done:
     xsl_wallet_bytes_wipe(local);
     xsl_rpc_unpin(node);
     return r;
+}
+
+XslPendingStatus xsl_wallet_pending_status(const char *path, const char *txid, XslNetwork network,
+    XslWalletPassphrase password, void *ctx, const XslRpcClient *client, XslPendingObservation *obs)
+{
+    return pending_status(path, txid, network, password, ctx, client, obs, 0);
+}
+
+XslPendingStatus xsl_wallet_pending_status_private(const char *path, const char *txid, XslNetwork network,
+    XslWalletPassphrase password, void *ctx, const XslRpcClient *client, XslPendingObservation *obs)
+{
+    return pending_status(path, txid, network, password, ctx, client, obs, 1);
 }

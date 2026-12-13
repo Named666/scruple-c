@@ -731,6 +731,7 @@ static int pending_status(int argc, char **argv)
     case XSL_PENDING_STATUS_BAD_REQUEST: fputs("error: invalid request\n", stderr); break;
     case XSL_PENDING_STATUS_WRONG_NETWORK: fputs("error: RPC node is not on the requested network\n", stderr); break;
     case XSL_PENDING_STATUS_RPC: fprintf(stderr, "error: %s\n", xsl_rpc_call_error(obs.rpc)); break;
+    case XSL_PENDING_STATUS_STALE: fputs("error: active tip changed; reservation unchanged\n", stderr); break;
     }
     return 1;
 usage:

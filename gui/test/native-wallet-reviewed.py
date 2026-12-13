@@ -55,6 +55,17 @@ def confirm(p):
 assert rpc("info")["network"] == "devnet"
 assert not rpc("peers")
 assert rpc("info")["height"] == 2
+
+
+def observe(txid, result, endpoint=addr):
+    before = wallet.read_bytes()
+    subprocess.run([binary, wallet, endpoint, cookie, "observe", txid, result],
+                   check=True, timeout=25)
+    assert wallet.read_bytes() == before
+
+
+observe("12" * 32, "missing")
+
 with review("changed") as p:
     wallet.write_bytes(original_wallet + b"\n")
     edited = wallet.read_bytes()
@@ -123,8 +134,52 @@ with review("sent") as p:
 assert wallet.read_bytes() != original_wallet
 tx = rpc("get_tx", txid=txid)
 assert tx["status"] == "mempool" and tx["fee"] == 341 and tx["bytes"] == 341
+observe(txid, "mempool")
 mine()
 assert rpc("get_tx", txid=txid)["status"] == "confirmed"
+observe(txid, "confirmed")
+wallet.chmod(0o644)
+try:
+    observe(txid, "unsafe-file")
+finally:
+    wallet.chmod(0o600)
+
+
+class ReplacedTip(Proxy):
+    info_calls = 0
+    methods = []
+
+    def do_POST(self):
+        assert self.headers["X-Scruple-Cookie"] == node_token
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method = q["method"]
+        self.methods.append(method)
+        assert method in ("info", "get_tx", "get_block")
+        result = rpc(method, **q["params"])
+        if method == "info":
+            self.__class__.info_calls += 1
+            if self.info_calls == 2:
+                h = result["tip_hash"]
+                result["tip_hash"] = ("0" if h[0] != "0" else "1") + h[1:]
+        data = json.dumps({"ok": True, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+with HTTPServer(("127.0.0.1", 0), ReplacedTip) as server:
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        observe(txid, "stale", f"127.0.0.1:{server.server_port}")
+    finally:
+        server.shutdown()
+        thread.join()
+    assert ReplacedTip.methods == ["info", "get_tx", "get_block", "info"]
+
 coins = rpc("utxos", addr_hashes=["71" + "00" * 31])
 assert len(coins) == 1 and coins[0]["utxo"]["output"]["amount"] == 10000000
 print("Reviewed payment refused changed wallet, tip and creating txid; exact devnet payment confirmed once.")
+print("Desktop observer distinguished mempool, exact confirmation and same-height tip change without writing the wallet.")
