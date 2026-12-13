@@ -15,6 +15,10 @@ XslWalletCreateResult scruple_gui_wallet_create(const char *, const char *,
     char [static XSL_BIP39_PHRASE_MAX], XslWalletReceive *);
 XslWalletViewResult scruple_gui_wallet_open(const char *, const char *,
     XslWalletReceive *, int *);
+/* Native-only recovery phrase. Caller must wipe output after use. Returns
+ * NO_KEY for wallets without stored mnemonic entropy. No writes or RPC. */
+XslWalletViewResult scruple_gui_wallet_backup(const char *, const char *,
+    char [static XSL_BIP39_PHRASE_MAX]);
 XslWalletAppendResult scruple_gui_wallet_receive(const char *, const char *,
     XslWalletReceive *);
 /* A restored wallet remains saved even if the separately reported scan fails. */

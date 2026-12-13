@@ -3,6 +3,7 @@
 #include "wallet_view.h"
 #include "json_view.h"
 #include "address.h"
+#include "bip39.h"
 #include <sys/stat.h>
 
 enum { XSL_WALLET_FILE_MAX = 32 * 1024 * 1024 };
@@ -41,4 +42,7 @@ typedef struct {
 
 int xsl_wallet_read_key(XslJsonView, XslWalletPublicKey *, int validate);
 int xsl_wallet_read_hd(XslJsonView seed, XslJsonView entropy, uint8_t *out_seed);
+/* Empty output means no stored mnemonic. On error, output remains empty. */
+int xsl_wallet_read_recovery(XslJsonView seed, XslJsonView entropy,
+                            char words[static XSL_BIP39_PHRASE_MAX]);
 #endif

@@ -2,6 +2,7 @@
  * Drive the same buttons, file chooser and masked entries a user sees. */
 #define _POSIX_C_SOURCE 200809L
 #include "wallet.h"
+#include "wallet_crypto.h"
 #include "devnet.h"
 #include "wallet_gtk.h"
 
@@ -10,7 +11,7 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED, HISTORY_EMPTY, HISTORY_MINED, HISTORY_PENDING, HISTORY_CONFIRMED, HISTORY_BROWSE, RESERVE_EMPTY, RESERVE_HELD, BACKUP_CANCEL, BACKUP_BAD_PASS, BACKUP_REVEAL } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
@@ -21,6 +22,7 @@ typedef struct {
     const char *miner;
     XslRpcClient rpc;
     char recipient[XSL_ADDRESS_TEXT_MAX], txid[65];
+    char words[XSL_BIP39_PHRASE_MAX]; /* Disposable fixture only. */
     char *original;
     gsize original_size;
 } Test;
@@ -409,9 +411,45 @@ static gboolean handle_reservations(Test *test)
     return G_SOURCE_CONTINUE;
 }
 
+static gboolean handle_backup(Test *test)
+{
+    GtkDialog *d = dialog_named("Reveal recovery words?");
+    if (d && !test->saw_review) {
+        test->saw_review = TRUE;
+        gtk_dialog_response(d, test->action == BACKUP_CANCEL ? GTK_RESPONSE_CANCEL : GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named("Unlock recovery words");
+    if (d && !test->saw_prompt) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(pass);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(pass), test->action == BACKUP_BAD_PASS ? "wrong" : PASSWORD);
+        test->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    d = dialog_named(test->action == BACKUP_BAD_PASS ? NULL : "Back up your recovery words offline");
+    if (d && test->saw_prompt && !test->saw_result) {
+        if (test->action == BACKUP_BAD_PASS) {
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Recovery words not revealed"));
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_LABEL, test->words));
+        } else {
+            GtkWidget *label = find_type(GTK_WIDGET(d), GTK_TYPE_LABEL, test->words);
+            g_assert_nonnull(label);
+            g_assert_false(gtk_label_get_selectable(GTK_LABEL(label)));
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_BUTTON, "Copy"));
+        }
+        test->saw_result = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_CLOSE);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static gboolean handle_dialog(gpointer data)
 {
     Test *test = data;
+    if (test->action >= BACKUP_CANCEL) return handle_backup(test);
     if (test->action >= RESERVE_EMPTY) return handle_reservations(test);
     if (test->action >= HISTORY_EMPTY) return handle_history(test);
     if (test->action >= NEXT_ZERO) return handle_next(test);
@@ -471,6 +509,7 @@ static gboolean handle_dialog(gpointer data)
             for (const char *c = gtk_label_get_text(GTK_LABEL(label)); *c; ++c) spaces += *c == ' ';
             g_assert_cmpuint(spaces, ==, 23);
             g_list_free(children);
+            g_strlcpy(test->words, gtk_label_get_text(GTK_LABEL(label)), sizeof test->words);
             test->saw_backup = TRUE;
             gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         }
@@ -555,6 +594,26 @@ static void exercise_reservations(Test *test, Action action)
     g_assert_true(test->saw_result);
 }
 
+static void exercise_backup(Test *test)
+{
+    GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON, "Recovery _words");
+    g_assert_nonnull(button);
+    for (test->action = BACKUP_CANCEL; test->action <= BACKUP_REVEAL; ++test->action) {
+        test->saw_review = test->saw_prompt = test->saw_result = FALSE;
+        guint tick = g_timeout_add(40, handle_dialog, test);
+        guint watchdog = g_timeout_add_seconds(15, timeout, test);
+        gtk_button_clicked(GTK_BUTTON(button));
+        while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+        g_source_remove(tick);
+        g_source_remove(watchdog);
+        g_assert_true(test->saw_review);
+        g_assert_cmpint(test->saw_prompt, ==, test->action != BACKUP_CANCEL);
+        g_assert_cmpint(test->saw_result, ==, test->action != BACKUP_CANCEL);
+        g_assert_null(dialog_named("Back up your recovery words offline"));
+    }
+    xsl_wallet_crypto_wipe(test->words, sizeof test->words);
+}
+
 static gboolean exercise(gpointer data)
 {
     Test *test = data;
@@ -574,6 +633,7 @@ static gboolean exercise(gpointer data)
         g_assert_true(test->saw_prompt);
         g_assert_true(test->saw_result);
     }
+    exercise_backup(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
     if (test->miner) {
         g_assert_nonnull(send);
