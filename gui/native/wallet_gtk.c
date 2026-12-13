@@ -339,7 +339,7 @@ static void receive_address(GtkButton *button, GtkWindow *parent)
     g_free(path);
 }
 
-typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE } WalletAction;
+typedef enum { RESCAN, RECOVER, BALANCE, PAYMENT_PREVIEW, PAYMENT_REVIEW, PAYMENT_CONFIRM, PAYMENT_STATUS, NEXT_RECEIVE, HISTORY } WalletAction;
 
 typedef struct {
     char *path, *password, *phrase;
@@ -362,6 +362,8 @@ typedef struct {
     int receive_net;
     ScrupleNextReceive next_receive;
     ScrupleReceiveStatus receive_status;
+    ScrupleWalletHistory history;
+    ScrupleHistoryStatus history_status;
 } WalletScan;
 
 static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -391,6 +393,12 @@ static void run_scan(GTask *task, gpointer source, gpointer data, GCancellable *
         op->receive_status = op->receive_net < 0 ? SCRUPLE_RECEIVE_UNAVAILABLE :
             scruple_gui_wallet_next_receive(op->path, pass, &wallet_rpc,
                 (XslNetwork)op->receive_net, &op->next_receive);
+    } else if (op->action == HISTORY) {
+        op->receive_net = receive_network();
+        XslRpcClient history_rpc = wallet_rpc;
+        history_rpc.timeout_ms = 8000;
+        op->history_status = op->receive_net < 0 ? SCRUPLE_HISTORY_RPC :
+            scruple_gui_wallet_history(op->path, pass, &history_rpc, (XslNetwork)op->receive_net, &op->history);
     } else if (op->action == BALANCE)
         op->balance_status = scruple_gui_wallet_balance(op->path, pass, &wallet_rpc, &op->balance);
     else if (op->creation == XSL_WALLET_CREATE_OK)
@@ -620,6 +628,74 @@ static void show_next_receive(GtkWindow *parent, const WalletScan *op)
     notice(parent, GTK_MESSAGE_INFO, title, detail);
 }
 
+static GtkWidget *history_label(const char *text, gboolean selectable)
+{
+    GtkWidget *label = gtk_label_new(text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(label), selectable);
+    return label;
+}
+
+static void show_history(GtkWindow *parent, const WalletScan *op)
+{
+    if (op->history_status != SCRUPLE_HISTORY_OK) {
+        const char *detail = "The local node could not provide a complete recent history. Check the wallet and local node.";
+        if (op->history_status == SCRUPLE_HISTORY_LIMIT)
+            detail = "This view is limited to 1,000 saved keys. It does not show a partial result.";
+        else if (op->history_status == SCRUPLE_HISTORY_STALE)
+            detail = "The active chain changed during the read. Refresh before relying on confirmation counts.";
+        else if (op->history_status == SCRUPLE_HISTORY_WALLET)
+            detail = "Check the private wallet file and passphrase.";
+        notice(parent, GTK_MESSAGE_INFO, "Wallet history unavailable", detail);
+        return;
+    }
+    const ScrupleWalletHistory *h = &op->history;
+    static const char *const networks[] = {"mainnet", "testnet", "devnet"};
+    static const char *const types[] = {"Mined", "Received", "Sent", "Self transfer"};
+    const uint64_t unit = UINT64_C(100000000);
+    GtkWidget *d = dialog(parent, "Recent wallet history", "_Done");
+    g_object_ref_sink(d);
+    gtk_window_set_default_size(GTK_WINDOW(d), 660, 490);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    char *summary = g_strdup_printf("%s · local height %" PRIu64 ". %s", networks[op->receive_net], h->height,
+        h->more ? "Showing the latest 20 entries; older matches are omitted." :
+        "Available local history for saved wallet keys. Pruned records and local-only reservations may not appear.");
+    gtk_box_pack_start(GTK_BOX(box), history_label(summary, FALSE), FALSE, FALSE, 4);
+    g_free(summary);
+    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+    GtkWidget *rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_container_set_border_width(GTK_CONTAINER(rows), 6);
+    gtk_container_add(GTK_CONTAINER(scroll), rows);
+    gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 8);
+    if (!h->count)
+        gtk_box_pack_start(GTK_BOX(rows), history_label("No matching transactions in the local node's available history.", FALSE),
+                           FALSE, FALSE, 6);
+    for (size_t i = 0; i < h->count; ++i) {
+        const ScrupleHistoryRow *r = &h->rows[i];
+        GDateTime *time = !r->pending && r->timestamp <= INT64_MAX ?
+            g_date_time_new_from_unix_local((gint64)r->timestamp) : NULL;
+        char *date = time ? g_date_time_format(time, "%Y-%m-%d %H:%M %Z") : NULL;
+        char *state = r->pending ? g_strdup("Pending in local mempool") :
+            g_strdup_printf("%" PRIu64 " confirmations · block %" PRIu64 "%s%s",
+                            r->confirmations, r->height, date ? " · " : "", date ? date : "");
+        char *text = g_strdup_printf(
+            "%s · %s%" PRIu64 ".%08" PRIu64 " XSL · Fee %" PRIu64 " grains\n%s\n%s",
+            types[r->direction], r->negative ? "-" : "+", r->magnitude / unit,
+            r->magnitude % unit, r->fee, state, r->txid);
+        gtk_box_pack_start(GTK_BOX(rows), history_label(text, TRUE), FALSE, FALSE, 4);
+        g_free(text);
+        g_free(state);
+        g_free(date);
+        if (time) g_date_time_unref(time);
+    }
+    gtk_widget_show_all(d);
+    gtk_dialog_run(GTK_DIALOG(d));
+    gtk_widget_destroy(d);
+    g_object_unref(d);
+}
+
 static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
 {
     (void)unused;
@@ -633,6 +709,7 @@ static void finish_scan(GObject *source, GAsyncResult *result, gpointer unused)
         else if (op->action == PAYMENT_CONFIRM) show_submission(parent, op);
         else if (op->action == PAYMENT_STATUS) show_observation(parent, op);
         else if (op->action == NEXT_RECEIVE) show_next_receive(parent, op);
+        else if (op->action == HISTORY) show_history(parent, op);
         else if (op->action == BALANCE) show_balance(parent, op);
         else if (op->creation != XSL_WALLET_CREATE_OK) {
             notice(parent, GTK_MESSAGE_ERROR, "Wallet was not recovered",
@@ -685,7 +762,8 @@ static void start_scan(GtkWindow *parent, WalletAction action)
     char *words = NULL;
     char *pass = ask_passphrase(parent, recovery ? "Recover and rescan wallet" :
                                 action == BALANCE ? "Read wallet balance" :
-                                action == NEXT_RECEIVE ? "Find next unused receive address" : "Rescan wallet",
+                                action == NEXT_RECEIVE ? "Find next unused receive address" :
+                                action == HISTORY ? "Read recent wallet history" : "Rescan wallet",
                                 recovery, recovery ? &words : NULL);
     if (!pass) { g_free(path); return; }
     WalletScan *op = g_new0(WalletScan, 1);
@@ -709,6 +787,12 @@ static void next_receive_wallet(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
     start_scan(parent, NEXT_RECEIVE);
+}
+
+static void history_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    start_scan(parent, HISTORY);
 }
 
 static void balance_wallet(GtkButton *button, GtkWindow *parent)
@@ -834,6 +918,7 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     GtkWidget *balance = gtk_button_new_with_mnemonic("Wallet _balance");
     GtkWidget *preview = gtk_button_new_with_mnemonic("_Payment preview");
     GtkWidget *next = gtk_button_new_with_mnemonic("Next _unused receive");
+    GtkWidget *history = gtk_button_new_with_mnemonic("Wallet _history");
     g_object_set_data(G_OBJECT(window), wallet_bar_key, toolbar);
     gtk_box_pack_start(GTK_BOX(bar), create, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), open, FALSE, FALSE, 0);
@@ -841,6 +926,8 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_box_pack_start(GTK_BOX(bar), recover, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), rescan, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), balance, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(payments), history, FALSE, FALSE, 0);
+    g_signal_connect(history, "clicked", G_CALLBACK(history_wallet), window);
     gtk_box_pack_start(GTK_BOX(payments), next, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(payments), preview, FALSE, FALSE, 0);
     g_signal_connect(next, "clicked", G_CALLBACK(next_receive_wallet), window);

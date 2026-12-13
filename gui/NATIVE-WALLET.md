@@ -97,3 +97,13 @@ checks include addresses the local node has seen in confirmed outputs
 When the reference falls back to an existing or change key because none
 is fresh, the C dialog instead gives an explicit warning and directs the
 user to derive a new address. It never advertises a fallback as unused.
+
+**Wallet history** shows up to 20 recent node-observed transactions for
+the wallet's saved key addresses. It lists pending and confirmed entries,
+direction, exact net movement and full fee in grains, the transaction ID,
+and the locally observed block/confirmations where known. Like the official
+`address_history` RPC, transactions in the mempool come first. A pinned
+loopback credential and unchanged active tip bound the read. It never
+writes the wallet or presents local-only reservations as chain history.
+Pruned history may be absent. Pagination beyond the recent page, vault
+history, transaction expansion and reconciliation remain open.

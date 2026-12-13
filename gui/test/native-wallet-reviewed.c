@@ -1,6 +1,7 @@
 /* Private devnet fixture. No UI or CLI entry point can submit this test. */
 #include "wallet_send_devnet.h"
 #include "wallet_pending_status.h"
+#include "wallet_history.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -16,6 +17,25 @@ int main(int argc, char **argv)
 {
     assert(argc == 5 || argc == 7);
     XslRpcClient rpc = {argv[2], argv[3], 3000};
+    if (argc == 7 && !strcmp(argv[4], "history")) {
+        ScrupleWalletHistory h;
+        ScrupleHistoryStatus result = scruple_wallet_history(argv[1], password, NULL, &rpc, XSL_DEVNET, &h);
+        assert(result == SCRUPLE_HISTORY_OK && !h.more);
+        if (!strcmp(argv[6], "mined")) {
+            const ScrupleHistoryRow *r = &h.rows[0];
+            assert(h.count == 1 && !r->pending && r->direction == SCRUPLE_HISTORY_MINED &&
+                   r->height == 1 && r->confirmations == 2 && !r->negative &&
+                   r->magnitude == 100000000 && r->fee == 0);
+        } else {
+            const ScrupleHistoryRow *r = &h.rows[0];
+            assert(h.count == 2 && r->negative && r->magnitude == 10000341 &&
+                   r->fee == 341 && r->direction == SCRUPLE_HISTORY_SENT && !strcmp(r->txid, argv[5]));
+            assert(h.rows[1].direction == SCRUPLE_HISTORY_MINED);
+            if (!strcmp(argv[6], "mempool")) assert(r->pending && !r->confirmations);
+            else assert(!strcmp(argv[6], "confirmed") && !r->pending && r->height == h.height && r->confirmations == 1);
+        }
+        return 0;
+    }
     if (argc == 7) {
         assert(!strcmp(argv[4], "observe"));
         XslPendingObservation obs;

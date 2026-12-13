@@ -170,3 +170,9 @@ ScrupleReceiveStatus scruple_gui_wallet_next_receive(const char *path, const cha
 {
     return scruple_wallet_next_receive(path, passphrase, &password, rpc, network, out);
 }
+
+ScrupleHistoryStatus scruple_gui_wallet_history(const char *path, const char *password,
+    const XslRpcClient *rpc, XslNetwork network, ScrupleWalletHistory *out)
+{
+    return scruple_wallet_history(path, passphrase, &password, rpc, network, out);
+}
