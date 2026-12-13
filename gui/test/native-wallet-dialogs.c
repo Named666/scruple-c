@@ -10,13 +10,14 @@
 #include <sys/stat.h>
 
 #define PASSWORD "desktop-fixture-only"
-typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED } Action;
+typedef enum { CREATE, OPEN, RECEIVE, CANCEL_SEND, STALE_SEND, SEND, CHECK_MEMPOOL, CHECK_CONFIRMED, NEXT_ZERO, NEXT_EXHAUSTED } Action;
 typedef struct {
     GtkWidget *toolbar;
     char *directory, *path;
     Action action;
     gboolean saw_chooser, saw_prompt, saw_result, saw_review, saw_backup;
     ScrupleDevnet node;
+    XslWalletReceive first_receive;
     const char *miner;
     XslRpcClient rpc;
     char recipient[XSL_ADDRESS_TEXT_MAX], txid[65];
@@ -293,9 +294,35 @@ static void verify_receive(const Test *test, GtkDialog *dialog, const XslWalletR
     g_free(text);
 }
 
+static gboolean handle_next(Test *test)
+{
+    GtkDialog *d = dialog_named("Find next unused receive address");
+    if (d && !test->saw_prompt) {
+        GtkWidget *pass = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Passphrase");
+        g_assert_nonnull(pass);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(pass), PASSWORD);
+        test->saw_prompt = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+        return G_SOURCE_CONTINUE;
+    }
+    gboolean exhausted = test->action == NEXT_EXHAUSTED;
+    d = dialog_named(exhausted ? NULL : "Next unused receive address · HD #0");
+    if (d && !test->saw_result) {
+        test->saw_result = TRUE;
+        if (exhausted) {
+            g_assert_nonnull(label_prefix(GTK_WIDGET(d), "No unused receive address available"));
+            g_assert_null(find_type(GTK_WIDGET(d), GTK_TYPE_BUTTON, "Copy address"));
+        } else verify_receive(test, d, &test->first_receive);
+        gtk_dialog_response(d, exhausted ? GTK_RESPONSE_CLOSE : GTK_RESPONSE_ACCEPT);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static gboolean handle_dialog(gpointer data)
 {
     Test *test = data;
+    if (test->action >= NEXT_ZERO) return handle_next(test);
     if (test->action >= CHECK_MEMPOOL) return handle_observe(test);
     if (test->action >= CANCEL_SEND) return handle_send(test);
     const gboolean creating = test->action == CREATE;
@@ -365,6 +392,7 @@ static gboolean handle_dialog(gpointer data)
         g_assert_cmpint(scruple_gui_wallet_open(test->path, PASSWORD, &value, &encrypted), ==, XSL_WALLET_VIEW_OK);
         g_assert_true(encrypted);
         g_assert_cmpuint(value.index, ==, test->action == RECEIVE ? 2 : 0);
+        if (creating) test->first_receive = value;
         test->saw_result = TRUE;
         verify_receive(test, d, &value);
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
@@ -385,6 +413,22 @@ static gboolean timeout(gpointer data)
     g_list_free(windows);
     g_error("Rendered wallet dialog did not complete");
     return G_SOURCE_REMOVE;
+}
+
+static void exercise_next(Test *test, Action action)
+{
+    test->action = action;
+    test->saw_prompt = test->saw_result = FALSE;
+    GtkWidget *next = find_type(test->toolbar, GTK_TYPE_BUTTON, "Next _unused receive");
+    g_assert_nonnull(next);
+    guint tick = g_timeout_add(40, handle_dialog, test);
+    guint watchdog = g_timeout_add_seconds(35, timeout, test);
+    gtk_button_clicked(GTK_BUTTON(next));
+    while (!gtk_widget_get_sensitive(test->toolbar)) g_main_context_iteration(NULL, TRUE);
+    g_source_remove(tick);
+    g_source_remove(watchdog);
+    g_assert_true(test->saw_prompt);
+    g_assert_true(test->saw_result);
 }
 
 static gboolean exercise(gpointer data)
@@ -421,7 +465,9 @@ static gboolean exercise(gpointer data)
         memset(hash, 0, sizeof hash);
         hash[0] = 0x71;
         g_assert_true(xsl_address_format_bech32m(XSL_DEVNET, 1, hash, test->recipient, sizeof test->recipient));
+        exercise_next(test, NEXT_ZERO);
         mine(test, funding);
+        exercise_next(test, NEXT_EXHAUSTED);
         mine(test, unrelated);
         GError *error = NULL;
         g_assert_true(g_file_get_contents(test->path, &test->original, &test->original_size, &error));

@@ -41,6 +41,28 @@ int main(int argc, char **argv)
         xsl_wallet_crypto_wipe(words, sizeof words);
         assert(scruple_gui_wallet_open(argv[2], PASS, &current, &encrypted) == XSL_WALLET_VIEW_OK);
         assert(current.index == 38 && encrypted && current.address[0]);
+    } else if (!strcmp(argv[1], "next-receive")) {
+        assert(argc == 7);
+        XslRpcClient rpc = {argv[3], argv[4], 2000};
+        ScrupleNextReceive next;
+        assert(scruple_gui_wallet_next_receive(argv[2], "wrong", &rpc, XSL_DEVNET, &next) == SCRUPLE_RECEIVE_WALLET);
+        assert(scruple_gui_wallet_next_receive(argv[2], PASS, &rpc, XSL_MAINNET, &next) == SCRUPLE_RECEIVE_UNAVAILABLE);
+        assert(!next.key.address[0]);
+        ScrupleReceiveStatus status = scruple_gui_wallet_next_receive(argv[2], PASS, &rpc, XSL_DEVNET, &next);
+        assert(status == (!strcmp(argv[6], "fallback") ? SCRUPLE_RECEIVE_FALLBACK : SCRUPLE_RECEIVE_OK));
+        assert(next.indexed && next.key.index == strtoul(argv[5], NULL, 10));
+        int net;
+        uint8_t version;
+        XslHash hash;
+        assert(xsl_address_parse(next.key.address, &net, &version, hash) && net == -1 && version == 1);
+        return 0;
+    } else if (!strcmp(argv[1], "receive-stale")) {
+        assert(argc == 5);
+        XslRpcClient rpc = {argv[3], argv[4], 2000};
+        ScrupleNextReceive next;
+        assert(scruple_gui_wallet_next_receive(argv[2], PASS, &rpc, XSL_DEVNET, &next) == SCRUPLE_RECEIVE_STALE);
+        assert(!next.key.address[0]);
+        return 0;
     } else if (!strcmp(argv[1], "desktop-stale")) {
         assert(argc == 5);
         XslRpcClient rpc = {argv[3], argv[4], 2000};
