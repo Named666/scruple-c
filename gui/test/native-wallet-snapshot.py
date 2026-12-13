@@ -20,6 +20,7 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
     original_wallet = wallet.read_bytes()
     seen = []
     query_method = "utxos"
+    mode = "stale"
 
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -36,9 +37,18 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
             elif len(seen) == 2:
                 assert q["method"] == query_method and len(q["params"]["addr_hashes"]) == 2
                 data = []
+                if query_method == "address_history":
+                    assert q["params"]["limit"] == 21 and q["params"]["include_mempool"] is True
+                    if mode != "stale":
+                        data = [dict(txid=f"{i:064x}", direction="received", amount=5000, fee=0,
+                                     block_height=None, timestamp=None, confirmations=0)
+                                for i in range(21)]
+                        if mode == "malformed":
+                            data[0]["confirmations"] = 1
             else:
                 assert q["method"] == "info"
-                data = {"height": 2, "tip_hash": "2" * 64, "network": "devnet"}  # Same-height reorg.
+                data = {"height": 2, "tip_hash": ("2" if mode == "stale" else "1") * 64,
+                        "network": "devnet"}  # A different hash means a same-height reorg.
             body = json.dumps({"ok": True, "result": data}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -46,7 +56,13 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
             self.end_headers()
             self.wfile.write(body)
 
-    for command, query_method in [("desktop-stale", "utxos"), ("receive-stale", "seen_addresses")]:
+    for command, query_method, mode in [
+        ("desktop-stale", "utxos", "stale"),
+        ("receive-stale", "seen_addresses", "stale"),
+        ("history-stale", "address_history", "stale"),
+        ("history-page", "address_history", "page"),
+        ("history-malformed", "address_history", "malformed"),
+    ]:
         seen.clear()
         cookie.write_text(original_token)
         with HTTPServer(("127.0.0.1", 0), Fixture) as server:
@@ -60,4 +76,5 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
                 thread.join()
         assert seen == ["info", query_method, "info"]
         assert wallet.read_bytes() == original_wallet
-print("Desktop balance and next receive refuse mixed tips and never reload a rotated cookie.")
+print("Desktop balance, next receive, and history refuse mixed tips without reloading cookies.")
+print("Desktop history bounds its page and rejects inconsistent confirmations.")

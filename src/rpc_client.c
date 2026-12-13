@@ -277,9 +277,15 @@ static char *request(XslRpcReadMethod method, uint64_t height, const char *const
         n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{\"%s\":\"%s\"}}",
                      method == XSL_RPC_READ_TX ? "get_tx" : "get_block",
                      method == XSL_RPC_READ_TX ? "txid" : "hash", hashes[0]);
-    else if (method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS) {
-        n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{\"addr_hashes\":[",
-                     method == XSL_RPC_READ_SEEN ? "seen_addresses" : "utxos");
+    else if (method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS ||
+             (method == XSL_RPC_READ_HISTORY && count && height >= 1 && height <= 21)) {
+        const char *name = method == XSL_RPC_READ_SEEN ? "seen_addresses" :
+                           method == XSL_RPC_READ_UTXOS ? "utxos" : "address_history";
+        if (method == XSL_RPC_READ_HISTORY)
+            n = snprintf(body, capacity,
+                         "{\"method\":\"%s\",\"params\":{\"include_mempool\":true,\"limit\":%" PRIu64 ",\"addr_hashes\":[",
+                         name, height);
+        else n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{\"addr_hashes\":[", name);
         if (n < 0 || (size_t)n >= capacity) goto invalid;
         for (size_t i = 0; i < count; ++i) {
             if (!xsl_rpc_client_hash(hashes[i])) goto invalid;
@@ -385,7 +391,7 @@ static XslRpcCallResult rpc_read(const XslRpcClient *client, const XslRpcPin *pi
     char *body = request(method, height, hashes, count, &size);
     if (!body) return XSL_RPC_CALL_INVALID;
     unsigned char shape = (method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS ||
-                           method == XSL_RPC_READ_PEERS) ? '[' : '{';
+                           method == XSL_RPC_READ_PEERS || method == XSL_RPC_READ_HISTORY) ? '[' : '{';
     XslRpcCallResult result = exchange(client, pin, body, size, shape, 0, answer);
     free(body);
     return result;

@@ -63,6 +63,20 @@ int main(int argc, char **argv)
         assert(scruple_gui_wallet_next_receive(argv[2], PASS, &rpc, XSL_DEVNET, &next) == SCRUPLE_RECEIVE_STALE);
         assert(!next.key.address[0]);
         return 0;
+    } else if (!strncmp(argv[1], "history-", 8)) {
+        assert(argc == 5);
+        XslRpcClient rpc = {argv[3], argv[4], 2000};
+        ScrupleWalletHistory page;
+        ScrupleHistoryStatus result = scruple_gui_wallet_history(argv[2], PASS, &rpc, XSL_DEVNET, &page);
+        if (!strcmp(argv[1], "history-stale"))
+            assert(result == SCRUPLE_HISTORY_STALE && page.count == 0);
+        else if (!strcmp(argv[1], "history-malformed"))
+            assert(result == SCRUPLE_HISTORY_RESPONSE && page.count == 0);
+        else {
+            assert(!strcmp(argv[1], "history-page") && result == SCRUPLE_HISTORY_OK &&
+                   page.count == SCRUPLE_HISTORY_ROWS && page.more && page.rows[0].pending);
+        }
+        return 0;
     } else if (!strcmp(argv[1], "desktop-stale")) {
         assert(argc == 5);
         XslRpcClient rpc = {argv[3], argv[4], 2000};

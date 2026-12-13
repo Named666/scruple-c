@@ -1,0 +1,32 @@
+#ifndef SCRUPLE_GUI_WALLET_HISTORY_H
+#define SCRUPLE_GUI_WALLET_HISTORY_H
+#include "wallet_view.h"
+#include "rpc_client.h"
+#include "address.h"
+
+enum { SCRUPLE_HISTORY_ROWS = 20 };
+typedef enum {
+    SCRUPLE_HISTORY_OK, SCRUPLE_HISTORY_WALLET, SCRUPLE_HISTORY_LIMIT,
+    SCRUPLE_HISTORY_RPC, SCRUPLE_HISTORY_STALE, SCRUPLE_HISTORY_RESPONSE
+} ScrupleHistoryStatus;
+typedef enum {
+    SCRUPLE_HISTORY_MINED, SCRUPLE_HISTORY_RECEIVED, SCRUPLE_HISTORY_SENT, SCRUPLE_HISTORY_SELF
+} ScrupleHistoryDirection;
+typedef struct {
+    char txid[65];
+    uint64_t magnitude, fee, height, timestamp, confirmations;
+    int negative, pending;
+    ScrupleHistoryDirection direction;
+} ScrupleHistoryRow;
+typedef struct {
+    ScrupleHistoryRow rows[SCRUPLE_HISTORY_ROWS];
+    size_t count;
+    uint64_t height;
+    int more;
+} ScrupleWalletHistory;
+
+/* Recent node-observed history for wallet key addresses. No wallet write,
+ * rebroadcast, reconciliation, private data in replies or WebView IPC. */
+ScrupleHistoryStatus scruple_wallet_history(const char *, XslWalletPassphrase, void *,
+    const XslRpcClient *, XslNetwork, ScrupleWalletHistory *);
+#endif
