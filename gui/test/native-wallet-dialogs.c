@@ -973,6 +973,100 @@ static void exercise_catalog(Test *test)
     g_free(zebra);
 }
 
+typedef struct {
+    Test fixture;
+    gboolean cancel, saw_entropy, rejected;
+} ByoeFixture;
+
+static gboolean drive_byoe(gpointer data)
+{
+    ByoeFixture *f = data;
+    GtkDialog *d = dialog_named("Custom wallet entropy");
+    if (!d) return handle_dialog(&f->fixture);
+    if (f->cancel) {
+        f->saw_entropy = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_CANCEL);
+        return G_SOURCE_CONTINUE;
+    }
+    GtkWidget *combo = find_type(GTK_WIDGET(d), GTK_TYPE_COMBO_BOX_TEXT, NULL);
+    g_assert_nonnull(combo);
+    GtkWidget *mix = find_type(GTK_WIDGET(d), GTK_TYPE_CHECK_BUTTON,
+                              "Mix with OS randomness (recommended)");
+    g_assert_nonnull(mix);
+    if (!f->saw_entropy) {
+        g_assert_true(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(mix)));
+        GtkWidget *dice = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Dice rolls: 1–6");
+        g_assert_nonnull(dice);
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(dice)));
+        gtk_entry_set_text(GTK_ENTRY(dice), "11111");
+        gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 2);
+        GtkWidget *hex = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "64 hexadecimal characters");
+        g_assert_nonnull(hex);
+        g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(hex)), ==, "");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mix), FALSE);
+        gtk_entry_set_text(GTK_ENTRY(hex), "f");
+        f->saw_entropy = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+    } else if (!f->rejected) {
+        g_assert_nonnull(label_prefix(GTK_WIDGET(d), "Invalid or oversized input"));
+        g_assert_false(g_file_test(f->fixture.path, G_FILE_TEST_EXISTS));
+        GtkWidget *hex = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "64 hexadecimal characters");
+        g_assert_nonnull(hex);
+        gtk_entry_set_text(GTK_ENTRY(hex),
+            "0000000000000000000000000000000000000000000000000000000000000000");
+        f->rejected = TRUE;
+        gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void exercise_byoe(Test *test)
+{
+    char *target = g_build_filename(test->directory, "entropy-fixture.json", NULL);
+    GtkWidget *button = find_type(test->toolbar, GTK_TYPE_BUTTON, "Create with custom _entropy");
+    g_assert_nonnull(button);
+    for (unsigned i = 0; i < 2; ++i) {
+        ByoeFixture f = {.fixture = *test, .cancel = i == 0};
+        f.fixture.path = target;
+        f.fixture.action = CREATE;
+        f.fixture.saw_chooser = f.fixture.saw_prompt = f.fixture.saw_backup = f.fixture.saw_result = FALSE;
+        guint tick = g_timeout_add(40, drive_byoe, &f);
+        guint watchdog = g_timeout_add_seconds(25, timeout, &f.fixture);
+        gtk_button_clicked(GTK_BUTTON(button));
+        g_source_remove(tick);
+        g_source_remove(watchdog);
+        g_assert_true(f.saw_entropy);
+        g_assert_true(f.fixture.saw_chooser);
+        g_assert_true(f.fixture.saw_prompt);
+        if (f.cancel) {
+            g_assert_false(f.fixture.saw_backup);
+            g_assert_false(g_file_test(target, G_FILE_TEST_EXISTS));
+            char *sidecar = g_strconcat(target, ".lock", NULL);
+            g_assert_false(g_file_test(sidecar, G_FILE_TEST_EXISTS));
+            g_free(sidecar);
+            require_selection(test, test->path);
+        } else {
+            g_assert_true(f.rejected);
+            g_assert_true(f.fixture.saw_backup);
+            g_assert_true(f.fixture.saw_result);
+            g_assert_cmpstr(f.fixture.words, ==,
+                "abandon abandon abandon abandon abandon abandon abandon abandon "
+                "abandon abandon abandon abandon abandon abandon abandon abandon "
+                "abandon abandon abandon abandon abandon abandon abandon art");
+            xsl_wallet_crypto_wipe(f.fixture.words, sizeof f.fixture.words);
+            require_selection(test, target);
+            require_lock(target, XSL_WALLET_LOCK_BUSY);
+        }
+    }
+    switch_fixture(test, SWITCH_VALID, test->path, test->path);
+    require_lock(target, XSL_WALLET_LOCK_OK);
+    char *sidecar = g_strconcat(target, ".lock", NULL);
+    g_assert_cmpint(g_unlink(sidecar), ==, 0);
+    g_assert_cmpint(g_unlink(target), ==, 0);
+    g_free(sidecar);
+    g_free(target);
+}
+
 static gboolean exercise(gpointer data)
 {
     Test *test = data;
@@ -996,6 +1090,7 @@ static gboolean exercise(gpointer data)
     exercise_backup(test);
     exercise_selection(test);
     exercise_recovery_lock(test);
+    exercise_byoe(test);
     GtkWidget *send = find_type(test->toolbar, GTK_TYPE_BUTTON, "Send on private _devnet");
     if (test->miner) {
         exercise_catalog(test);

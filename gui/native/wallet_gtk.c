@@ -1,5 +1,6 @@
 #include "wallet_gtk.h"
 #include "wallet.h"
+#include "wallet_byoe.h"
 #include "wallet_catalog.h"
 #include "wallet_crypto.h"
 #include "wallet_qr.h"
@@ -389,21 +390,111 @@ static void close_wallet(GtkButton *button, GtkWindow *parent)
     if (!working) select_wallet(parent, NULL, FALSE);
 }
 
-static void create_wallet(GtkButton *button, GtkWindow *parent)
+static void entropy_source(GtkComboBox *combo, GtkEntry *entry)
 {
-    (void)button;
+    static const char *const hints[] = {
+        "Dice rolls: 1–6", "Coin flips: H/T or 1/0",
+        "64 hexadecimal characters", "High-entropy text (not a password)"
+    };
+    int row = gtk_combo_box_get_active(combo);
+    gtk_entry_set_text(entry, "");
+    if (row >= 0 && (size_t)row < G_N_ELEMENTS(hints))
+        gtk_entry_set_placeholder_text(entry, hints[row]);
+}
+
+static gboolean ask_custom_entropy(GtkWindow *parent, uint8_t output[static XSL_WALLET_ENTROPY_BYTES])
+{
+    GtkWidget *d = dialog(parent, "Custom wallet entropy", "_Use this entropy");
+    g_object_ref_sink(d);
+    gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_CANCEL);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    GtkWidget *explain = gtk_label_new(
+        "Use private dice rolls, coin flips, hex, or high-entropy text. "
+        "Keep OS randomness on unless you need deterministic recovery words. "
+        "Repeated or predictable input is not safe on its own.");
+    gtk_label_set_line_wrap(GTK_LABEL(explain), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(explain), 60);
+    gtk_box_pack_start(GTK_BOX(box), explain, FALSE, FALSE, 4);
+    GtkWidget *combo = gtk_combo_box_text_new();
+    const char *const sources[] = {"Dice rolls", "Coin flips", "Raw hex", "Freeform text"};
+    for (size_t i = 0; i < G_N_ELEMENTS(sources); ++i)
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), sources[i]);
+    gtk_box_pack_start(GTK_BOX(box), combo, FALSE, FALSE, 4);
+    GtkWidget *entry = secret_input(box, "Dice rolls: 1–6");
+    gtk_entry_set_max_length(GTK_ENTRY(entry), SCRUPLE_BYOE_MAX_BYTES);
+    GtkWidget *mix = gtk_check_button_new_with_label("Mix with OS randomness (recommended)");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mix), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), mix, FALSE, FALSE, 4);
+    GtkWidget *hint = gtk_label_new(
+        "Without OS randomness: at least 99 dice rolls or 256 coin flips; "
+        "hex requires exactly 64 digits. Pure text must meet the official strength check.");
+    gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(hint), 60);
+    gtk_box_pack_start(GTK_BOX(box), hint, FALSE, FALSE, 4);
+    /* Hold objects through nested dialogs and parent destruction. */
+    g_object_ref(entry);
+    g_object_ref(combo);
+    g_object_ref(mix);
+    g_object_ref(hint);
+    g_signal_connect(combo, "changed", G_CALLBACK(entropy_source), entry);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
+    gtk_widget_show_all(d);
+    gboolean accepted = FALSE;
+    while (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT &&
+           gtk_widget_get_visible(GTK_WIDGET(parent))) {
+        int row = gtk_combo_box_get_active(GTK_COMBO_BOX(combo));
+        if (row < 0 || (size_t)row >= G_N_ELEMENTS(sources)) break;
+        XslWalletEntropyStatus status = scruple_wallet_byoe((ScrupleByoeSource)row,
+            gtk_entry_get_text(GTK_ENTRY(entry)), gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(mix)),
+            output);
+        if (status == XSL_WALLET_ENTROPY_OK) { accepted = TRUE; break; }
+        const char *error = status == XSL_WALLET_ENTROPY_TOO_SHORT ?
+            "Not enough input for deterministic mode. Add genuinely random input or enable OS randomness." :
+            status == XSL_WALLET_ENTROPY_RANDOM_FAILURE ? "Could not obtain OS randomness. Nothing was saved." :
+            "Invalid or oversized input for that entropy source. Nothing was saved.";
+        gtk_label_set_text(GTK_LABEL(hint), error);
+    }
+    g_signal_handlers_disconnect_by_data(combo, entry);
+    gtk_entry_set_text(GTK_ENTRY(entry), "");
+    gtk_widget_destroy(d);
+    g_object_unref(hint);
+    g_object_unref(mix);
+    g_object_unref(combo);
+    g_object_unref(entry);
+    g_object_unref(d);
+    return accepted;
+}
+
+static void create_wallet_common(GtkWindow *parent, gboolean custom)
+{
     if (working) return;
     char *path = choose(parent, TRUE);
     if (!path) return;
     char *pass = ask_passphrase(parent, "Create Scruple wallet", TRUE, NULL);
     if (!pass) { g_free(path); return; }
+    uint8_t entropy[XSL_WALLET_ENTROPY_BYTES] = {0};
+    if (custom && !ask_custom_entropy(parent, entropy)) {
+        forget_passphrase(pass);
+        g_free(path);
+        return;
+    }
     WalletSession *session = lock_wallet(parent, path);
-    if (!session) { forget_passphrase(pass); g_free(path); return; }
+    if (!session) {
+        xsl_wallet_crypto_wipe(entropy, sizeof entropy);
+        forget_passphrase(pass);
+        g_free(path);
+        return;
+    }
     XslWalletReceive address;
     char phrase[XSL_BIP39_PHRASE_MAX] = {0};
     const gboolean encrypted = *pass != 0;
-    XslWalletCreateResult result = scruple_gui_wallet_create_leased(path,
-        encrypted ? pass : NULL, phrase, &address, &session->lock);
+    XslWalletCreateResult result = custom ?
+        scruple_gui_wallet_create_byoe_leased(path, encrypted ? pass : NULL,
+                                             entropy, phrase, &address, &session->lock) :
+        scruple_gui_wallet_create_leased(path, encrypted ? pass : NULL,
+                                       phrase, &address, &session->lock);
+    xsl_wallet_crypto_wipe(entropy, sizeof entropy);
     forget_passphrase(pass);
     if (result == XSL_WALLET_CREATE_OK) {
         select_wallet(parent, session, encrypted);
@@ -418,6 +509,18 @@ static void create_wallet(GtkButton *button, GtkWindow *parent)
     }
     session_unref(session);
     g_free(path);
+}
+
+static void create_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    create_wallet_common(parent, FALSE);
+}
+
+static void create_custom_wallet(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    create_wallet_common(parent, TRUE);
 }
 
 /* The catalog suggests candidates only; every route uses the same private
@@ -1315,8 +1418,11 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
     GtkWidget *close = gtk_button_new_with_mnemonic("C_lose wallet");
     GtkWidget *browse = gtk_button_new_with_mnemonic("_Browse wallets");
+    GtkWidget *custom = gtk_button_new_with_mnemonic("Create with custom _entropy");
     gtk_box_pack_start(GTK_BOX(selection), label, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(selection), browse, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(selection), custom, FALSE, FALSE, 0);
+    g_signal_connect(custom, "clicked", G_CALLBACK(create_custom_wallet), window);
     gtk_box_pack_start(GTK_BOX(selection), close, FALSE, FALSE, 0);
     g_signal_connect(browse, "clicked", G_CALLBACK(browse_wallets), window);
     gtk_box_pack_start(GTK_BOX(toolbar), selection, FALSE, FALSE, 0);

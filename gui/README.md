@@ -119,6 +119,13 @@ node does not cause the desktop to scan its filesystem. Append
 `--wallets /path/to/wallets` to either native launch command to choose a
 different local discovery directory explicitly.
 
+**Create wallet** uses OS randomness by default. **Create with custom entropy**
+accepts dice, coins, hex, or freeform text in a masked native field; OS
+randomness is mixed by default. Only disable mixing for a deliberate
+deterministic setup with genuinely random private input. Custom entropy,
+passphrases, and recovery words are not sent to the web view.
+
+
 
 Launch as above. **Create wallet** generates 24 recovery words and derives
 receive index 0. Write the words down offline when prompted. **Open wallet**
