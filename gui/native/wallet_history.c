@@ -1,5 +1,6 @@
 #include "wallet_history.h"
 #include "wallet_payment_internal.h"
+#include "blake3.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,7 @@ static int parse_page(XslJsonView payload, ScrupleWalletHistory *page)
     while ((next = xsl_json_next(&array, &value)) > 0) {
         ScrupleHistoryRow row = {0};
         if (page->more || !parse_row(value, page->height, &row) ||
+            (row.pending && page->cursor.confirmed_only) ||
             (row.pending && confirmed) || (!row.pending && row.height > last_height)) return 0;
         if (!row.pending) { confirmed = 1; last_height = row.height; }
         for (size_t j = 0; j < page->count; ++j)
@@ -93,11 +95,14 @@ static int parse_page(XslJsonView payload, ScrupleWalletHistory *page)
     return next == 0;
 }
 
-ScrupleHistoryStatus scruple_wallet_history(const char *path, XslWalletPassphrase password,
-    void *ctx, const XslRpcClient *client, XslNetwork network, ScrupleWalletHistory *out)
+ScrupleHistoryStatus scruple_wallet_history_page(const char *path, XslWalletPassphrase password,
+    void *ctx, const XslRpcClient *client, XslNetwork network, ScrupleHistoryCursor cursor,
+    ScrupleWalletHistory *out)
 {
     if (!out) return SCRUPLE_HISTORY_WALLET;
     *out = (ScrupleWalletHistory){0};
+    if (cursor.offset > SCRUPLE_HISTORY_MAX_OFFSET || cursor.offset % SCRUPLE_HISTORY_ROWS ||
+        (cursor.offset && (!cursor.anchored || !cursor.confirmed_only))) return SCRUPLE_HISTORY_LIMIT;
     XslWalletDocument doc;
     if (!path || xsl_wallet_document_load(path, 1, password, ctx, &doc) != XSL_WALLET_VIEW_OK)
         return SCRUPLE_HISTORY_WALLET;
@@ -114,8 +119,28 @@ ScrupleHistoryStatus scruple_wallet_history(const char *path, XslWalletPassphras
     if (xsl_rpc_pin(client, &node) != XSL_RPC_CALL_OK ||
         xsl_wallet_read_tip(node, network, &before, &error) != XSL_PREVIEW_OK) goto done;
     page.height = before.height;
-    if (filter->count && xsl_rpc_pinned_read(node, XSL_RPC_READ_HISTORY, SCRUPLE_HISTORY_ROWS + 1,
-                                           filter->hashes, filter->count, &answer) != XSL_RPC_CALL_OK) goto done;
+    page.cursor = (ScrupleHistoryCursor){.offset = cursor.offset, .confirmed_only = cursor.confirmed_only,
+                                       .anchored = cursor.confirmed_only, .network = network};
+    memcpy(page.cursor.tip, before.id, sizeof page.cursor.tip);
+    blake3_hasher fingerprint;
+    blake3_hasher_init(&fingerprint);
+    for (size_t i = 0; i < filter->count; ++i)
+        blake3_hasher_update(&fingerprint, filter->text[i], 64);
+    blake3_hasher_finalize(&fingerprint, page.cursor.keys, sizeof page.cursor.keys);
+    if (cursor.anchored &&
+        (cursor.network != network || memcmp(cursor.tip, page.cursor.tip, sizeof cursor.tip) ||
+         memcmp(cursor.keys, page.cursor.keys, sizeof cursor.keys))) {
+        result = SCRUPLE_HISTORY_STALE;
+        goto done;
+    }
+    if (filter->count) {
+        XslRpcCallResult call = cursor.confirmed_only ?
+            xsl_rpc_pinned_history_page(node, cursor.offset, SCRUPLE_HISTORY_ROWS + 1,
+                                        filter->hashes, filter->count, &answer) :
+            xsl_rpc_pinned_read(node, XSL_RPC_READ_HISTORY, SCRUPLE_HISTORY_ROWS + 1,
+                                filter->hashes, filter->count, &answer);
+        if (call != XSL_RPC_CALL_OK) goto done;
+    }
     if (xsl_wallet_read_tip(node, network, &after, &error) != XSL_PREVIEW_OK) goto done;
     if (before.height != after.height || memcmp(before.id, after.id, sizeof before.id)) {
         result = SCRUPLE_HISTORY_STALE;
@@ -129,4 +154,11 @@ done:
     xsl_rpc_unpin(node);
     free(filter);
     return result;
+}
+
+ScrupleHistoryStatus scruple_wallet_history(const char *path, XslWalletPassphrase password,
+    void *ctx, const XslRpcClient *client, XslNetwork network, ScrupleWalletHistory *out)
+{
+    return scruple_wallet_history_page(path, password, ctx, client, network,
+                                       (ScrupleHistoryCursor){0}, out);
 }

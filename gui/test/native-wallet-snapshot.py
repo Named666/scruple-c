@@ -30,7 +30,19 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
             assert self.headers["X-Scruple-Cookie"] == original_token
             q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(q["method"])
-            if len(seen) == 1:
+            if mode == "browse":
+                if q["method"] == "info":
+                    data = {"height": 2, "tip_hash": ("2" if len(seen) >= 8 else "1") * 64,
+                            "network": "devnet"}
+                else:
+                    assert q["method"] == "address_history"
+                    p = q["params"]
+                    assert p["offset"] in (0, 20) and p["limit"] == 21
+                    assert p["include_mempool"] is False and len(p["addr_hashes"]) == 2
+                    data = [dict(txid=f"{i:064x}", direction="received", amount=5000, fee=0,
+                                 block_height=1, timestamp=1000, confirmations=2)
+                            for i in range(p["offset"], 21)]
+            elif len(seen) == 1:
                 assert q["method"] == "info"
                 data = {"height": 2, "tip_hash": "1" * 64, "network": "devnet"}
                 cookie.write_text("9" * 64)
@@ -62,6 +74,7 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
         ("history-stale", "address_history", "stale"),
         ("history-page", "address_history", "page"),
         ("history-malformed", "address_history", "malformed"),
+        ("history-browse", "address_history", "browse"),
     ]:
         seen.clear()
         cookie.write_text(original_token)
@@ -74,7 +87,9 @@ with TemporaryDirectory(prefix="scruple-desktop-tip-") as temp:
             finally:
                 server.shutdown()
                 thread.join()
-        assert seen == ["info", query_method, "info"]
+        expected = ["info", query_method, "info"]
+        assert seen == (expected * 2 + ["info", "info"] if mode == "browse" else expected)
         assert wallet.read_bytes() == original_wallet
 print("Desktop balance, next receive, and history refuse mixed tips without reloading cookies.")
 print("Desktop history bounds its page and rejects inconsistent confirmations.")
+print("Confirmed browsing has stable offsets and rejects a changed wallet key set or tip.")

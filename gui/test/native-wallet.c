@@ -63,6 +63,24 @@ int main(int argc, char **argv)
         assert(scruple_gui_wallet_next_receive(argv[2], PASS, &rpc, XSL_DEVNET, &next) == SCRUPLE_RECEIVE_STALE);
         assert(!next.key.address[0]);
         return 0;
+    } else if (!strcmp(argv[1], "history-browse")) {
+        assert(argc == 5);
+        XslRpcClient rpc = {argv[3], argv[4], 2000};
+        ScrupleWalletHistory page;
+        ScrupleHistoryCursor cursor = {.confirmed_only = 1};
+        assert(scruple_gui_wallet_history_page(argv[2], PASS, &rpc, XSL_DEVNET, cursor, &page) == SCRUPLE_HISTORY_OK);
+        assert(page.count == SCRUPLE_HISTORY_ROWS && page.more && !page.rows[0].pending);
+        assert(page.cursor.anchored && page.cursor.confirmed_only && !page.cursor.offset);
+        cursor = page.cursor;
+        cursor.offset = SCRUPLE_HISTORY_ROWS;
+        assert(scruple_gui_wallet_history_page(argv[2], PASS, &rpc, XSL_DEVNET, cursor, &page) == SCRUPLE_HISTORY_OK);
+        assert(page.count == 1 && !page.more && !page.rows[0].pending && page.rows[0].height == 1);
+        ScrupleHistoryCursor changed = cursor;
+        changed.keys[0] ^= 1;
+        assert(scruple_gui_wallet_history_page(argv[2], PASS, &rpc, XSL_DEVNET, changed, &page) == SCRUPLE_HISTORY_STALE);
+        assert(!page.count);
+        assert(scruple_gui_wallet_history_page(argv[2], PASS, &rpc, XSL_DEVNET, cursor, &page) == SCRUPLE_HISTORY_STALE);
+        assert(!page.count);
     } else if (!strncmp(argv[1], "history-", 8)) {
         assert(argc == 5);
         XslRpcClient rpc = {argv[3], argv[4], 2000};

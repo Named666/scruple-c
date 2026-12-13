@@ -105,5 +105,9 @@ and the locally observed block/confirmations where known. Like the official
 `address_history` RPC, transactions in the mempool come first. A pinned
 loopback credential and unchanged active tip bound the read. It never
 writes the wallet or presents local-only reservations as chain history.
-Pruned history may be absent. Pagination beyond the recent page, vault
-history, transaction expansion and reconciliation remain open.
+Pruned history may be absent. **Browse confirmed** pages backward and forward without mempool entries:
+pending rows could shift independently and change RPC offsets. Every page
+uses the same active tip and saved key set as the first confirmed page,
+or asks the user to restart from a fresh view. The browse limit is an offset
+of 10,000 confirmed transactions. Vault history, transaction expansion and
+reconciliation remain open.

@@ -48,6 +48,10 @@ XslRpcCallResult xsl_rpc_pin(const XslRpcClient *, XslRpcPin **);
 void xsl_rpc_unpin(XslRpcPin *);
 XslRpcCallResult xsl_rpc_pinned_read(const XslRpcPin *, XslRpcReadMethod, uint64_t,
                                    const char *const [], size_t, XslRpcAnswer *);
+/* Bounded confirmed history pagination. The wallet layer, not RPC, must
+ * hold the wallet key set and active tip fixed across nonzero offsets. */
+XslRpcCallResult xsl_rpc_pinned_history_page(const XslRpcPin *, uint64_t offset, uint64_t limit,
+    const char *const hashes[], size_t count, XslRpcAnswer *);
 XslRpcCallResult xsl_rpc_pinned_submit(const XslRpcPin *, const char *, const char *,
                                      uint64_t, int);
 void xsl_rpc_answer_free(XslRpcAnswer *);

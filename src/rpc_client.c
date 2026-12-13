@@ -256,10 +256,10 @@ int xsl_rpc_client_hash(const char *s)
 }
 
 static char *request(XslRpcReadMethod method, uint64_t height, const char *const hashes[],
-                     size_t count, size_t *size)
+                     size_t count, uint64_t offset, int confirmed_only, size_t *size)
 {
     if (count > HASH_MAX || (count && !hashes)) return NULL;
-    size_t capacity = 128 + 68 * count;
+    size_t capacity = 192 + 68 * count;
     char *body = malloc(capacity);
     if (!body) return NULL;
     int n;
@@ -283,8 +283,9 @@ static char *request(XslRpcReadMethod method, uint64_t height, const char *const
                            method == XSL_RPC_READ_UTXOS ? "utxos" : "address_history";
         if (method == XSL_RPC_READ_HISTORY)
             n = snprintf(body, capacity,
-                         "{\"method\":\"%s\",\"params\":{\"include_mempool\":true,\"limit\":%" PRIu64 ",\"addr_hashes\":[",
-                         name, height);
+                         "{\"method\":\"%s\",\"params\":{\"include_mempool\":%s,\"limit\":%" PRIu64
+                         ",\"offset\":%" PRIu64 ",\"addr_hashes\":[", name,
+                         confirmed_only ? "false" : "true", height, offset);
         else n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{\"addr_hashes\":[", name);
         if (n < 0 || (size_t)n >= capacity) goto invalid;
         for (size_t i = 0; i < count; ++i) {
@@ -388,7 +389,7 @@ static XslRpcCallResult rpc_read(const XslRpcClient *client, const XslRpcPin *pi
 {
     *answer = (XslRpcAnswer){0};
     size_t size;
-    char *body = request(method, height, hashes, count, &size);
+    char *body = request(method, height, hashes, count, 0, 0, &size);
     if (!body) return XSL_RPC_CALL_INVALID;
     unsigned char shape = (method == XSL_RPC_READ_SEEN || method == XSL_RPC_READ_UTXOS ||
                            method == XSL_RPC_READ_PEERS || method == XSL_RPC_READ_HISTORY) ? '[' : '{';
@@ -452,6 +453,20 @@ XslRpcCallResult xsl_rpc_client_submit_tx(const XslRpcClient *client, const char
                                          const char *id, uint64_t fee, int fluff)
 {
     return rpc_submit(client, NULL, hex, id, fee, fluff);
+}
+
+XslRpcCallResult xsl_rpc_pinned_history_page(const XslRpcPin *pin, uint64_t offset, uint64_t limit,
+    const char *const hashes[], size_t count, XslRpcAnswer *answer)
+{
+    if (!answer) return XSL_RPC_CALL_INVALID;
+    *answer = (XslRpcAnswer){0};
+    if (!pin || offset > 10000) return XSL_RPC_CALL_INVALID;
+    size_t size;
+    char *body = request(XSL_RPC_READ_HISTORY, limit, hashes, count, offset, 1, &size);
+    if (!body) return XSL_RPC_CALL_INVALID;
+    XslRpcCallResult result = exchange(pin->client, pin, body, size, '[', 0, answer);
+    free(body);
+    return result;
 }
 
 XslRpcCallResult xsl_rpc_pinned_submit(const XslRpcPin *pin, const char *hex,
