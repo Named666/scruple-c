@@ -60,7 +60,7 @@ int main(int argc, char **argv)
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"submit_tx\",\"params\":{}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"info\",\"params\":{\"cookie_file\":\"anything\"}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_headers\",\"params\":{\"count\":0}}}",
-        "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_headers\",\"params\":{\"count\":33}}}",
+        "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_headers\",\"params\":{\"count\":62}}}",
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_block\",\"params\":{\"height\":9007199254740992}}}"
     };
     for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) REQUIRE(!route(bad[i]));
@@ -81,7 +81,7 @@ int main(int argc, char **argv)
     body = read("mempool", "{}", 1);
     static const char *const count[] = {"count"};
     REQUIRE(xsl_json_fields(body, count, &v, 1) && xsl_json_uint(v, &height) && height == 0);
-    body = read("get_headers", "{\"count\":16}", 1);
+    body = read("get_headers", "{\"count\":61}", 1);
     static const char *const headers[] = {"headers"};
     REQUIRE(xsl_json_fields(body, headers, &v, 1) && xsl_json_array(v, &items) && xsl_json_next(&items, &v) == 1);
     body = read("get_block", "{\"height\":0}", 1);

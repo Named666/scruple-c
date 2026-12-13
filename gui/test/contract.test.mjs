@@ -4,8 +4,8 @@ import { parseReply, requestForSearch, validateCall } from '../src/contract.js';
 
 test('read-only allowlist, including bounded header reads', () => {
   assert.deepEqual(validateCall('info', {}), {});
-  assert.deepEqual(validateCall('get_headers', { count: 32 }), { count: 32 });
-  assert.throws(() => validateCall('get_headers', { count: 33 }));
+  assert.deepEqual(validateCall('get_headers', { count: 61 }), { count: 61 });
+  assert.throws(() => validateCall('get_headers', { count: 62 }));
   assert.throws(() => validateCall('submit_block', {}));
   assert.throws(() => validateCall('get_block', { hash: 'a'.repeat(64), height: 0 }));
   assert.throws(() => validateCall('info', { cookie: 'never' }));

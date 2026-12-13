@@ -81,6 +81,25 @@ try {
   await page.getByRole('img', { name: 'History and next projected mining difficulty' }).waitFor();
   await page.getByText('#1 · 0x200fffff', { exact: true }).waitFor();
   await page.getByText('0.05 H/s', { exact: true }).first().waitFor();
+  await page.getByText('#0 · 0 / 2,112 blocks', { exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Block interval cadence' }).waitFor();
+  await page.getByText('Need at least two blocks for cadence.', { exact: true }).waitFor();
+  // Fund no real wallet: this node is an isolated disposable devnet, and this
+  // throwaway payout merely acquires a real second timestamp for both backends.
+  const fixture = await fetch('http://127.0.0.1:' + rpcPort + '/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Scruple-Cookie': (await readFile(cookieFile, 'utf8')).trim() },
+    body: JSON.stringify({ method: 'mine', params: { address: 'xsl1:' + '1'.repeat(64), blocks: 1 } }),
+    signal: AbortSignal.timeout(30000),
+  });
+  const mined = await fixture.json();
+  assert.equal(mined.ok, true);
+  assert.equal(mined.result.mined[0].height, 1);
+  await page.reload();
+  const cadence = page.getByRole('img', { name: 'Recent block intervals with a 300-second target' });
+  await cadence.waitFor();
+  assert.equal(await cadence.locator('rect').count(), 1);
+  assert.match(await cadence.locator('title').textContent(), /^Block #1: [0-9]+ seconds$/);
   await page.getByRole('link', { name: 'Wallet' }).click();
   await page.getByRole('heading', { name: 'Wallet not available in this build' }).waitFor();
   await page.getByRole('button', { name: 'Light appearance' }).click();

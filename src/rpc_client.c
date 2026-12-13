@@ -268,7 +268,7 @@ static char *request(XslRpcReadMethod method, uint64_t height, const char *const
         const char *name = method == XSL_RPC_READ_INFO ? "info" :
                            method == XSL_RPC_READ_PEERS ? "peers" : "mempool";
         n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{}}", name);
-    } else if (method == XSL_RPC_READ_HEADERS && !count && height >= 1 && height <= 32)
+    } else if (method == XSL_RPC_READ_HEADERS && !count && height >= 1 && height <= XSL_RPC_HEADER_READ_LIMIT)
         n = snprintf(body, capacity, "{\"method\":\"get_headers\",\"params\":{\"count\":%" PRIu64 "}}", height);
     else if (method == XSL_RPC_READ_BLOCK_HEIGHT && !count)
         n = snprintf(body, capacity, "{\"method\":\"get_block\",\"params\":{\"height\":%" PRIu64 "}}", height);
