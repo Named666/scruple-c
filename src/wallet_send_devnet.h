@@ -3,6 +3,7 @@
 #include "address.h"
 #include "rpc_client.h"
 #include "wallet_view.h"
+#include "wallet_lock.h"
 #include "wallet_quote.h"
 
 typedef struct {
@@ -49,5 +50,9 @@ XslDevnetSendStatus xsl_wallet_review_devnet(const char *path, XslWalletPassphra
     const XslRpcClient *, const XslDevnetPayment *, XslDevnetReview **, XslDevnetReviewInfo *);
 XslDevnetSendStatus xsl_wallet_confirm_devnet(XslDevnetReview *, XslWalletPassphrase, void *,
     XslDevnetSendReceipt *);
+/* Confirmation borrows the exclusive lease for the reviewed wallet. Caller
+ * holds it and serializes use through the entire confirmation. */
+XslDevnetSendStatus xsl_wallet_confirm_devnet_leased(XslDevnetReview *, XslWalletPassphrase,
+    void *, XslDevnetSendReceipt *, const XslWalletLock *);
 void xsl_wallet_review_free(XslDevnetReview *);
 #endif

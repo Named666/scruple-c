@@ -10,8 +10,7 @@
 
 static const char *password(void *unused)
 {
-    (void)unused;
-    return "native-wallet-fixture-only";
+    return unused ? "wrong-fixture-passphrase" : "native-wallet-fixture-only";
 }
 
 int main(int argc, char **argv)
@@ -87,13 +86,33 @@ int main(int argc, char **argv)
     fflush(stdout);
     assert(getchar() == '\n');
     XslDevnetSendReceipt receipt, again;
-    XslDevnetSendStatus status = xsl_wallet_confirm_devnet(review, password, NULL, &receipt);
-    if (!strcmp(argv[4], "changed")) {
-        assert(status == XSL_DEVNET_SEND_REVIEW_CHANGED && !receipt.txid[0]);
+    XslDevnetSendStatus status;
+    int expired = !strcmp(argv[4], "expired-lease");
+    int wrong = !strcmp(argv[4], "lease-wrong-pass");
+    int sent = !strcmp(argv[4], "sent");
+    if (sent || expired || wrong) {
+        XslWalletLock held, competing;
+        assert(xsl_wallet_lock_acquire(argv[1], &held) == XSL_WALLET_LOCK_OK);
+        assert(xsl_wallet_lock_acquire(argv[1], &competing) == XSL_WALLET_LOCK_BUSY);
+        if (expired) xsl_wallet_lock_release(&held);
+        status = xsl_wallet_confirm_devnet_leased(review, password, wrong ? &held : NULL,
+                                                  &receipt, &held);
+        if (!expired) {
+            assert(xsl_wallet_lock_acquire(argv[1], &competing) == XSL_WALLET_LOCK_BUSY);
+            xsl_wallet_lock_release(&held);
+        }
     } else {
-        assert(!strcmp(argv[4], "sent") && status == XSL_DEVNET_SEND_OK);
+        status = xsl_wallet_confirm_devnet(review, password, NULL, &receipt);
+    }
+    if (sent) {
+        assert(status == XSL_DEVNET_SEND_OK);
         assert(receipt.rpc == XSL_RPC_CALL_OK && strlen(receipt.txid) == 64);
         puts(receipt.txid);
+    } else {
+        assert(!receipt.txid[0]);
+        if (expired) assert(status == XSL_DEVNET_SEND_WALLET);
+        else if (wrong) assert(status == XSL_DEVNET_SEND_AUTH);
+        else assert(!strcmp(argv[4], "changed") && status == XSL_DEVNET_SEND_REVIEW_CHANGED);
     }
     assert(xsl_wallet_confirm_devnet(review, password, NULL, &again) == XSL_DEVNET_SEND_REVIEW_CHANGED);
     assert(!again.txid[0]);

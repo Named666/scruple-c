@@ -82,6 +82,12 @@ reservations("-", "empty")
 history("-", "mined")
 observe("12" * 32, "missing")
 
+for mode in ("expired-lease", "lease-wrong-pass"):
+    with review(mode) as p:
+        assert not confirm(p)
+    assert wallet.read_bytes() == original_wallet
+    assert not rpc("mempool")["txs"]
+
 with review("changed") as p:
     wallet.write_bytes(original_wallet + b"\n")
     edited = wallet.read_bytes()
