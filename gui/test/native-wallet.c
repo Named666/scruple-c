@@ -5,6 +5,7 @@
 #include "wallet_byoe.h"
 #include "wallet_crypto.h"
 #include "wallet_coin_edit.h"
+#include "wallet_coin_label.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -285,6 +286,38 @@ int main(int argc, char **argv)
         assert(scruple_gui_wallet_payment_preview(argv[2], PASS, &rpc, to, NULL, &q) == XSL_PREVIEW_OK);
         assert(q.quote.send == UINT64_C(99999696) && q.quote.fee == 304 && q.quote.bytes == 304);
         assert(q.quote.change == 0 && q.quote.inputs == 1 && q.quote.outputs == 1);
+        return 0;
+    } else if (!strcmp(argv[1], "desktop-coin-label")) {
+        assert(argc == 5);
+        XslRpcClient rpc = {argv[3], argv[4], 2500};
+        XslWalletLock lock;
+        XslWalletCoinPage page, current;
+        assert(xsl_wallet_lock_acquire(argv[2], &lock) == XSL_WALLET_LOCK_OK);
+        assert(scruple_gui_wallet_coins(argv[2], PASS, &rpc, &page) == XSL_WALLET_BALANCE_OK);
+        assert(page.count == 1 && !page.rows[0].label_too_long);
+        XslWalletCoinRow bad = page.rows[0];
+        bad.creating_txid[0] ^= 1;
+        assert(xsl_wallet_coin_label_leased(argv[2], fixture_pass, NULL, &rpc, &lock,
+            page.tip, page.height, &bad, "other") == XSL_COIN_FREEZE_STALE);
+        assert(xsl_wallet_coin_label_leased(argv[2], wrong_pass, NULL, &rpc, &lock,
+            page.tip, page.height, page.rows, "other") == XSL_COIN_FREEZE_LOAD);
+        const char *label = "Devnet reward: 備考";
+        assert(xsl_wallet_coin_label_leased(argv[2], fixture_pass, NULL, &rpc, &lock,
+            page.tip, page.height, page.rows, " \xe3\x80\x80" "Devnet reward: 備考" "\xc2\xa0 ") == XSL_COIN_FREEZE_OK);
+        assert(scruple_gui_wallet_coins(argv[2], PASS, &rpc, &current) == XSL_WALLET_BALANCE_OK);
+        assert(current.count == 1 && !strcmp(current.rows[0].label, label));
+        assert(current.rows[0].frozen == page.rows[0].frozen &&
+               current.rows[0].pending == page.rows[0].pending &&
+               current.rows[0].selectable == page.rows[0].selectable);
+        assert(xsl_wallet_coin_label_leased(argv[2], fixture_pass, NULL, &rpc, &lock,
+            page.tip, page.height, page.rows, "wrong stale write") == XSL_COIN_FREEZE_STALE);
+        assert(xsl_wallet_coin_label_leased(argv[2], fixture_pass, NULL, &rpc, &lock,
+            current.tip, current.height, current.rows, label) == XSL_COIN_FREEZE_UNCHANGED);
+        assert(xsl_wallet_coin_label_leased(argv[2], fixture_pass, NULL, &rpc, &lock,
+            current.tip, current.height, current.rows, " \xe2\x80\x87 ") == XSL_COIN_FREEZE_OK);
+        xsl_wallet_lock_release(&lock);
+        assert(scruple_gui_wallet_coins(argv[2], PASS, &rpc, &current) == XSL_WALLET_BALANCE_OK);
+        assert(current.count == 1 && !current.rows[0].label[0] && current.rows[0].selectable);
         return 0;
     } else if (!strcmp(argv[1], "desktop-freeze")) {
         assert(argc == 5);

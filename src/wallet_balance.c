@@ -296,10 +296,10 @@ static int coins_page(Coins *coins, XslJsonView labels, const Tip *tip, XslWalle
         memcpy(row->creating_txid, coin->txid, sizeof row->creating_txid);
         if (values[i].start) {
             size_t len;
-            if (!xsl_rpc_json_text(&values[i], NULL, 0, &len)) return 0;
+            if (!xsl_json_utf8(values[i], NULL, 0, &len)) return 0;
             row->label_too_long = len >= sizeof row->label;
-            if (!row->label_too_long && (!xsl_wallet_text(values[i], row->label, sizeof row->label) ||
-                                         strlen(row->label) != len)) return 0;
+            if (!row->label_too_long && (!xsl_json_utf8(values[i], row->label, sizeof row->label, NULL) ||
+                                         memchr(row->label, 0, len))) return 0;
         }
     }
     out->count = count;
