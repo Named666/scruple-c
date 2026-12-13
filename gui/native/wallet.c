@@ -158,3 +158,9 @@ XslDevnetSendStatus scruple_gui_wallet_confirm(XslDevnetReview *review, const ch
 {
     return xsl_wallet_confirm_devnet(review, passphrase, &password, receipt);
 }
+
+XslPendingStatus scruple_gui_wallet_observe(const char *path, const char *password,
+    const XslRpcClient *rpc, const char *txid, XslPendingObservation *obs)
+{
+    return xsl_wallet_pending_status_private(path, txid, XSL_DEVNET, passphrase, &password, rpc, obs);
+}

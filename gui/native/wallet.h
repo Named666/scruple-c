@@ -5,6 +5,7 @@
 #include "wallet_balance.h"
 #include "wallet_preview.h"
 #include "wallet_send_devnet.h"
+#include "wallet_pending_status.h"
 
 /* Private native UI entry points; none are registered with CrossWeb IPC. */
 XslWalletCreateResult scruple_gui_wallet_create(const char *, const char *,
@@ -33,4 +34,6 @@ XslDevnetSendStatus scruple_gui_wallet_review(const char *path, const char *pass
     XslDevnetReview **, XslDevnetReviewInfo *);
 XslDevnetSendStatus scruple_gui_wallet_confirm(XslDevnetReview *, const char *password,
     XslDevnetSendReceipt *);
+XslPendingStatus scruple_gui_wallet_observe(const char *path, const char *password,
+    const XslRpcClient *, const char *txid, XslPendingObservation *);
 #endif

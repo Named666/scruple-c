@@ -1,5 +1,6 @@
 /* Private devnet fixture. No UI or CLI entry point can submit this test. */
 #include "wallet_send_devnet.h"
+#include "wallet_pending_status.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -13,8 +14,24 @@ static const char *password(void *unused)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 5);
+    assert(argc == 5 || argc == 7);
     XslRpcClient rpc = {argv[2], argv[3], 3000};
+    if (argc == 7) {
+        assert(!strcmp(argv[4], "observe"));
+        XslPendingObservation obs;
+        XslPendingStatus result = xsl_wallet_pending_status_private(argv[1], argv[5], XSL_DEVNET,
+                                                                  password, NULL, &rpc, &obs);
+        if (!strcmp(argv[6], "mempool")) assert(result == XSL_PENDING_STATUS_MEMPOOL);
+        else if (!strcmp(argv[6], "missing")) assert(result == XSL_PENDING_STATUS_LOCAL_MISSING);
+        else if (!strcmp(argv[6], "confirmed")) {
+            assert(result == XSL_PENDING_STATUS_CONFIRMED && obs.height > 0 && xsl_rpc_client_hash(obs.block_hash));
+        } else if (!strcmp(argv[6], "stale")) {
+            assert(result == XSL_PENDING_STATUS_STALE && !obs.height && !obs.block_hash[0]);
+        } else if (!strcmp(argv[6], "unsafe-file")) {
+            assert(result == XSL_PENDING_STATUS_BAD_WALLET);
+        } else assert(0);
+        return 0;
+    }
     uint8_t hash[32] = {0x71};
     char to[XSL_ADDRESS_TEXT_MAX];
     assert(xsl_address_format_bech32m(XSL_DEVNET, 1, hash, to, sizeof to));

@@ -72,3 +72,10 @@ masked second passphrase, disabled confirmation before acknowledgement,
 cancel, stale-tip refusal, acceptance in the mempool, exact fee, and
 confirmation after an isolated block. The separate backend fixture also
 verifies the exact recipient output on C and Rust v0.0.7.
+
+**Check devnet payment** uses the last receipt ID by default, or accepts a
+saved transaction ID. It shows whether the exact saved signed transaction
+is in the local mempool, in a verified active block, or not verified.
+A changed tip invalidates the observation. This action never edits the
+wallet, unlocks a reservation, or resends a transaction. The Rust wallet's
+full `tx_history`/reconciliation workflow is still separate and open.
