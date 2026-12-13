@@ -136,16 +136,19 @@ static gboolean handle_send(Test *test)
 {
     GtkDialog *d = dialog_named("Review private devnet payment");
     if (d && !test->saw_prompt) {
-        GtkWidget *box = gtk_dialog_get_content_area(d);
-        GList *children = gtk_container_get_children(GTK_CONTAINER(box));
-        GtkEntry *to = GTK_ENTRY(g_list_nth_data(children, 1));
-        GtkEntry *amount = GTK_ENTRY(g_list_nth_data(children, 3));
-        GtkEntry *password = GTK_ENTRY(g_list_nth_data(children, 4));
-        g_assert_false(gtk_entry_get_visibility(password));
-        gtk_entry_set_text(to, test->recipient);
-        gtk_entry_set_text(amount, "0.1");
-        gtk_entry_set_text(password, PASSWORD);
-        g_list_free(children);
+        GtkWidget *to = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Recipient (network-specific address)");
+        GtkWidget *amount = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Amount (XSL)");
+        GtkWidget *rate = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Fee rate (grains per byte)");
+        GtkWidget *password = find_type(GTK_WIDGET(d), GTK_TYPE_ENTRY, "Wallet passphrase (blank if unencrypted)");
+        g_assert_nonnull(to);
+        g_assert_nonnull(amount);
+        g_assert_nonnull(rate);
+        g_assert_nonnull(password);
+        g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(rate)), ==, "1");
+        g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(password)));
+        gtk_entry_set_text(GTK_ENTRY(to), test->recipient);
+        gtk_entry_set_text(GTK_ENTRY(amount), "0.1");
+        gtk_entry_set_text(GTK_ENTRY(password), PASSWORD);
         test->saw_prompt = TRUE;
         gtk_dialog_response(d, GTK_RESPONSE_ACCEPT);
         return G_SOURCE_CONTINUE;
@@ -157,6 +160,7 @@ static gboolean handle_send(Test *test)
         g_assert_nonnull(strstr(quote, test->recipient));
         g_assert_nonnull(strstr(quote, "Amount: 0.10000000 XSL"));
         g_assert_nonnull(strstr(quote, "Fee: 0.00000341 XSL"));
+        g_assert_nonnull(strstr(quote, "Target fee rate: 1 gr/B"));
         g_assert_nonnull(strstr(quote, "Change: 0.89999659 XSL"));
         GtkWidget *accept = gtk_dialog_get_widget_for_response(d, GTK_RESPONSE_ACCEPT);
         g_assert_false(gtk_widget_get_sensitive(accept));
