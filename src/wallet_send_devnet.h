@@ -54,6 +54,12 @@ XslDevnetSendStatus xsl_wallet_review_devnet(const char *path, XslWalletPassphra
 XslDevnetSendStatus xsl_wallet_review_selected_devnet(const char *, XslWalletPassphrase, void *,
     const XslRpcClient *, const XslDevnetPayment *, const XslReviewedCoins *,
     XslDevnetReview **, XslDevnetReviewInfo *);
+/* Prepare a one-output, zero-change Send Max review. NULL coins means
+ * automatic sweep selection; a supplied selection may never be broadened.
+ * There is intentionally no unreviewed sweep or public-network endpoint. */
+XslDevnetSendStatus xsl_wallet_review_sweep_devnet(const char *, XslWalletPassphrase, void *,
+    const XslRpcClient *, const char *recipient, uint64_t rate, uint64_t fee_limit,
+    const XslReviewedCoins *, XslDevnetReview **, XslDevnetReviewInfo *);
 XslDevnetSendStatus xsl_wallet_confirm_devnet(XslDevnetReview *, XslWalletPassphrase, void *,
     XslDevnetSendReceipt *);
 /* Confirmation borrows the exclusive lease for the reviewed wallet. Caller

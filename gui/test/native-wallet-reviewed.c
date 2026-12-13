@@ -80,15 +80,35 @@ int main(int argc, char **argv)
     XslDevnetReview *review;
     XslDevnetReviewInfo info;
     const char *mode = argv[4];
+    int selecting = !strncmp(mode, "selected-", 9);
+    int sweeping = !strncmp(mode + (selecting ? 9 : 0), "sweep-", 6);
+    uint64_t sweep_total = 0;
+    if (sweeping) {
+        XslWalletCoinPage page;
+        assert(xsl_wallet_coins_desktop(argv[1], password, NULL, &rpc, &page) == XSL_WALLET_BALANCE_OK);
+        size_t count = 0;
+        for (size_t i = 0; i < page.count; ++i) {
+            if (!page.rows[i].selectable) continue;
+            assert(UINT64_MAX - sweep_total >= page.rows[i].amount);
+            sweep_total += page.rows[i].amount;
+            ++count;
+        }
+        assert(count >= 2 && page.rows[0].selectable);
+        if (selecting) sweep_total = page.rows[0].amount;
+        /* A 1-grain absolute fee limit cannot permit the reviewed sweep. */
+        if (!selecting)
+            assert(xsl_wallet_review_sweep_devnet(argv[1], password, NULL, &rpc, to, 7, 1, NULL, &review, &info) ==
+                   XSL_DEVNET_SEND_FEE_LIMIT && !review && !info.quote.inputs);
+    }
     if (!strncmp(mode, "selected-", 9)) {
         mode += 9;
         XslWalletCoinPage page;
         assert(xsl_wallet_coins_desktop(argv[1], password, NULL, &rpc, &page) == XSL_WALLET_BALANCE_OK);
-        if (!strcmp(mode, "newest-sent")) {
+        if (sweeping || !strcmp(mode, "newest-sent")) {
             /* Another mature spendable coin is deliberately available. */
             size_t count = 0;
             for (size_t i = 0; i < page.count; ++i) count += !!page.rows[i].selectable;
-            assert(count >= 2 && page.rows[0].selectable && page.rows[0].coinbase);
+            assert(count >= 2 && page.rows[0].selectable && (sweeping || page.rows[0].coinbase));
         } else assert(page.count == 1 && page.rows[0].selectable);
         const XslWalletCoinRow *row = page.rows;
         XslUtxo coin = {.point = row->point, .coinbase = row->coinbase,
@@ -96,14 +116,28 @@ int main(int argc, char **argv)
         memcpy(coin.output.address_hash, row->address_hash, sizeof row->address_hash);
         memcpy(coin.output.creating_txid, row->creating_txid, sizeof row->creating_txid);
         const XslReviewedCoins coins = {&coin, 1, page.height, page.tip};
-        assert(xsl_wallet_review_selected_devnet(argv[1], password, NULL, &rpc, &order, &coins, &review, &info)
-               == XSL_DEVNET_SEND_OK);
+        if (sweeping)
+            assert(xsl_wallet_review_sweep_devnet(argv[1], password, NULL, &rpc, to, 7, 5000, &coins, &review, &info)
+                   == XSL_DEVNET_SEND_OK);
+        else
+            assert(xsl_wallet_review_selected_devnet(argv[1], password, NULL, &rpc, &order, &coins, &review, &info)
+                   == XSL_DEVNET_SEND_OK);
         /* Confirmation must own its witness, not borrow the caller's stack. */
         memset(&coin, 0, sizeof coin);
-    } else assert(xsl_wallet_review_devnet(argv[1], password, NULL, &rpc, &order, &review, &info)
-                 == XSL_DEVNET_SEND_OK);
-    assert(!strcmp(info.recipient, to) && info.quote.send == order.amount && info.quote.fee == 341);
-    assert(info.quote.change == UINT64_C(89999659) && info.quote.inputs == 1 && info.quote.outputs == 2);
+    } else if (sweeping)
+        assert(xsl_wallet_review_sweep_devnet(argv[1], password, NULL, &rpc, to, 7, 5000, NULL, &review, &info)
+               == XSL_DEVNET_SEND_OK);
+    else assert(xsl_wallet_review_devnet(argv[1], password, NULL, &rpc, &order, &review, &info)
+                == XSL_DEVNET_SEND_OK);
+    assert(!strcmp(info.recipient, to));
+    if (sweeping) {
+        assert(info.quote.outputs == 1 && !info.quote.change && info.quote.fee == 7 * info.quote.bytes);
+        assert(info.quote.send == sweep_total - info.quote.fee);
+        assert(selecting ? info.quote.inputs == 1 : info.quote.inputs >= 2);
+    } else {
+        assert(info.quote.send == order.amount && info.quote.fee == 341);
+        assert(info.quote.change == UINT64_C(89999659) && info.quote.inputs == 1 && info.quote.outputs == 2);
+    }
     puts("review-ready");
     fflush(stdout);
     assert(getchar() == '\n');
@@ -111,7 +145,7 @@ int main(int argc, char **argv)
     XslDevnetSendStatus status;
     int expired = !strcmp(mode, "expired-lease");
     int wrong = !strcmp(mode, "lease-wrong-pass");
-    int sent = !strcmp(mode, "sent") || !strcmp(mode, "newest-sent");
+    int sent = !strcmp(mode, "sent") || !strcmp(mode, "newest-sent") || !strcmp(mode, "sweep-sent");
     if (sent || expired || wrong) {
         XslWalletLock held, competing;
         assert(xsl_wallet_lock_acquire(argv[1], &held) == XSL_WALLET_LOCK_OK);
@@ -134,7 +168,8 @@ int main(int argc, char **argv)
         assert(!receipt.txid[0]);
         if (expired) assert(status == XSL_DEVNET_SEND_WALLET);
         else if (wrong) assert(status == XSL_DEVNET_SEND_AUTH);
-        else assert(!strcmp(mode, "changed") && status == XSL_DEVNET_SEND_REVIEW_CHANGED);
+        else assert((!strcmp(mode, "changed") || !strcmp(mode, "sweep-changed")) &&
+                    status == XSL_DEVNET_SEND_REVIEW_CHANGED);
     }
     assert(xsl_wallet_confirm_devnet(review, password, NULL, &again) == XSL_DEVNET_SEND_REVIEW_CHANGED);
     assert(!again.txid[0]);
