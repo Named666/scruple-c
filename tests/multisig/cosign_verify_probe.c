@@ -29,7 +29,7 @@ int main(void)
 {
     char *line = NULL;
     size_t cap = 0;
-    unsigned count = 0, complete = 0;
+    unsigned count = 0, complete = 0, owners = 0;
     while (getline(&line,&cap,stdin)>0) {
         const char *network = strtok(line," \n"), *id = strtok(NULL," \n"), *digest = strtok(NULL," \n");
         const char *wire = strtok(NULL," \n"), *code = strtok(NULL," \n");
@@ -50,29 +50,32 @@ int main(void)
         CHECK(xsl_cosign_review(request,expected,xsl_verify_signature_reference,NULL,NULL,NULL,&result,&out,&size)==
             XSL_COSIGN_REVIEW_OK);
         CHECK(matches(result.txid,XSL_HASH_SIZE,id) && matches(result.digest,XSL_HASH_SIZE,digest));
-        CHECK(result.authorizations==2 && result.complete_authorizations<=2);
+        const size_t required_owners = request->descriptor_count + 1;
+        CHECK(result.authorizations == required_owners && result.complete_authorizations <= required_owners);
+        owners += (unsigned)result.authorizations;
         for (size_t i = 0; i < result.authorizations; ++i) {
             const XslCosignApproval *row = &result.approvals[i];
-            char address[XSL_ADDRESS_TEXT_MAX], expected_row[XSL_ADDRESS_TEXT_MAX+16];
+            char address[XSL_ADDRESS_TEXT_MAX], expected_row[XSL_ADDRESS_TEXT_MAX+28];
             CHECK(xsl_address_format_legacy(row->version,row->address,address,sizeof address));
-            int n = snprintf(expected_row,sizeof expected_row,"%s,%u,%u",address,
-                (unsigned)row->valid,(unsigned)row->threshold);
+            int n = snprintf(expected_row,sizeof expected_row,"%s,%u,%u,%u,%u",address,
+                (unsigned)row->valid,(unsigned)row->threshold,(unsigned)row->key_count,
+                (unsigned)row->valid_key_mask);
             CHECK(n > 0 && (size_t)n < sizeof expected_row);
             const char *rust_row = strtok(NULL," \n");
             CHECK(rust_row && !strcmp(rust_row,expected_row));
         }
         CHECK(!strtok(NULL," \n"));
-        if (!strcmp(wire,"-")) CHECK(!out && !size && result.complete_authorizations<2);
+        if (!strcmp(wire,"-")) CHECK(!out && !size && result.complete_authorizations<required_owners);
         else {
-            CHECK(out && matches(out,size,wire) && result.complete_authorizations==2);
+            CHECK(out && matches(out,size,wire) && result.complete_authorizations==required_owners);
             ++complete;
         }
         free(out);
         xsl_cosign_free(request);
         ++count;
     }
-    CHECK(count==27 && complete==9);
+    CHECK(count==30 && owners==63 && complete==9);
     free(line);
-    puts("Matched 27 Rust txids/digests and nine complete witness encodings; corrupt/spent-data changes never counted.");
+    puts("Matched 30 Rust txids/digests, 63 owner signer masks, and nine complete witness encodings.");
     return 0;
 }

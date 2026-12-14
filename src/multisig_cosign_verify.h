@@ -6,7 +6,10 @@
 
 typedef struct {
     XslHash address;
-    uint8_t version, valid, threshold;
+    uint8_t version, valid, threshold, key_count;
+    /* For v2, bit j means canonical descriptor key j verified for this
+     * exact owner/digest. For v1, only bit 0 may be set. Not wallet ownership. */
+    uint16_t valid_key_mask;
 } XslCosignApproval;
 
 typedef struct {
