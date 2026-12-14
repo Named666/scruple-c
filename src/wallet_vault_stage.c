@@ -25,8 +25,8 @@ static XslVaultStage insert(XslJsonView payload, const unsigned char *where,
     return XSL_VAULT_STAGE_ADDED;
 }
 
-XslVaultStage xsl_wallet_stage_vault(XslJsonView payload, const XslBackupRecord *verified,
-                                   XslWalletBytes *out)
+static XslVaultStage stage(XslJsonView payload, const XslBackupRecord *verified,
+                           XslWalletBytes *out, int create_only)
 {
     static const char *const root_names[] = {"keys", "multisig_vaults"};
     static const char *const id_name[] = {"id"};
@@ -59,6 +59,7 @@ XslVaultStage xsl_wallet_stage_vault(XslJsonView payload, const XslBackupRecord 
             !xsl_json_utf8(id, value, sizeof value, &length) || length != 64)
             return XSL_VAULT_STAGE_INVALID;
         if (memcmp(value, expected, 64)) continue;
+        if (create_only) return XSL_VAULT_STAGE_EXISTS;
         if ((size_t)(element.end - element.start) == n && !memcmp(element.start, record, n))
             return XSL_VAULT_STAGE_UNCHANGED;
         XslWalletEdit edit = {element, xsl_wallet_span(record, n)};
@@ -69,4 +70,14 @@ XslVaultStage xsl_wallet_stage_vault(XslJsonView payload, const XslBackupRecord 
     }
     if (next < 0) return XSL_VAULT_STAGE_INVALID;
     return insert(payload, root[1].end - 1, have_entries ? "," : "", record, n, "", out);
+}
+
+XslVaultStage xsl_wallet_stage_vault(XslJsonView payload, const XslBackupRecord *record, XslWalletBytes *out)
+{
+    return stage(payload, record, out, 0);
+}
+
+XslVaultStage xsl_wallet_stage_new_vault(XslJsonView payload, const XslBackupRecord *record, XslWalletBytes *out)
+{
+    return stage(payload, record, out, 1);
 }

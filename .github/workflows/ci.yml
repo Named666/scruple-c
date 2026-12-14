@@ -247,6 +247,9 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           upstream/target/release/examples/c_multisig_hd_pool_oracle | \
             build/gui-native/native-wallet-hd-pool-test "$scratch/hd-pool-wallet.json"
+          build/gui-native/native-new-vault-save-test "$scratch/new-vault-wallet.json" > "$scratch/vault-c.txt"
+          upstream/target/release/examples/c_multisig_gui_pair_oracle read "$scratch/new-vault-wallet.json" > "$scratch/vault-rust.txt"
+          diff -u "$scratch/vault-rust.txt" "$scratch/vault-c.txt"
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" build/gui-native/native-vault-pair-gtk-test \
             "$scratch/pair-wallet.json" "$PWD/upstream/target/release/examples/c_multisig_gui_pair_oracle"
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" build/gui-native/native-vault-pair-gtk-test \

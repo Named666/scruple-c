@@ -5,7 +5,7 @@
 
 typedef enum {
     XSL_VAULT_STAGE_INVALID, XSL_VAULT_STAGE_ADDED, XSL_VAULT_STAGE_REPLACED,
-    XSL_VAULT_STAGE_UNCHANGED
+    XSL_VAULT_STAGE_UNCHANGED, XSL_VAULT_STAGE_EXISTS
 } XslVaultStage;
 
 /* Stage v0.0.7 keyed upsert in an already loaded wallet payload. No disk
@@ -14,4 +14,6 @@ typedef enum {
  * cosigner key possession. Out changes only on ADDED or REPLACED. */
 XslVaultStage xsl_wallet_stage_vault(XslJsonView wallet_payload, const XslBackupRecord *verified,
                                    XslWalletBytes *out);
+/* Like staging an upsert, except an existing ID never changes output. */
+XslVaultStage xsl_wallet_stage_new_vault(XslJsonView, const XslBackupRecord *, XslWalletBytes *);
 #endif
