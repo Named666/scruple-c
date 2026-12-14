@@ -2,6 +2,7 @@
 #include "vault_pair_gtk.h"
 #include "wallet_create.h"
 #include "wallet_file.h"
+#include "wallet_vault_save.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -9,7 +10,8 @@
 #define REQUIRE(v) do { if (!(v)) { fprintf(stderr,"pair gtk:%d: %s\n",__LINE__,#v); abort(); } } while (0)
 
 typedef struct {
-    const char *oracle;
+    const char *oracle, *wallet;
+    struct stat before;
     char **answers;
     unsigned phase;
     gboolean rotating;
@@ -33,12 +35,27 @@ static gboolean drive(gpointer data)
     Driver *d = data;
     REQUIRE(g_get_monotonic_time() < d->deadline);
     GList *windows = gtk_window_list_toplevels();
-    GtkWidget *win = NULL;
-    for (GList *e = windows; e && !win; e = e->next)
-        if (!g_strcmp0("Set up offline devnet vault", gtk_window_get_title(GTK_WINDOW(e->data))))
-            win = e->data;
+    GtkWidget *win = NULL, *review = NULL;
+    for (GList *e = windows; e; e = e->next) {
+        const char *title = gtk_window_get_title(GTK_WINDOW(e->data));
+        if (!g_strcmp0("Set up offline devnet vault", title)) win = e->data;
+        else if (!g_strcmp0("Review devnet vault save", title)) review = e->data;
+    }
     g_list_free(windows);
     if (!win) return G_SOURCE_CONTINUE;
+    if (review) {
+        GtkWidget *entry = find(review, "pair-vault-save-password");
+        REQUIRE(entry && !gtk_entry_get_visibility(GTK_ENTRY(entry)));
+        if (d->phase == 7) {
+            d->phase = 8;
+            gtk_dialog_response(GTK_DIALOG(review), GTK_RESPONSE_CANCEL);
+        } else if (d->phase == 9 || d->phase == 11) {
+            gtk_entry_set_text(GTK_ENTRY(entry), d->phase == 9 ? "wrong" : "fixture");
+            ++d->phase;
+            gtk_dialog_response(GTK_DIALOG(review), GTK_RESPONSE_ACCEPT);
+        }
+        return G_SOURCE_CONTINUE;
+    }
     GtkWidget *input = find(win, "pair-vault-code");
     GtkWidget *pass = find(win, "pair-vault-password");
     GtkWidget *status = find(win, "pair-vault-result");
@@ -118,12 +135,23 @@ static gboolean drive(gpointer data)
         REQUIRE(!g_strcmp0(text, d->answers[4]));
         g_free(text);
         gtk_clipboard_clear(clipboard);
+        d->phase = 7;
+        gtk_dialog_response(GTK_DIALOG(win), 4);
+    } else if (d->phase == 8 || (d->phase == 10 && strstr(detail,"did not unlock"))) {
+        struct stat seen;
+        REQUIRE(!lstat(d->wallet,&seen) && xsl_wallet_file_identity_equal(&d->before,&seen));
         ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), 4);
+    } else if (d->phase == 12 && strstr(detail, "Devnet vault saved.")) {
+        REQUIRE(strstr(detail,d->answers[2]) && strstr(detail,d->answers[3]));
+        d->phase = 13;
         gtk_dialog_response(GTK_DIALOG(win), GTK_RESPONSE_CLOSE);
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
 }
+
+static const char *pass(void *context) { return context; }
 
 int main(int argc, char **argv)
 {
@@ -138,16 +166,35 @@ int main(int argc, char **argv)
     REQUIRE(xsl_wallet_lock_acquire(argv[1], &lock) == XSL_WALLET_LOCK_OK);
     GtkWidget *parent = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_show(parent);
-    Driver d = {.oracle=argv[2],.rotating=argc == 4,.deadline=g_get_monotonic_time()+40*G_TIME_SPAN_SECOND};
+    Driver d = {.oracle=argv[2],.wallet=argv[1],.before=revision,.rotating=argc == 4,.deadline=g_get_monotonic_time()+60*G_TIME_SPAN_SECOND};
     g_timeout_add(40, drive, &d);
     scruple_gui_vault_pair_run(GTK_WINDOW(parent), argv[1], &lock, &revision);
-    REQUIRE(d.phase == 7);
+    REQUIRE(d.phase == 13);
+    char *args[] = {argv[2], "read", argv[1], NULL};
+    char *expected_address = NULL;
+    gint status;
+    REQUIRE(g_spawn_sync(NULL,args,NULL,0,NULL,NULL,&expected_address,NULL,&status,NULL));
+    REQUIRE(g_spawn_check_wait_status(status,NULL));
+    REQUIRE(!strcmp(g_strstrip(expected_address),d.answers[2]));
+    g_free(expected_address);
+    XslMultisigFinal *final = NULL;
+    REQUIRE(xsl_multisig_final_decode(d.answers[4],strlen(d.answers[4]),&final));
+    REQUIRE(!lstat(argv[1], &after) && !xsl_wallet_file_identity_equal(&revision,&after));
+    size_t local = final->roles[0] == 0 ? 0 : 1;
+    size_t remote = 1-local;
+    REQUIRE(xsl_wallet_save_new_vault_leased(argv[1],pass,"fixture",&lock,&after,
+        final,final->session,final->pools[remote].active,1,NULL,NULL) == XSL_VAULT_SAVE_INVALID);
+    REQUIRE(xsl_wallet_save_new_vault_leased(argv[1],pass,"fixture",&lock,&revision,
+        final,final->session,final->pools[local].active,1,NULL,NULL) == XSL_VAULT_SAVE_STALE);
+    REQUIRE(xsl_wallet_save_new_vault_leased(argv[1],pass,"fixture",&lock,&after,
+        final,final->session,final->pools[local].active,1,NULL,NULL) == XSL_VAULT_SAVE_EXISTS);
+    REQUIRE(!lstat(argv[1], &revision) && xsl_wallet_file_identity_equal(&after,&revision));
+    xsl_multisig_final_free(final);
     g_strfreev(d.answers);
     g_free(d.seen_frame);
-    REQUIRE(!lstat(argv[1], &after) && xsl_wallet_file_identity_equal(&revision,&after));
     REQUIRE(xsl_wallet_lock_matches(&lock,argv[1]));
     gtk_widget_destroy(parent);
     xsl_wallet_lock_release(&lock);
-    puts("Rendered offline pairing: Rust response, explicit downgrade and identical final address/security code with unchanged wallet.");
+    puts("Rendered offline pairing and reviewed save: Rust identity, cancel, wrong passphrase, Rust reopen, stale and duplicate refusal.");
     return 0;
 }

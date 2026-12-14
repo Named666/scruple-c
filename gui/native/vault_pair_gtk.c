@@ -6,13 +6,15 @@
 #include "wallet_crypto.h"
 #include "wallet_file.h"
 #include "wallet_multisig_pool.h"
+#include "wallet_vault_save.h"
+#include <time.h>
 #include "qrcodegen.h"
 
 #include <openssl/rand.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { PREPARE = 1, VERIFY, DOWNGRADE, ENTRY_LIMIT = 4096,
+enum { PREPARE = 1, VERIFY, DOWNGRADE, SAVE, ENTRY_LIMIT = 4096,
        QR_SINGLE_MAX = 2953, QR_INTERVAL_MS = 360, QR_BORDER = 4 };
 
 typedef struct {
@@ -37,7 +39,8 @@ typedef struct {
     XslWalletMultisigPoolStatus prepare_result;
     XslMultisigPairStatus accept_result;
     XslMultisigProofStatus proof;
-    gboolean allow_downgrade, final_verified;
+    gboolean allow_downgrade, final_verified, saving;
+    XslVaultSave save_result;
     XslMultisigFinal final;
     XslMultisigFinalView view;
 } Pair;
@@ -107,7 +110,15 @@ static void work(GTask *task, gpointer source, gpointer data, GCancellable *canc
 {
     (void)source;
     Pair *p = data;
-    if (!p->session) {
+    if (p->saving) {
+        XslMultisigFinal full;
+        const time_t now = time(NULL);
+        p->save_result = xsl_multisig_pair_final(p->session, 0, &full) ?
+            xsl_wallet_save_new_vault_leased(p->path, password, p->password_copy, p->lease, &p->revision,
+                &full, p->invite.session, p->invite.public_key, now < 0 ? 0 : (uint64_t)now,
+                cancelled, cancel) : XSL_VAULT_SAVE_INVALID;
+        wipe_password(p);
+    } else if (!p->session) {
         uint8_t *keys = NULL;
         p->prepare_result = xsl_wallet_multisig_pool_leased(p->path, password, p->password_copy,
             p->lease, &p->revision, p->invite.account, p->invite.pool_size, cancelled, NULL, cancel, &keys);
@@ -233,11 +244,51 @@ static void show_session(Pair *p)
         p->view.identity.address, p->view.identity.security_code);
     status(p, detail);
     g_free(detail);
+    set_action(p, SAVE, TRUE);
     if (p->full) {
         gtk_widget_show(p->transfer);
         render_frame(p);
         if (p->plan.count > 1) p->timer = g_timeout_add(QR_INTERVAL_MS, advance_frame, p);
     }
+}
+
+static void report_save(Pair *p)
+{
+    const char *message = "Could not save the verified vault. Reopen setup before retrying.";
+    switch (p->save_result) {
+    case XSL_VAULT_SAVE_OK:
+        message = "Devnet vault saved. Reopen Saved vaults to view it. No funds were moved.";
+        break;
+    case XSL_VAULT_SAVE_EXISTS:
+        message = "This vault is already saved. The existing record and its cursors were left unchanged.";
+        break;
+    case XSL_VAULT_SAVE_UNCERTAIN:
+        message = "Could not confirm the save. Reopen the wallet and check Saved vaults before trying again.";
+        break;
+    case XSL_VAULT_SAVE_LOCK:
+    case XSL_VAULT_SAVE_STALE:
+        message = "The reviewed wallet changed or its lock was lost. The setup cannot save it.";
+        break;
+    case XSL_VAULT_SAVE_AUTH:
+        message = "The passphrase did not unlock the wallet. Nothing was saved.";
+        set_action(p, SAVE, TRUE);
+        break;
+    case XSL_VAULT_SAVE_CANCELLED:
+        message = "Save was canceled before commit.";
+        set_action(p, SAVE, TRUE);
+        break;
+    default: break;
+    }
+    if (!current(p)) {
+        if (p->timer) { g_source_remove(p->timer); p->timer = 0; }
+        gtk_widget_hide(p->transfer);
+        set_action(p, SAVE, FALSE);
+    }
+    /* Preserve the independently checked identity while reporting the write. */
+    gchar *text = g_strdup_printf("%s\nSecurity code: %s\n%s",
+        p->view.identity.address, p->view.identity.security_code, message);
+    status(p, text);
+    g_free(text);
 }
 
 static void complete(GObject *source, GAsyncResult *result, gpointer data)
@@ -248,6 +299,12 @@ static void complete(GObject *source, GAsyncResult *result, gpointer data)
     g_clear_object(&p->cancel);
     p->busy = FALSE;
     if (p->destroyed) return;
+    if (p->saving) {
+        p->saving = FALSE;
+        set_action(p, GTK_RESPONSE_CLOSE, TRUE);
+        report_save(p);
+        return;
+    }
     if (!ok || !current(p)) {
         status(p, "The selected wallet changed or its lock was lost. Close and reopen setup.");
         return;
@@ -281,11 +338,54 @@ static void launch(Pair *p)
     set_action(p, PREPARE, FALSE);
     set_action(p, VERIFY, FALSE);
     set_action(p, DOWNGRADE, FALSE);
-    status(p, p->session ? "Verifying the cosigner…" : "Preparing public keys. You can close to cancel.");
+    set_action(p, SAVE, FALSE);
+    if (p->saving) set_action(p, GTK_RESPONSE_CLOSE, FALSE);
+    status(p, p->saving ? "Checking the wallet and saving the reviewed vault…" : p->session ? "Verifying the cosigner…" : "Preparing public keys. You can close to cancel.");
     GTask *task = g_task_new(NULL, p->cancel, complete, p);
     g_task_set_task_data(task, p, NULL);
     g_task_run_in_thread(task, work);
     g_object_unref(task);
+}
+
+static void review_save(Pair *p)
+{
+    GtkWidget *review = gtk_dialog_new_with_buttons("Review devnet vault save", GTK_WINDOW(p->dialog),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
+        "_Save new vault", GTK_RESPONSE_ACCEPT, NULL);
+    g_object_ref_sink(review);
+    gtk_dialog_set_default_response(GTK_DIALOG(review), GTK_RESPONSE_CANCEL);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(review));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    gtk_box_set_spacing(GTK_BOX(box), 6);
+    gchar *display = g_strdup_printf("Wallet: %s\n\n%s\nSecurity code: %s\n\n"
+        "Compare the address and code with your cosigners before saving. "
+        "This adds a public vault record only. It does not replace a saved vault or move funds.",
+        p->path, p->view.identity.address, p->view.identity.security_code);
+    GtkWidget *label = gtk_label_new(display);
+    g_free(display);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 70);
+    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+    GtkWidget *entry = gtk_entry_new();
+    g_object_ref(entry);
+    gtk_widget_set_name(entry, "pair-vault-save-password");
+    gtk_entry_set_visibility(GTK_ENTRY(entry), FALSE);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Re-enter wallet passphrase");
+    gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 0);
+    gtk_widget_show_all(review);
+    const int response = gtk_dialog_run(GTK_DIALOG(review));
+    if (response == GTK_RESPONSE_ACCEPT && !p->destroyed && current(p)) {
+        const char *value = gtk_entry_get_text(GTK_ENTRY(entry));
+        if (*value) p->password_copy = g_strdup(value);
+    }
+    gtk_entry_set_text(GTK_ENTRY(entry), "");
+    gtk_widget_destroy(review);
+    g_object_unref(entry);
+    g_object_unref(review);
+    if (p->password_copy) {
+        p->saving = TRUE;
+        launch(p);
+    }
 }
 
 static void prepare(Pair *p)
@@ -391,7 +491,8 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     p.dialog = gtk_dialog_new_with_buttons("Set up offline devnet vault", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_Close", GTK_RESPONSE_CLOSE, "_Prepare invitation", PREPARE,
-        "_Verify response", VERIFY, "Use one address for the _entire vault", DOWNGRADE, NULL);
+        "_Verify response", VERIFY, "Use one address for the _entire vault", DOWNGRADE,
+        "_Save verified vault…", SAVE, NULL);
     g_object_ref_sink(p.dialog);
     g_signal_connect(p.dialog, "destroy", G_CALLBACK(destroyed), &p);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(p.dialog));
@@ -435,6 +536,7 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     gtk_widget_set_sensitive(p.input, FALSE);
     set_action(&p, VERIFY, FALSE);
     set_action(&p, DOWNGRADE, FALSE);
+    set_action(&p, SAVE, FALSE);
     p.transfer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_box_pack_start(GTK_BOX(box), p.transfer, FALSE, FALSE, 0);
     p.drawing = gtk_drawing_area_new();
@@ -457,9 +559,12 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     gtk_widget_hide(p.transfer);
     while (!p.destroyed) {
         const gint response = gtk_dialog_run(GTK_DIALOG(p.dialog));
-        if (response != PREPARE && response != VERIFY && response != DOWNGRADE) break;
+        if (p.busy && p.saving && !p.destroyed) continue;
+        if (response != PREPARE && response != VERIFY && response != DOWNGRADE && response != SAVE) break;
         if (p.destroyed || p.busy) continue;
         if (!current(&p)) { status(&p, "The selected wallet changed. Close and reopen setup."); continue; }
+        if (response == SAVE && p.final_verified &&
+            gtk_widget_get_sensitive(gtk_dialog_get_widget_for_response(GTK_DIALOG(p.dialog), SAVE))) review_save(&p);
         if (response == PREPARE && !p.session) prepare(&p);
         if (response == VERIFY && p.session && xsl_multisig_pair_pending(p.session)) paste(&p);
         if (response == DOWNGRADE && p.pending && p.accept_result == XSL_MS_PAIR_DOWNGRADE) {

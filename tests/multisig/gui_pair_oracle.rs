@@ -4,7 +4,19 @@ use scruple::multisig_qr::{encode_chunked_qr, DEFAULT_QR_CHUNK_CHARS, MAX_SINGLE
 use scruple::multisig_qr::{CosignerRole, FinalVaultPayload, MultisigQrMessage, PairingResponse, VaultCosignerEntry};
 
 fn main() {
-    let invite = match MultisigQrMessage::decode(&std::env::args().nth(1).unwrap()).unwrap() {
+    let arg = std::env::args().nth(1).unwrap();
+    if arg == "read" {
+        let path = std::env::args().nth(2).unwrap();
+        let wallet = scruple::wallet::Wallet::load(std::path::Path::new(&path), Some("fixture")).unwrap();
+        assert_eq!(wallet.multisig_vaults.len(), 1);
+        let vault = &wallet.multisig_vaults[0];
+        assert_eq!(vault.next_receive_index, 0);
+        assert_eq!(vault.next_change_index, 1);
+        vault.validate().unwrap();
+        println!("{}", vault.address_bech32m(scruple::params::Network::Devnet).unwrap());
+        return;
+    }
+    let invite = match MultisigQrMessage::decode(&arg).unwrap() {
         MultisigQrMessage::Invite(i) => i,
         _ => panic!("expected invite"),
     };

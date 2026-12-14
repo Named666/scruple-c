@@ -21,6 +21,10 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_pool(const uint8_t *seed,
     uint32_t account, uint32_t start, size_t count, XslWalletPoolCancel,
     XslWalletPoolProgress, void *job_context, uint8_t **public_keys);
 
+/* Derive from an already-authenticated private wallet document. */
+XslWalletMultisigPoolStatus xsl_wallet_multisig_pool_document(const XslWalletDocument *,
+    uint32_t account, size_t count, XslWalletPoolCancel, XslWalletPoolProgress, void *, uint8_t **);
+
 /* Read-only desktop adapter. Use only after explicit password entry for the
  * selected encrypted wallet. The caller holds and serializes the wallet
  * lease, and supplies the exact revision from before the prompt. A changed

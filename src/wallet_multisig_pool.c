@@ -40,6 +40,27 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_pool(const uint8_t *seed,
     return result;
 }
 
+static int document_seed(const XslWalletDocument *doc, uint8_t seed[static 64])
+{
+    static const char *const fields[] = {"master_seed_hex", "mnemonic_entropy_hex"};
+    XslJsonView hd[2];
+    return doc && doc->encrypted && xsl_json_fields(doc->payload, fields, hd, 2) &&
+        hd[0].start && !xsl_json_null(hd[0]) && xsl_wallet_read_hd(hd[0], hd[1], seed);
+}
+
+XslWalletMultisigPoolStatus xsl_wallet_multisig_pool_document(const XslWalletDocument *doc,
+    uint32_t account, size_t count, XslWalletPoolCancel cancel, XslWalletPoolProgress progress,
+    void *context, uint8_t **keys)
+{
+    if (cancelled(cancel, context)) return XSL_WALLET_MS_POOL_CANCELLED;
+    uint8_t seed[64];
+    XslWalletMultisigPoolStatus result = document_seed(doc, seed) ?
+        xsl_wallet_multisig_pool(seed, account, 0, count, cancel, progress, context, keys) :
+        XSL_WALLET_MS_POOL_INVALID;
+    xsl_wallet_crypto_wipe(seed, sizeof seed);
+    return result;
+}
+
 static XslWalletMultisigPoolStatus current(const char *path, const XslWalletLock *lease,
     const struct stat *expected)
 {
@@ -65,12 +86,9 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_pool_leased(const char *path,
     if (read != XSL_WALLET_VIEW_OK)
         return read == XSL_WALLET_VIEW_AUTH ? XSL_WALLET_MS_POOL_AUTH :
             read == XSL_WALLET_VIEW_INVALID ? XSL_WALLET_MS_POOL_INVALID : XSL_WALLET_MS_POOL_IO;
-    static const char *const fields[] = {"master_seed_hex", "mnemonic_entropy_hex"};
-    XslJsonView hd[2];
     uint8_t seed[64];
     if (!xsl_wallet_file_identity_equal(expected, &doc.identity)) status = XSL_WALLET_MS_POOL_STALE;
-    else if (!doc.encrypted || !xsl_json_fields(doc.payload, fields, hd, 2) ||
-        !hd[0].start || xsl_json_null(hd[0]) || !xsl_wallet_read_hd(hd[0], hd[1], seed)) status = XSL_WALLET_MS_POOL_INVALID;
+    else if (!document_seed(&doc, seed)) status = XSL_WALLET_MS_POOL_INVALID;
     xsl_wallet_document_wipe(&doc);
     uint8_t *derived = NULL;
     if (status == XSL_WALLET_MS_POOL_OK)
