@@ -1,6 +1,7 @@
 #ifndef XSL_MULTISIG_BACKUP_JSON_H
 #define XSL_MULTISIG_BACKUP_JSON_H
 #include "multisig_backup_check.h"
+#include "multisig_final.h"
 #include "multisig_rotation.h"
 #include "json_view.h"
 
@@ -56,6 +57,12 @@ XslBackupCheck xsl_multisig_backup_export(const unsigned char *vault, size_t siz
 typedef struct XslBackupRecord XslBackupRecord;
 XslBackupCheck xsl_multisig_backup_record_prepare(const unsigned char *, size_t,
     XslNetwork, int (*cancelled)(void *), void *context, XslBackupRecord **out);
+/* Build only the public Rust wallet record from a locally assembled final
+ * payload. Requires the expected nonzero session and local index-0 public
+ * key. Membership does not establish possession. No wallet access/writes. */
+XslBackupCheck xsl_multisig_backup_record_from_final(const XslMultisigFinal *,
+    XslNetwork, const uint8_t expected_session[8], const uint8_t local_key[XSL_SQISIGN_KEY_BYTES],
+    uint64_t created_at, int (*cancelled)(void *), void *context, XslBackupRecord **out);
 const XslBackupPreview *xsl_multisig_backup_record_preview(const XslBackupRecord *);
 const unsigned char *xsl_multisig_backup_record_json(const XslBackupRecord *, size_t *length);
 void xsl_multisig_backup_record_free(XslBackupRecord *);
