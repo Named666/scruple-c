@@ -42,6 +42,30 @@ fn live_descriptor() -> MultisigDescriptor {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "fee-flags" {
+        let d = live_descriptor();
+        let vault = d.addr_hash().unwrap();
+        for (total, external, fee) in [
+            (10_000_000,10_000_000,499_999),(10_000_000,10_000_000,500_000),
+            (10_000_000,10_000_000,500_001),(20_000_000,20_000_000,1_000_000),
+            (30_000_000,30_000_000,1_000_001),(10_000_001,10_000_001,500_001),
+            (10_000_001,10_000_001,500_000),(10_000_000,500_000,25_000),
+            (10_000_000,500_000,25_001),(10_000_000,0,500_000),(10_000_000,0,500_001),
+            (12_000_000,3_000_000,1_000_001),
+        ] {
+            let mut outputs = Vec::new();
+            if external != 0 { outputs.push(Output::new_v1([44;32],external)); }
+            if total > external { outputs.push(Output::new_v2(vault,total-external)); }
+            let p = PartialTx { spent_inputs: vec![input(2,Output::new_v2(vault,total+fee))],
+                outputs, signatures: vec![], multisig_descriptors: vec![d.clone()] };
+            let summary = p.format_inspection_summary(Network::Devnet,None).unwrap();
+            let warning = summary.lines().find(|s| s.contains("HIGH FEE DETECTED")).unwrap_or("");
+            let absolute = warning.split("grains) ").nth(1).is_some_and(|reason| reason.contains("0.01000000 XSL"));
+            let relative = warning.contains("% of spend");
+            println!("{total} {external} {fee} {}", (absolute as u8) + 2 * (relative as u8));
+        }
+        return;
+    }
     if mode == "live-frames" {
         for line in io::stdin().lock().lines() {
             for frame in encode_chunked_qr(&line.unwrap(), 64).unwrap() { println!("{frame}"); }

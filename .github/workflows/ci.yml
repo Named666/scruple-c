@@ -149,6 +149,8 @@ jobs:
           python3 tests/multisig/compare_invite.py build/vault-invite-probe upstream/target/release/examples/c_multisig_invite_oracle
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/cosign_probe.c build/libscruple.a -o build/vault-cosign-probe
           python3 tests/multisig/compare_cosign.py build/vault-cosign-probe upstream/target/release/examples/c_multisig_cosign_oracle
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/cosign_fee_probe.c src/cosign_fee.c -o build/cosign-fee-probe
+          upstream/target/release/examples/c_multisig_cosign_oracle fee-flags | build/cosign-fee-probe
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc -I"$SQISIGN_INCLUDE_DIR" \
             -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF tests/multisig/cosign_verify_probe.c \
             src/sqi_verify_ref.c build/libscruple.a "$SQISIGN_LIBRARY" -lm -o build/vault-cosign-verify-probe
