@@ -17,6 +17,9 @@ typedef enum {
 /* One handle per thread. Different handles serialize writers. This is a C
  * chain database, not a reader for Rust redb files. */
 XslStoreStatus xsl_store_open(const char *path, XslNetwork, XslStore **out);
+/* Open an existing, initialized C chain without creating or migrating it.
+ * Short lock timeout for analytical jobs that must not delay shutdown. */
+XslStoreStatus xsl_store_open_readonly(const char *path, XslNetwork, XslStore **out);
 void xsl_store_close(XslStore *);
 /* Startup-only structural check of one committed snapshot. Verify every
  * active header's identity, height, parent and cumulative work from genesis,
@@ -47,6 +50,11 @@ typedef struct {
  * index, with no in-memory UTXO copy and no blockchain writes. Call only
  * outside a transaction. Output is unchanged on failure. */
 int xsl_store_utxo_analytics(XslStore *, XslStoreUtxoAnalytics *);
+/* If expected_tip is supplied, refuse other tips and defer during IBD.
+ * A nonzero cancellation callback aborts even inside the SQLite count/scan.
+ * The callback must not reenter SQLite. No result is published on failure. */
+int xsl_store_utxo_analytics_bounded(XslStore *, const uint8_t *expected_tip,
+                                    int (*cancel)(void *), void *, XslStoreUtxoAnalytics *);
 int xsl_store_has_txindex(const XslStore *);
 /* The best header path is independent of the active, body-validated tip.
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */

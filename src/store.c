@@ -856,14 +856,19 @@ int xsl_store_utxo_count(XslStore *s, uint64_t *out)
     return ok;
 }
 
-int xsl_store_utxo_analytics(XslStore *s, XslStoreUtxoAnalytics *out)
+int xsl_store_utxo_analytics_bounded(XslStore *s, const uint8_t *expected_tip,
+                                    int (*cancel)(void *), void *ctx, XslStoreUtxoAnalytics *out)
 {
-    if (!s || !out || !xsl_store_read_begin(s)) return 0;
-    XslIndexedHeader tip;
+    if (!s || !out || (cancel && cancel(ctx)) || !xsl_store_read_begin(s)) return 0;
+    if (cancel) sqlite3_progress_handler(s->db, 1024, cancel, ctx);
+    XslIndexedHeader tip, best;
     XslUtxoAnalyticsScan scan = {0};
     XslStoreUtxoAnalytics result;
     uint64_t expected, decoded = 0;
-    int ok = xsl_store_tip(s, &tip) && xsl_store_utxo_count(s, &expected);
+    int ok = xsl_store_tip(s, &tip) &&
+             (!expected_tip || (!memcmp(expected_tip, tip.id, XSL_HASH_SIZE) &&
+                xsl_store_best_header(s, &best, NULL) && tip.height >= best.height)) &&
+             xsl_store_utxo_count(s, &expected);
     sqlite3_stmt *q = NULL;
     if (ok) ok = sqlite3_prepare_v2(s->db,
         "SELECT a.k,u.v FROM addr_utxo a LEFT JOIN utxo u ON u.k=substr(a.k,33,16)"
@@ -888,11 +893,17 @@ int xsl_store_utxo_analytics(XslStore *s, XslStoreUtxoAnalytics *out)
     if (ok) ok = step == SQLITE_DONE && decoded == expected &&
                  xsl_utxo_analytics_finish(&scan, &result.summary);
     sqlite3_finalize(q);
-    if (!xsl_store_read_end(s) || !ok) return 0;
+    if (cancel) sqlite3_progress_handler(s->db, 0, NULL, NULL);
+    if (!xsl_store_read_end(s) || !ok || (cancel && cancel(ctx))) return 0;
     result.height = tip.height;
     memcpy(result.tip, tip.id, sizeof result.tip);
     *out = result;
     return 1;
+}
+
+int xsl_store_utxo_analytics(XslStore *s, XslStoreUtxoAnalytics *out)
+{
+    return xsl_store_utxo_analytics_bounded(s, NULL, NULL, NULL, out);
 }
 
 int xsl_store_has_txindex(const XslStore *s)
@@ -1114,6 +1125,30 @@ XslStoreStatus xsl_store_open(const char *path, XslNetwork network, XslStore **o
 fail:
     if (s->db) finish(s, status);
     xsl_store_close(s);
+    return status;
+}
+
+XslStoreStatus xsl_store_open_readonly(const char *path, XslNetwork net, XslStore **out)
+{
+    XslIndexedHeader expected;
+    if (!path || !out) return XSL_STORE_IO;
+    if (!xsl_genesis_entry(net, &expected)) return XSL_STORE_NETWORK;
+    XslStore *s = calloc(1, sizeof *s);
+    if (!s) return XSL_STORE_IO;
+    s->network = net;
+    XslStoreStatus status = XSL_STORE_IO;
+    if (sqlite3_open_v2(path, &s->db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+        sqlite3_busy_timeout(s->db, 100) == SQLITE_OK && xsl_store_read_begin(s)) {
+        XslHash genesis;
+        int found = xsl_store_active_hash_at(s, 0, genesis);
+        if (found == 1 && memcmp(genesis, expected.id, XSL_HASH_SIZE)) status = XSL_STORE_NETWORK;
+        else if (found == 1 && check_active_tip(s) == XSL_STORE_OK &&
+                 txindex_setting(s, &s->txindex_enabled)) status = XSL_STORE_OK;
+        else status = XSL_STORE_FORMAT;
+        if (!xsl_store_read_end(s)) status = XSL_STORE_IO;
+    }
+    if (status == XSL_STORE_OK) *out = s;
+    else xsl_store_close(s);
     return status;
 }
 
