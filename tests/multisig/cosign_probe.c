@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "multisig_cosign.h"
+#include "multisig_cosign_json.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,7 +8,10 @@
 
 int main(int argc, char **argv)
 {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--encode"))) return 2;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1],"--encode") && strcmp(argv[1],"--json"))) return 2;
+    const int json = argc == 2 && !strcmp(argv[1],"--json");
+    int (*encode)(const XslCosignRequest *, char **, size_t *) =
+        json ? xsl_cosign_json_encode : xsl_cosign_encode;
     char *line = NULL;
     size_t cap = 0;
     ssize_t n;
@@ -25,8 +29,8 @@ int main(int argc, char **argv)
             size_t size = 77;
             XslCosignRequest invalid = *p;
             invalid.network = (XslNetwork)3;
-            if (xsl_cosign_encode(&invalid, &encoded, &size) || encoded != &sentinel || size != 77) return 1;
-            if (!xsl_cosign_encode(p, &encoded, &size) || strlen(encoded) != size) return 1;
+            if (encode(&invalid, &encoded, &size) || encoded != &sentinel || size != 77) return 1;
+            if (!encode(p, &encoded, &size) || strlen(encoded) != size) return 1;
             puts(encoded);
             free(encoded);
             xsl_cosign_free(p);

@@ -55,3 +55,8 @@ canonical = valid + index_limit
 assert run(probe, "--encode", lines=canonical) == canonical
 assert run(probe, "--encode", lines=retag) == ["invalid"] * len(retag)
 print(f"{len(canonical)} byte-exact Rust cosign encodes matched, including descriptor indices 255 and 256.")
+
+json_valid = canonical + run(oracle, "encode-json-max")
+json_cases = json_valid + retag
+assert run(probe, "--json", lines=json_cases) == run(oracle, "export-json", lines=json_cases)
+print(f"{len(json_valid)} byte-exact Rust PartialTx JSON exports matched; malformed requests rejected.")
