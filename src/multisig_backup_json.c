@@ -383,6 +383,51 @@ done:
     return status;
 }
 
+XslSavedVaultMatchStatus xsl_multisig_saved_vault_owner_slot(XslJsonView saved, XslNetwork network,
+    const XslCosignApproval *owner, int (*cancelled)(void *), void *context,
+    XslSavedVaultOwnerSlot *out)
+{
+    if (!owner || !out) return XSL_VAULT_MATCH_INVALID;
+    if (owner->version != 2) return XSL_VAULT_MATCH_UNRELATED;
+    if (cancelled && cancelled(context)) return XSL_VAULT_MATCH_CANCELLED;
+    DecodedVault d = {0};
+    XslBackupCheck decoded = decode_vault(saved, &d, cancelled, context);
+    XslSavedVaultMatchStatus status = decoded == XSL_BACKUP_CANCELLED ?
+        XSL_VAULT_MATCH_CANCELLED : XSL_VAULT_MATCH_INVALID;
+    XslHash validated;
+    if (decoded != XSL_BACKUP_OK || !xsl_multisig_pool_checksum(network, &d.vault, d.id, validated))
+        goto done;
+    XslSavedVaultOwnerSlot found = {.account = d.vault.account, .active_count = d.pools[0].active_count};
+    for (uint32_t i = 0; i < found.active_count; ++i) {
+        if (cancelled && cancelled(context)) { status = XSL_VAULT_MATCH_CANCELLED; goto done; }
+        XslHash hash;
+        XslMultisigDescriptor *desc = &found.descriptor;
+        if (!xsl_multisig_pool_descriptor(&d.vault, i, desc) ||
+            !xsl_address_hash_multisig(desc->threshold, desc->key_count, (const uint8_t *)desc->keys, hash))
+            goto done;
+        if (memcmp(owner->address, hash, sizeof hash)) continue;
+        if (owner->threshold != desc->threshold || owner->key_count != desc->key_count ||
+            owner->valid_key_mask >> desc->key_count || !selected_curves(&d.vault, i)) goto done;
+        unsigned verified = 0;
+        for (unsigned bit = 0; bit < desc->key_count; ++bit)
+            verified += (owner->valid_key_mask >> bit) & 1u;
+        if (verified != owner->valid) goto done;
+        if (cancelled && cancelled(context)) { status = XSL_VAULT_MATCH_CANCELLED; goto done; }
+        found.index = i;
+        for (size_t j = 0; j < d.vault.count; ++j) {
+            memcpy(found.primary[j], d.pools[j].active, XSL_SQISIGN_KEY_BYTES);
+            memcpy(found.at_slot[j], d.pools[j].active + (size_t)i * XSL_SQISIGN_KEY_BYTES, XSL_SQISIGN_KEY_BYTES);
+        }
+        *out = found;
+        status = XSL_VAULT_MATCH_OK;
+        goto done;
+    }
+    status = XSL_VAULT_MATCH_UNRELATED;
+done:
+    release_pools(&d);
+    return status;
+}
+
 struct XslBackupRecord {
     XslBackupPreview preview;
     size_t len;

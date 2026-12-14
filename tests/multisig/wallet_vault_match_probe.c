@@ -3,6 +3,7 @@
 #include "address.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(v) do { if (!(v)) { fprintf(stderr,"vault match:%d: %s\n",__LINE__,#v); return 1; } } while (0)
@@ -13,8 +14,60 @@ static const char *fixture_password(void *p)
     return p ? "wrong-fixture-password" : "scruple-cosign-fixture-only";
 }
 
+static const char *hd_pass(void *p) { return p ? "wrong" : "fixture"; }
+
+static int hd_owner(char **argv)
+{
+    const char *path = argv[2];
+    const unsigned mask = (unsigned)strtoul(argv[4], NULL, 10);
+    CHECK(mask <= 2);
+    XslWalletLock lease;
+    CHECK(xsl_wallet_lock_acquire(path, &lease) == XSL_WALLET_LOCK_OK);
+    XslWalletVaultPage page;
+    CHECK(xsl_wallet_saved_vaults_leased(path, hd_pass, NULL, &lease, XSL_DEVNET, 0, NULL, &page) == XSL_VAULT_PAGE_OK);
+    CHECK(page.count == 1);
+    const uint8_t *id = page.rows[0].policy.identity.hash;
+    XslCosignInspection review = {.transaction={.authorizations=1}};
+    XslCosignApproval *owner = &review.transaction.approvals[0];
+    int network;
+    CHECK(xsl_address_parse(argv[3], &network, &owner->version, owner->address) && network == XSL_DEVNET);
+    owner->key_count = owner->threshold = 2;
+    XslWalletHdOwnerApproval result = {.index=77, .local_mask=77};
+    #define RUN(passarg, rev, stop, ctx) xsl_wallet_cosign_hd_owner_leased(path, hd_pass, passarg, \
+        &lease, id, rev, &review, 0, stop, ctx, &result)
+    CHECK(RUN(&lease, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_AUTH);
+    struct stat stale = page.revision;
+    ++stale.st_size;
+    CHECK(RUN(NULL, &stale, NULL, NULL) == XSL_VAULT_PAGE_STALE);
+    CHECK(RUN(NULL, &page.revision, cancelled, &stale) == XSL_VAULT_PAGE_CANCELLED);
+    owner->valid_key_mask = 4;
+    CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_INVALID);
+    owner->valid_key_mask = 0;
+    owner->version = 1;
+    CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_UNRELATED);
+    CHECK(result.index == 77 && result.local_mask == 77);
+    owner->version = 2;
+    CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_OK);
+    CHECK(result.index == 2 && result.hd_checked && result.local_mask == mask && !result.approved_local_mask);
+    owner->valid_key_mask = (uint16_t)(mask ? mask : 1);
+    owner->valid = 1;
+    CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_OK);
+    CHECK(result.local_mask == mask && result.approved_local_mask == mask);
+    if (mask) {
+        owner->valid_key_mask = (uint16_t)(mask ^ 3u);
+        CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_OK &&
+              result.local_mask == mask && !result.approved_local_mask);
+    }
+    xsl_wallet_lock_release(&lease);
+    CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_LOST_LEASE);
+    #undef RUN
+    printf("Verified selected Rust HD owner at slot 2: %s.\n", mask ? "eligible" : "wrong slot key rejected");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "hd-owner")) return hd_owner(argv);
     CHECK(argc == 5 || (argc == 6 && !strcmp(argv[5],"encrypted")));
     XslWalletPassphrase pass = argc == 6 ? fixture_password : NULL;
     XslWalletLock lease = {.fd=-1};

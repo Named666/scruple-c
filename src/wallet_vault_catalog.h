@@ -59,4 +59,18 @@ XslWalletVaultPageStatus xsl_wallet_cosign_vault_match_leased(const char *path,
     const XslHash id, const struct stat *expected, const XslCosignInspection *,
     int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *);
 
+typedef struct {
+    uint32_t index;
+    int hd_checked; /* zero for a plaintext or non-HD wallet or legacy vault */
+    uint16_t local_mask, approved_local_mask;
+} XslWalletHdOwnerApproval;
+
+/* Read-only eligibility for one verified input owner, only in the explicitly
+ * selected saved rotating vault. Covers the confirmed HD path; does not
+ * inspect legacy stored secret keys or assert permission to sign. */
+XslWalletVaultPageStatus xsl_wallet_cosign_hd_owner_leased(const char *path,
+    XslWalletPassphrase, void *password_context, const XslWalletLock *, const XslHash id,
+    const struct stat *expected, const XslCosignInspection *, size_t owner,
+    int (*cancelled)(void *), void *context, XslWalletHdOwnerApproval *);
+
 #endif
