@@ -55,6 +55,19 @@ XslSavedVaultMatchStatus xsl_multisig_saved_vault_match_outputs(XslJsonView, Xsl
     const XslCosignApproval *, size_t, const XslOutput *, size_t,
     int (*cancelled)(void *), void *, XslSavedVaultOutputMatch *);
 
+typedef struct {
+    uint32_t account, index, active_count;
+    XslMultisigDescriptor descriptor;
+    /* Same saved cosigner order, not canonical descriptor key order. */
+    uint8_t primary[XSL_MAX_MULTISIG_KEYS][XSL_SQISIGN_KEY_BYTES];
+    uint8_t at_slot[XSL_MAX_MULTISIG_KEYS][XSL_SQISIGN_KEY_BYTES];
+} XslSavedVaultOwnerSlot;
+
+/* Locate one v2 input owner in the saved active pool, never in reserve
+ * or in request metadata. Output is unchanged on failure/unrelated. */
+XslSavedVaultMatchStatus xsl_multisig_saved_vault_owner_slot(XslJsonView, XslNetwork,
+    const XslCosignApproval *, int (*cancelled)(void *), void *, XslSavedVaultOwnerSlot *);
+
 /* Select a receive address using a snapshot lookup supplied by the caller.
  * Validates canonical policy, stored ID and the selected public curves.
  * A legacy or exhausted result is not evidence of unused status. */

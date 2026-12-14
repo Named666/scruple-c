@@ -274,6 +274,15 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           upstream/target/release/examples/c_multisig_hd_pool_oracle | \
             build/gui-native/native-wallet-hd-pool-test "$scratch/hd-pool-wallet.json"
+          for variant in owned-slot wrong-slot; do
+            fixture="$scratch/$variant.json"
+            read -r address mask <<< "$(upstream/target/release/examples/c_multisig_hd_pool_oracle "$variant" "$fixture")"
+            sha_before=$(sha256sum "$fixture")
+            inode_before=$(stat -c %i "$fixture")
+            build/gui-native/native-wallet-vault-match-test hd-owner "$fixture" "$address" "$mask"
+            test "$sha_before" = "$(sha256sum "$fixture")"
+            test "$inode_before" = "$(stat -c %i "$fixture")"
+          done
           build/gui-native/native-new-vault-save-test "$scratch/new-vault-wallet.json" > "$scratch/vault-c.txt"
           upstream/target/release/examples/c_multisig_gui_pair_oracle read "$scratch/new-vault-wallet.json" > "$scratch/vault-rust.txt"
           diff -u "$scratch/vault-rust.txt" "$scratch/vault-c.txt"
