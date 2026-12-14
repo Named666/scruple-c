@@ -66,7 +66,7 @@ def fixture_rpc(mode, wanted, token):
         server.server_close()
 
 
-def main(probe, oracle, rust, daemon, gtk=None):
+def main(probe, oracle, rust, daemon, gtk=None, match=None, crypto=None):
     with tempfile.TemporaryDirectory(prefix="scruple-vault-receive-") as tmp:
         root = Path(tmp)
         keys = []
@@ -84,6 +84,18 @@ def main(probe, oracle, rust, daemon, gtk=None):
         wallet.chmod(0o600)
         before = wallet.read_bytes()
         identity = wallet.stat().st_ino
+        if match:
+            assert len(addresses) >= 3
+            result = call(match, wallet, addresses[2], addresses[1], addresses[0])
+            assert b"Matched Rust rotated input and return address" in result
+            assert wallet.read_bytes() == before and wallet.stat().st_ino == identity
+            if crypto:
+                encrypted = root / "encrypted-fixture.json"
+                call(crypto, "vault-fixture", encrypted, wallet)
+                content, inode = encrypted.read_bytes(), encrypted.stat().st_ino
+                result = call(match, encrypted, addresses[2], addresses[1], addresses[0], "encrypted")
+                assert b"Matched Rust rotated input and return address" in result
+                assert encrypted.read_bytes() == content and encrypted.stat().st_ino == inode
         old = root / "legacy.json"
         old.write_text(json.dumps({"keys": [], "multisig_vaults": [legacy]}))
         old.chmod(0o600)

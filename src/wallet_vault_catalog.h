@@ -4,6 +4,7 @@
 #include "wallet_document.h"
 #include "wallet_lock.h"
 #include "rpc_client.h"
+#include "wallet_cosign_inspect.h"
 
 enum { XSL_WALLET_VAULT_PAGE_MAX = 16 };
 typedef struct {
@@ -15,7 +16,8 @@ typedef struct {
 typedef enum {
     XSL_VAULT_PAGE_OK, XSL_VAULT_PAGE_INVALID, XSL_VAULT_PAGE_AUTH,
     XSL_VAULT_PAGE_LOST_LEASE, XSL_VAULT_PAGE_STALE, XSL_VAULT_PAGE_IO,
-    XSL_VAULT_PAGE_CANCELLED, XSL_VAULT_PAGE_NODE, XSL_VAULT_PAGE_TIP_CHANGED
+    XSL_VAULT_PAGE_CANCELLED, XSL_VAULT_PAGE_NODE, XSL_VAULT_PAGE_TIP_CHANGED,
+    XSL_VAULT_PAGE_UNRELATED
 } XslWalletVaultPageStatus;
 
 /* Authenticate and view the saved public vault page under the existing wallet
@@ -48,5 +50,13 @@ XslWalletVaultPageStatus xsl_wallet_vault_receive_leased(const char *path,
     XslWalletPassphrase, void *password_context, const XslWalletLock *,
     const XslRpcClient *, XslNetwork, const XslHash id, const struct stat *expected,
     int (*cancelled)(void *), void *context, XslWalletVaultReceive *);
+
+/* Compare an existing private-devnet inspection with an explicitly selected
+ * vault at the catalog revision under the caller's lease. This is a
+ * read-only wallet snapshot, not a UTXO recheck or permission to sign. */
+XslWalletVaultPageStatus xsl_wallet_cosign_vault_match_leased(const char *path,
+    XslWalletPassphrase, void *password_context, const XslWalletLock *,
+    const XslHash id, const struct stat *expected, const XslCosignInspection *,
+    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *);
 
 #endif

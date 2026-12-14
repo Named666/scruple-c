@@ -14,6 +14,11 @@ fn main() {
     let wallet = Wallet::default();
     let expected = serde_json::to_vec(&wallet).unwrap();
     match args[1].as_str() {
+        "vault-fixture" => {
+            // Only the synthetic keyless public-vault wallet supplied by the test.
+            let fixture = Wallet::load(Path::new(&args[3]), None).unwrap();
+            fixture.save_encrypted(path, "scruple-cosign-fixture-only").unwrap();
+        }
         "make" => {
             wallet.save_encrypted(path, PASS).unwrap();
             // The synthetic fixture has no keys, seeds, or wallet addresses.
