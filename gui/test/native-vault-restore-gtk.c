@@ -10,6 +10,8 @@ enum { RESTORE = 1 };
 typedef struct {
     const char *password;
     const char *result;
+    const char *export_directory, *export_path;
+    gboolean export_cancel, export_requested;
     gboolean cancel, opened, reviewed, unlocked, finished;
 } Driver;
 
@@ -66,6 +68,20 @@ static gboolean drive(gpointer data)
     if (!s->unlocked && (window = named_dialog("Read saved vaults"))) {
         s->unlocked = TRUE;
         unlock(window, s->password);
+    }
+    if (s->export_directory && (window = named_dialog("Save public vault backup"))) {
+        GtkFileChooser *chooser = GTK_FILE_CHOOSER(window);
+        if (s->export_cancel) {
+            gtk_dialog_response(GTK_DIALOG(window), GTK_RESPONSE_CANCEL);
+        } else if (!s->export_requested) {
+            s->export_requested = TRUE;
+            g_assert_true(gtk_file_chooser_set_current_folder(chooser, s->export_directory));
+            gtk_file_chooser_set_current_name(chooser, "exported.scruple-vault.json");
+        } else {
+            gchar *path = gtk_file_chooser_get_filename(chooser);
+            if (!g_strcmp0(path, s->export_path)) gtk_dialog_response(GTK_DIALOG(window), GTK_RESPONSE_ACCEPT);
+            g_free(path);
+        }
     }
     if (s->result && !s->finished) {
         GList *windows = gtk_window_list_toplevels();
@@ -137,6 +153,16 @@ static gboolean contains_label(GtkWidget *root, const char *text)
     return found;
 }
 
+static int await_label(GtkWidget *window, const char *caption)
+{
+    gint64 end = g_get_monotonic_time() + 12 * G_TIME_SPAN_SECOND;
+    do {
+        pump();
+        if (contains_label(window, caption)) return 1;
+    } while (g_get_monotonic_time() < end);
+    return 0;
+}
+
 static int same_bytes(const char *path, const char *before, gsize length)
 {
     char *now = NULL;
@@ -198,6 +224,28 @@ int main(int argc, char **argv)
     end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
     do { pump(); } while (!contains_label(saved, address) && g_get_monotonic_time() < end);
     REQUIRE(contains_label(saved, address) && contains_label(saved, "not checked for use"));
+    GtkWidget *copy = find(saved, "saved-vault-copy", GTK_TYPE_BUTTON);
+    REQUIRE(copy);
+    gtk_button_clicked(GTK_BUTTON(copy));
+    REQUIRE(await_label(saved, "Copied public vault backup JSON"));
+    GtkClipboard *clipboard = gtk_widget_get_clipboard(saved, GDK_SELECTION_CLIPBOARD);
+    gchar *copied = gtk_clipboard_wait_for_text(clipboard);
+    REQUIRE(copied && strstr(copied, "scruple-vault-config-v1"));
+    gchar *export_path = g_build_filename(directory, "exported.scruple-vault.json", NULL);
+    state.export_directory = directory;
+    state.export_path = export_path;
+    state.export_cancel = TRUE;
+    GtkWidget *save = find(saved, "saved-vault-save", GTK_TYPE_BUTTON);
+    REQUIRE(save);
+    gtk_button_clicked(GTK_BUTTON(save));
+    REQUIRE(!g_file_test(export_path, G_FILE_TEST_EXISTS));
+    state.export_cancel = FALSE;
+    gtk_button_clicked(GTK_BUTTON(save));
+    REQUIRE(await_label(saved, "Saved new public vault backup file"));
+    REQUIRE(same_bytes(export_path, copied, strlen(copied)));
+    g_free(export_path);
+    g_free(copied);
+    gtk_clipboard_clear(clipboard);
     gtk_dialog_response(GTK_DIALOG(saved), GTK_RESPONSE_CLOSE);
     REQUIRE(same_bytes(wallet, bytes, length));
     g_source_remove(tick);
@@ -205,6 +253,6 @@ int main(int argc, char **argv)
     gtk_widget_destroy(parent);
     scruple_gui_vault_backup_drain();
     scruple_gui_wallet_drain();
-    puts("Rendered vault restore: reviewed exact address, canceled unchanged, refused bad password, saved explicitly and verified the read-only catalog.");
+    puts("Rendered vault restore: reviewed exact address, canceled unchanged, refused bad password, saved explicitly, listed the vault, and copied/saved only its public backup.");
     return 0;
 }

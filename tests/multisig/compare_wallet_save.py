@@ -44,7 +44,12 @@ with tempfile.TemporaryDirectory(prefix="scruple-synthetic-vault-save-") as root
         original = subprocess.check_output([rust, "wallet", "pubkey", "--wallet", target],
                                            env=selected, timeout=30)
         subprocess.run([gtk[0], target, password, backup_path, address.decode(), root],
-                       env=env, check=True, timeout=55)
+                       env=env, check=True, timeout=85)
+        exported = (Path(root) / "exported.scruple-vault.json")
+        assert exported.stat().st_mode & 0o777 == 0o600
+        assert json.loads(exported.read_bytes()) == json.loads(backup)
+        assert subprocess.check_output([backup_oracle, "2"], input=exported.read_bytes(),
+                                       env=env, timeout=20).split()[0] == address
         assert subprocess.check_output([oracle, target], env=selected, timeout=30).strip() == address
         assert subprocess.check_output([rust, "wallet", "pubkey", "--wallet", target],
                                        env=selected, timeout=30) == original

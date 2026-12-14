@@ -35,6 +35,15 @@ typedef struct {
  * the public curves used by the displayed identities, without wallet writes. */
 int xsl_multisig_saved_vault_summary(XslJsonView, XslNetwork, XslSavedVault *);
 
+/* Export exactly one saved public vault object (not a wallet document).
+ * Only v0.0.7 public vault/cosigner fields are emitted, with derived network,
+ * code and checksum. Validates full pool and reserve curves. On success
+ * caller owns the returned malloc buffer, with a trailing NUL outside length.
+ * Outputs stay unchanged on failure. No file, clipboard or wallet writes. */
+XslBackupCheck xsl_multisig_backup_export(const unsigned char *vault, size_t size,
+    XslNetwork, int (*cancelled)(void *), void *context,
+    unsigned char **out, size_t *length);
+
 /* The persistable public record exposes only fields understood by the Rust
  * v0.0.7 wallet. Unknown backup metadata (including unknown vault/cosigner
  * fields) is never copied into a destination wallet. No write is performed. */

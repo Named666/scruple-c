@@ -204,13 +204,18 @@ static XslBackupCheck decode_vault(XslJsonView value, DecodedVault *d,
     return XSL_BACKUP_OK;
 }
 
+static const char *network_name(XslNetwork network)
+{
+    return network == XSL_MAINNET ? "mainnet" :
+           network == XSL_TESTNET ? "testnet" : network == XSL_DEVNET ? "devnet" : NULL;
+}
+
 static XslBackupCheck verify(const unsigned char *json, size_t n,
     XslNetwork expected, int (*cancelled)(void *), void *context, XslBackupPreview *out,
     XslJsonView *verified_vault)
 {
     static const char *const cfg[] = {"format","network","vault","security_code","checksum_hex"};
-    const char *net = expected == XSL_MAINNET ? "mainnet" :
-                      expected == XSL_TESTNET ? "testnet" : expected == XSL_DEVNET ? "devnet" : NULL;
+    const char *net = network_name(expected);
     XslJsonView root, c[5];
     XslHash checksum;
     if (!json || !out || !net || n > XSL_BACKUP_JSON_MAX) return XSL_BACKUP_INVALID;
@@ -352,11 +357,84 @@ static int emit_cosigners(Writer *w, XslJsonView cosigners)
     return item == 0 && literal(w, "]");
 }
 
+static int emit_vault(Writer *w, XslJsonView vault)
+{
+    XslJsonView f[8];
+    if (!xsl_json_fields(vault, vault_fields, f, 8) || !literal(w, "{")) return 0;
+    for (int i = 0; i < 8; ++i) {
+        if (!f[i].start) continue;
+        if (!field(w, i, vault_fields[i])) return 0;
+        if (!(i == 3 ? emit_cosigners(w, f[i]) : token(w, f[i]))) return 0;
+    }
+    return literal(w, "}");
+}
+
+static int emit_checksum(Writer *w, const XslHash checksum)
+{
+    static const char digits[] = "0123456789abcdef";
+    char encoded[2 * sizeof(XslHash)];
+    for (size_t i = 0; i < sizeof(XslHash); ++i) {
+        encoded[2*i] = digits[checksum[i] >> 4];
+        encoded[2*i+1] = digits[checksum[i] & 15u];
+    }
+    return write_bytes(w, encoded, sizeof encoded);
+}
+
+XslBackupCheck xsl_multisig_backup_export(const unsigned char *json, size_t n,
+    XslNetwork network, int (*cancelled)(void *), void *context,
+    unsigned char **out, size_t *length)
+{
+    const char *net = network_name(network);
+    /* Wrapper overhead bounded by 256 (format, network, short code, 64 hex). */
+    enum { WRAPPER = 256 };
+    if (!net || !json || !out || !length || n > XSL_BACKUP_JSON_MAX - WRAPPER)
+        return XSL_BACKUP_INVALID;
+    if (cancelled && cancelled(context)) return XSL_BACKUP_CANCELLED;
+    XslJsonView vault;
+    if (!xsl_json_object(json, n, &vault)) return XSL_BACKUP_INVALID;
+    DecodedVault d = {0};
+    XslBackupCheck result = decode_vault(vault, &d, cancelled, context);
+    XslMultisigDescriptor first;
+    XslMultisigIdentity identity;
+    XslHash checksum;
+    if (result == XSL_BACKUP_OK) {
+        if (!xsl_multisig_pool_descriptor(&d.vault, 0, &first) ||
+            !xsl_multisig_identity(network, &first, &identity) ||
+            !xsl_multisig_pool_checksum(network, &d.vault, d.id, checksum)) {
+            result = XSL_BACKUP_INVALID;
+        } else {
+            result = xsl_multisig_backup_check(network, &d.vault, d.id,
+                identity.security_code, checksum, cancelled, context, &identity);
+        }
+    }
+    release_pools(&d);
+    if (result != XSL_BACKUP_OK) return result;
+    unsigned char *buffer = malloc(n + WRAPPER + 1);
+    if (!buffer) return XSL_BACKUP_INVALID;
+    Writer w = {buffer, buffer + n + WRAPPER};
+    if (!literal(&w, "{\"format\":\"scruple-vault-config-v1\",\"network\":\"") ||
+        !literal(&w, net) || !literal(&w, "\",\"vault\":") ||
+        !emit_vault(&w, vault) || !literal(&w, ",\"security_code\":\"") ||
+        !literal(&w, identity.security_code) || !literal(&w, "\",\"checksum_hex\":\"") ||
+        !emit_checksum(&w, checksum) || !literal(&w, "\"}")) {
+        free(buffer);
+        return XSL_BACKUP_INVALID;
+    }
+    if (cancelled && cancelled(context)) {
+        free(buffer);
+        return XSL_BACKUP_CANCELLED;
+    }
+    *w.p = 0;
+    *out = buffer;
+    *length = (size_t)(w.p - buffer);
+    return XSL_BACKUP_OK;
+}
+
 XslBackupCheck xsl_multisig_backup_record_prepare(const unsigned char *json, size_t n,
     XslNetwork network, int (*cancelled)(void *), void *context, XslBackupRecord **out)
 {
     if (!out) return XSL_BACKUP_INVALID;
-    XslJsonView vault, f[8];
+    XslJsonView vault;
     XslBackupPreview preview;
     XslBackupCheck valid = verify(json, n, network, cancelled, context, &preview, &vault);
     if (valid != XSL_BACKUP_OK) return valid;
@@ -364,22 +442,13 @@ XslBackupCheck xsl_multisig_backup_record_prepare(const unsigned char *json, siz
     XslBackupRecord *record = malloc(sizeof *record + cap + 1);
     if (!record) return XSL_BACKUP_INVALID;
     Writer w = {record->json, record->json + cap};
-    if (!xsl_json_fields(vault, vault_fields, f, 8) || !literal(&w, "{")) goto fail;
-    for (int i = 0; i < 8; ++i) {
-        if (!f[i].start) continue;
-        if (!field(&w, i, vault_fields[i])) goto fail;
-        if (!(i == 3 ? emit_cosigners(&w, f[i]) : token(&w, f[i]))) goto fail;
-    }
-    if (!literal(&w, "}")) goto fail;
+    if (!emit_vault(&w, vault)) { free(record); return XSL_BACKUP_INVALID; }
     if (cancelled && cancelled(context)) { free(record); return XSL_BACKUP_CANCELLED; }
     record->preview = preview;
     record->len = (size_t)(w.p - record->json);
     record->json[record->len] = 0;
     *out = record;
     return XSL_BACKUP_OK;
-fail:
-    free(record);
-    return XSL_BACKUP_INVALID;
 }
 
 const XslBackupPreview *xsl_multisig_backup_record_preview(const XslBackupRecord *record)

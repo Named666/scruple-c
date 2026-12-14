@@ -86,5 +86,33 @@ def test(c, oracle, rust):
     print(f"Public backup JSON preview matched Rust v0.0.7 in {len(cases)} valid and invalid cases.")
 
 
+    two = json.loads(call(oracle, "two", *keys))["vault"]
+    customized = deepcopy(rotating["vault"])
+    customized.update(name='Unicode 雪 with "quote" and \n', next_receive_index=2,
+                      next_change_index=3, not_a_public_vault_field="not exported")
+    customized["cosigners"][0].update(label="Paper ☀", private_key="not exported")
+    private_marker = b"not exported"
+    for vault in (legacy["vault"], fallback["vault"], customized, two):
+        for network in ("0", "1", "2"):
+            data = json.dumps(vault, ensure_ascii=False).encode()
+            rust_json = json.loads(call(oracle, network, "export", data=data))
+            actual = call(c, network, "export", data=data)
+            parsed = json.loads(actual)
+            assert private_marker not in actual
+            assert set(parsed) == set(rust_json)
+            assert {k: v for k, v in parsed.items() if k != "vault"} == {
+                k: v for k, v in rust_json.items() if k != "vault"}
+            assert json.loads(call(oracle, network, "export",
+                                   data=json.dumps(parsed["vault"]).encode())) == rust_json
+            assert call(c, network, data=actual) == call(oracle, network, data=actual)
+            assert call(oracle, network, data=actual) != b"invalid\n"
+            assert call(c, network, "cancel", data=data) == b"invalid\n"
+    invalid = deepcopy(two)
+    invalid["id"] = "00" * 32
+    for obj in (invalid, {}, {"multisig_vaults": [two]}, [two]):
+        assert call(c, "2", "export", data=json.dumps(obj).encode()) == b"invalid\n"
+    print("Public backup export matched Rust v0.0.7 across 12 network/vault cases.")
+
+
 if __name__ == "__main__":
     test(*(str(Path(arg).resolve()) for arg in sys.argv[1:]))
