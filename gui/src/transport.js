@@ -1,5 +1,6 @@
 import { isNative, invokeNative } from '../vendor/crossweb/ipc.js';
 import { parseReply, validateCall } from './contract.js';
+import { manualVaultRequest, manualVaultResult } from './multisig.js';
 
 // The dedicated desktop host opts in at document start. The generic CrossWeb
 // development host and browsers keep using the loopback development adapter.
@@ -27,4 +28,10 @@ export async function readNode(method, params = {}) {
     body: JSON.stringify(payload),
   });
   return parseReply(await reply.json());
+}
+
+export async function deriveVault(network, threshold, keys) {
+  if (!hasNativeBridge() || !isNative()) throw new Error('Open the native Scruple desktop to derive a vault.');
+  const payload = manualVaultRequest(network, threshold, keys);
+  return manualVaultResult(network, parseReply(await invokeNative('scruple.deriveVault', payload)));
 }

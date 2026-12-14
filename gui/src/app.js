@@ -1,5 +1,5 @@
 import { createComponent, defineRoute, signal, startApp } from '../vendor/basedom/index.js';
-import { readNode, hasNativeBridge } from './transport.js';
+import { readNode, hasNativeBridge, deriveVault } from './transport.js';
 import { requestForSearch } from './contract.js';
 import { difficultySnapshot, historyLimit, spacingSeconds } from './difficulty.js';
 import { supplyView } from './supply.js';
@@ -8,6 +8,7 @@ import { dominanceView, winnerShare } from './dominance.js';
 const PAGES = [
   ['/', 'Overview', '01'], ['/node', 'Node & peers', '02'], ['/explorer', 'Explorer', '03'],
   ['/mempool', 'Mempool', '04'], ['/wallet', 'Wallet', '05'], ['/visualizer', 'Visualizer', '06'],
+  ['/multisig', 'Multisig', '07'],
 ];
 const [theme, setTheme] = signal('dark');
 const h = (tag, attrs, ...children) => createComponent(tag, { attrs, children });
@@ -469,6 +470,60 @@ function visualizer(data) {
     section('Block interval cadence', cadenceChart(data)));
 }
 
+function manualVault() {
+  if (!hasNativeBridge()) return section('Manual vault derivation',
+    notice('Open the native Scruple desktop to derive a vault locally.'));
+  const [state, setState] = signal(null);
+  let generation = 0;
+  const network = h('select', { id: 'vault-network', required: true },
+    h('option', { value: '' }, 'Choose a network'),
+    h('option', { value: 'mainnet' }, 'Mainnet'),
+    h('option', { value: 'testnet' }, 'Testnet'),
+    h('option', { value: 'devnet' }, 'Devnet'));
+  const threshold = h('input', { id: 'vault-threshold', type: 'number', min: '1', max: '15',
+    step: '1', value: '2', required: true });
+  const keys = h('textarea', { id: 'vault-keys', class: 'mono', rows: '6', maxlength: '8192',
+    spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
+    placeholder: 'One 166-character hex public key per line' });
+  const invalidate = () => { generation++; setState(null); };
+  const form = createComponent('form', {
+    attrs: { class: 'vault-form', oninput: invalidate, onsubmit: async event => {
+      event.preventDefault();
+      if (state()?.pending) return;
+      const generationAtSubmit = ++generation;
+      const form = event.currentTarget;
+      const selected = form.querySelector('#vault-network').value;
+      setState({ pending: true });
+      try {
+        const result = await deriveVault(selected, form.querySelector('#vault-threshold').valueAsNumber,
+          form.querySelector('#vault-keys').value);
+        if (generation === generationAtSubmit) setState({ result, network: selected });
+      } catch (error) {
+        if (generation === generationAtSubmit) setState({ error: error.message });
+      }
+    } },
+    children: [
+      h('label', { for: 'vault-network' }, 'Vault network'), network,
+      h('label', { for: 'vault-threshold' }, 'Threshold (M)'), threshold,
+      h('label', { for: 'vault-keys' }, 'Cosigner public keys'), keys,
+      h('p', { class: 'muted' }, 'Blank lines and lines starting with # are ignored. Never enter recovery words or private keys.'),
+      h('button', { type: 'submit' }, 'Derive vault address'),
+      () => {
+        const value = state();
+        if (!value) return null;
+        if (value.pending) return notice('Checking public keys…');
+        if (value.error) return notice(value.error, 'alert');
+        return h('div', { role: 'status', class: 'vault-result' },
+          keyValues([['Network', value.network], ['Vault address', value.result.address],
+            ['Vault security code', value.result.code]]));
+      },
+    ],
+    onUnmount: () => { generation++; },
+  });
+  return section('Manual hex key vault derivation',
+    h('p', { class: 'muted' }, 'Checks the supplied public keys and derives an address offline. Does not save or open a vault, prove key ownership, or move funds.'), form);
+}
+
 function wallet() {
   return h('div', { class: 'stack' }, section('Wallet not available in this build',
     notice('This workspace has no active wallet. It does not load secrets, send funds, or fabricate balances.'),
@@ -483,6 +538,7 @@ defineRoute({ path: '/node', component: () => layout('/node', 'Inspect sync stat
 defineRoute({ path: '/explorer', component: () => layout('/explorer', 'Browse validated headers and look up local chain data.', explorer()) });
 defineRoute({ path: '/mempool', component: () => layout('/mempool', 'Inspect pending transactions without broadcasting or modifying them.',
   readPanel(() => readNode('mempool'), mempoolPage)) });
+defineRoute({ path: '/multisig', component: () => layout('/multisig', 'Derive a vault address from public keys.', manualVault()) });
 defineRoute({ path: '/wallet', component: () => layout('/wallet', 'Wallet operations require a native wallet backend.', wallet()) });
 defineRoute({ path: '/visualizer', component: () => layout('/visualizer', 'Read the node’s difficulty projection and recent active-chain history.',
   h('div', { class: 'stack' }, readPanel(readDifficulty, visualizer), supplyPanel(), dominancePanel())) });

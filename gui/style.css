@@ -97,3 +97,12 @@ th { color: var(--muted); font-weight: 650; }
 .supply-solo { --seg: #59a976; }
 
 .dominance-panel progress { width: 6rem; height: .7rem; accent-color: var(--accent); vertical-align: middle; }
+
+.vault-form { display: grid; gap: .65rem; min-width: 0; }
+.vault-form :is(select, input, textarea) {
+  width: 100%; border: 1px solid currentColor; border-radius: .4rem;
+  background: transparent; color: inherit; padding: .55rem;
+}
+.vault-form :is(select, input, button) { width: fit-content; }
+.vault-form textarea { resize: vertical; }
+.vault-result { overflow-wrap: anywhere; }

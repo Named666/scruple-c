@@ -59,10 +59,14 @@ git -C "${CROSSWEB_SOURCE:-$out/deps/crossweb}" show "$crossweb_pin:LICENSE" > "
 printf '%s\n' "$basedom_pin" > "$stage/assets/vendor/basedom/UPSTREAM"
 printf '%s\n' "$crossweb_pin" > "$stage/assets/vendor/crossweb/UPSTREAM"
 
-# Only Scruple code treats warnings as errors. The pinned CrossWeb registry
-# has unused parameters on POSIX, but is built unmodified for this host.
+# Disable the pinned registry's raw payload diagnostic in the staged copy:
+# even public vault keys are not appropriate desktop log material.
+test "$(grep -c 'plug_invoke: cmd=%s payload=%s' "$stage/crossweb/plug.c")" -eq 1
+sed '/plug_invoke: cmd=%s payload=%s/d' "$stage/crossweb/plug.c" > "$stage/crossweb/plug-no-payload-log.c"
+# Only Scruple code treats warnings as errors. CrossWeb otherwise keeps the
+# pinned implementation and has unused parameters on POSIX.
 cc=${CC:-cc}
-"$cc" -std=c99 -O2 -c "$stage/crossweb/plug.c" -o "$stage/plug.o"
+"$cc" -std=c99 -O2 -c "$stage/crossweb/plug-no-payload-log.c" -o "$stage/plug.o"
 "$cc" -std=c99 -O2 -c "$stage/crossweb/ipc.c" -o "$stage/ipc.o"
 # Build the wallet backend separately from the WebKit/CrossWeb bridge. It is
 # opt-in so read-only builds do not require a signing-capable SQIsign backend.
@@ -151,7 +155,7 @@ if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
     fi
     "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -I"$stage/crossweb" \
         gui/test/native-ipc.c gui/native/plugin.c src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
-        -o "$stage/native-ipc-test"
+        build/libscruple.a -o "$stage/native-ipc-test"
     "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
         gui/test/native-devnet.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c \
         -o "$stage/native-devnet-test"
@@ -161,7 +165,7 @@ fi
     $(pkg-config --cflags-only-I gtk+-3.0 webkit2gtk-4.1 libsoup-3.0 | sed 's/-I/-isystem /g') \
     $(pkg-config --cflags-only-other gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) \
     gui/native/linux.c gui/native/plugin.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
-    "$@" $(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) -o "$stage/$binary"
+    "$@" build/libscruple.a $(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) -o "$stage/$binary"
 # Stage assets only after the native executable has linked successfully.
 rm -rf "$out/assets"
 mv "$stage/assets" "$out/assets"
