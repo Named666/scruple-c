@@ -5,9 +5,17 @@
 #include "multisig_cosign.h"
 
 typedef struct {
+    XslHash address;
+    uint8_t version, valid, threshold;
+} XslCosignApproval;
+
+typedef struct {
     XslCosignMeasure amounts;
     XslHash txid, digest;
     size_t authorizations, complete_authorizations;
+    /* One row per distinct input owner, ordered by version then hash. Valid
+     * counts all verified distinct signers, not just those used to finalize. */
+    XslCosignApproval approvals[XSL_MAX_TX_IO];
 } XslCosignReview;
 
 typedef enum { XSL_COSIGN_REVIEW_OK, XSL_COSIGN_REVIEW_INVALID, XSL_COSIGN_REVIEW_BACKEND,

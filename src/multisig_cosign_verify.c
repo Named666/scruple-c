@@ -149,6 +149,11 @@ XslCosignReviewStatus xsl_cosign_review(const XslCosignRequest *q, XslNetwork ex
             }
         }
         review.complete_authorizations += row->count >= row->threshold;
+        XslCosignApproval *approval = &review.approvals[i];
+        memcpy(approval->address,row->output->address,XSL_HASH_SIZE);
+        approval->version = row->output->version;
+        approval->valid = (uint8_t)row->count;
+        approval->threshold = (uint8_t)row->threshold;
     }
     if (cancel && cancel(ctx)) { result = XSL_COSIGN_REVIEW_CANCELLED; goto done; }
     if (bytes) {

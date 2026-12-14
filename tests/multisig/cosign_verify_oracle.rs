@@ -36,8 +36,11 @@ fn main() {
             if variant == 6 { p.spent_inputs[0].utxo.txid[17] ^= 1; }
             if variant == 7 { p.outputs[0].amount += 1; }
             let tx = p.finalize().ok().map(|tx| hex::encode(tx.to_bytes())).unwrap_or("-".into());
-            println!("{} {} {} {} {}", network_to_wire(net),hex::encode(p.txid()),hex::encode(p.sighash().unwrap()),tx,
-                CosignRequestPayload::new(net,p).unwrap().encode().unwrap());
+            let progress = p.signature_progress().unwrap().into_iter()
+                .map(|(address, valid, needed)| format!("{address},{valid},{needed}"))
+                .collect::<Vec<_>>().join(" ");
+            println!("{} {} {} {} {} {}", network_to_wire(net),hex::encode(p.txid()),hex::encode(p.sighash().unwrap()),tx,
+                CosignRequestPayload::new(net,p).unwrap().encode().unwrap(),progress);
         }
     }
 }
