@@ -22,6 +22,18 @@ static void finalized(gpointer data, GObject *dialog)
     *(gboolean *)data = TRUE;
 }
 
+/* Controlled presentation fixture. Real leased ownership is checked
+ * separately with authenticated Rust-encrypted wallet fixtures. */
+static XslWalletVaultPageStatus fixture_match(void *context, const XslCosignInspection *r,
+    GCancellable *cancel, XslSavedVaultOutputMatch *out)
+{
+    if (g_cancellable_is_cancelled(cancel)) return XSL_VAULT_PAGE_CANCELLED;
+    if (strcmp(context, "fixture-selected")) return XSL_VAULT_PAGE_UNRELATED;
+    if (r->output_count != 1) return XSL_VAULT_PAGE_INVALID;
+    *out = (XslSavedVaultOutputMatch){.returns_to_vault={1}, .vault_total=r->outputs[0].amount};
+    return XSL_VAULT_PAGE_OK;
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && gtk_init_check(NULL,NULL));
@@ -32,7 +44,11 @@ int main(int argc, char **argv)
     GtkWidget *open = scruple_gui_vault_cosign_button(&node);
     gtk_container_add(GTK_CONTAINER(window),open);
     gtk_widget_show_all(window);
-    gtk_button_clicked(GTK_BUTTON(open));
+    const char *mode = g_getenv("SCRUPLE_TEST_SELECTED_VAULT");
+    XslRpcClient rpc = {node.endpoint,node.cookie,3000};
+    if (mode) scruple_gui_vault_cosign_open_selected(GTK_WINDOW(window), &rpc,
+        "fixture-only", fixture_match, (void *)mode, NULL);
+    else gtk_button_clicked(GTK_BUTTON(open));
 
     GtkWidget *dialog = NULL;
     GList *windows = gtk_window_list_toplevels();
@@ -70,8 +86,10 @@ int main(int argc, char **argv)
     }
     CHECK(gtk_widget_is_sensitive(review));
     const char *text = gtk_label_get_text(GTK_LABEL(summary));
-    if (argc == 5) CHECK(!strstr(text,"Transaction ID:") && !strstr(text,"Checked private devnet tip:"));
+    if (argc == 5 && !mode) CHECK(!strstr(text,"Transaction ID:") && !strstr(text,"Checked private devnet tip:"));
     for (int i = 4; i < argc; ++i) CHECK(strstr(text,argv[i]));
+    if (mode && strcmp(mode,"fixture-selected"))
+        CHECK(!strstr(text,"returns to selected saved vault"));
     gtk_text_buffer_set_text(buffer,"edited code",-1);
     CHECK(!*gtk_label_get_text(GTK_LABEL(summary)));
     if (chunked) {
@@ -88,7 +106,8 @@ int main(int argc, char **argv)
     CHECK(!gtk_widget_is_sensitive(review));
     gboolean released = FALSE;
     g_object_weak_ref(G_OBJECT(dialog),finalized,&released);
-    gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
+    if (mode) gtk_widget_destroy(window);
+    else gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
     deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
     while (!released && g_get_monotonic_time() < deadline) {
         while (g_main_context_iteration(NULL,FALSE)) {}
@@ -96,6 +115,6 @@ int main(int argc, char **argv)
     }
     if (!released) g_object_weak_unref(G_OBJECT(dialog),finalized,&released);
     CHECK(released);
-    gtk_widget_destroy(window);
+    if (!mode) gtk_widget_destroy(window);
     return 0;
 }

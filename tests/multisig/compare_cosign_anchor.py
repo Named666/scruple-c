@@ -17,14 +17,16 @@ def main(probe, rust, daemon, oracle, gtk=None):
 
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
-            env = {k: v for k, v in os.environ.items() if k != "SCRUPLE_PASSPHRASE"}
+            env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None):
-                result = subprocess.run(args, input=data, capture_output=True, text=True, env=env, timeout=90)
+            def call(*args, data=None, selected=None):
+                call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env
+                result = subprocess.run(args, input=data, capture_output=True, text=True,
+                                        env=call_env, timeout=90)
                 assert result.returncode == 0, f"{Path(args[0]).name} failed ({result.returncode})"
                 return result.stdout.strip()
 
@@ -65,6 +67,12 @@ def main(probe, rust, daemon, oracle, gtk=None):
                                     "immature": "A coinbase input is not yet mature"}[expected],)
                     call(gtk, endpoint, cookie, code, *phrases)
                     if expected == "ok":
+                        call(gtk, endpoint, cookie, code, "returns to selected saved vault",
+                             f"Returns to selected vault: {amount} grains; other outputs: 0 grains.",
+                             "over 5% of all outputs (none outside the selected vault)",
+                             selected="fixture-selected")
+                        call(gtk, endpoint, cookie, code, "No input belongs to the selected vault.",
+                             "Requested outputs (no change inferred):", selected="fixture-unrelated")
                         frames = call(oracle, "live-frames", data=code).splitlines()[::-1]
                         assert len(frames) > 2 and all(f.startswith("xslms1:c:") for f in frames)
                         call(gtk, endpoint, cookie, "\n".join([frames[0], *frames]), *phrases)
