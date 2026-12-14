@@ -1,0 +1,122 @@
+#define _POSIX_C_SOURCE 200809L
+#include "vault_pair_gtk.h"
+#include "wallet_create.h"
+#include "wallet_file.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define REQUIRE(v) do { if (!(v)) { fprintf(stderr,"pair gtk:%d: %s\n",__LINE__,#v); abort(); } } while (0)
+
+typedef struct {
+    const char *oracle;
+    char **answers;
+    unsigned phase;
+    gint64 deadline;
+} Driver;
+
+static GtkWidget *find(GtkWidget *root, const char *name)
+{
+    if (!strcmp(gtk_widget_get_name(root), name)) return root;
+    if (!GTK_IS_CONTAINER(root)) return NULL;
+    GList *children = gtk_container_get_children(GTK_CONTAINER(root));
+    GtkWidget *child = NULL;
+    for (GList *e = children; e && !child; e = e->next) child = find(e->data, name);
+    g_list_free(children);
+    return child;
+}
+
+static gboolean drive(gpointer data)
+{
+    Driver *d = data;
+    REQUIRE(g_get_monotonic_time() < d->deadline);
+    GList *windows = gtk_window_list_toplevels();
+    GtkWidget *win = NULL;
+    for (GList *e = windows; e && !win; e = e->next)
+        if (!g_strcmp0("Set up offline devnet vault", gtk_window_get_title(GTK_WINDOW(e->data))))
+            win = e->data;
+    g_list_free(windows);
+    if (!win) return G_SOURCE_CONTINUE;
+    GtkWidget *input = find(win, "pair-vault-code");
+    GtkWidget *pass = find(win, "pair-vault-password");
+    GtkWidget *status = find(win, "pair-vault-result");
+    const char *detail = gtk_label_get_text(GTK_LABEL(status));
+    if (d->phase == 0) {
+        REQUIRE(!gtk_entry_get_visibility(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(find(win, "pair-vault-name")), "Rust GUI fixture");
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(find(win, "pair-vault-pool")), 2);
+        gtk_entry_set_text(GTK_ENTRY(pass), "wrong");
+        ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), 1);
+    } else if (d->phase == 1 && strstr(detail, "did not unlock")) {
+        REQUIRE(!*gtk_entry_get_text(GTK_ENTRY(pass)));
+        gtk_entry_set_text(GTK_ENTRY(pass), "fixture");
+        ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), 1);
+    } else if (d->phase == 2 && strstr(detail, "still needed")) {
+        GtkWidget *invite = find(win, "pair-vault-invite");
+        char *code = g_strdup(gtk_label_get_text(GTK_LABEL(invite)));
+        REQUIRE(g_str_has_prefix(code, "xslms1:i:"));
+        char *args[] = {(char *)d->oracle, code, NULL};
+        gchar *output = NULL;
+        gint exit_status;
+        REQUIRE(g_spawn_sync(NULL, args, NULL, 0, NULL, NULL, &output, NULL, &exit_status, NULL));
+        REQUIRE(g_spawn_check_wait_status(exit_status, NULL));
+        d->answers = g_strsplit(output, "\n", -1);
+        REQUIRE(g_strv_length(d->answers) == 5);
+        g_free(output);
+        g_free(code);
+        gtk_entry_set_text(GTK_ENTRY(input), d->answers[0]);
+        ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), 2);
+    } else if (d->phase == 3 && strstr(detail, "different pairing session")) {
+        gtk_entry_set_text(GTK_ENTRY(input), d->answers[1]);
+        ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), 2);
+    } else if (d->phase == 4 && strstr(detail, "verified response supplies only one address")) {
+        REQUIRE(!strstr(detail, d->answers[2]));
+        GtkWidget *accept = gtk_dialog_get_widget_for_response(GTK_DIALOG(win), 3);
+        REQUIRE(gtk_widget_get_sensitive(accept));
+        gtk_entry_set_text(GTK_ENTRY(input), d->answers[0]);
+        REQUIRE(!gtk_widget_get_sensitive(accept));
+        gtk_entry_set_text(GTK_ENTRY(input), d->answers[1]);
+        ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), 2);
+    } else if (d->phase == 5 && strstr(detail, "verified response supplies only one address")) {
+        ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), 3);
+    } else if (d->phase == 6 && strstr(detail, "Verified devnet setup")) {
+        REQUIRE(strstr(detail,d->answers[2]) && strstr(detail,d->answers[3]));
+        REQUIRE(strstr(detail,"Nothing was saved"));
+        ++d->phase;
+        gtk_dialog_response(GTK_DIALOG(win), GTK_RESPONSE_CLOSE);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+int main(int argc, char **argv)
+{
+    REQUIRE(argc == 3 && gtk_init_check(NULL, NULL));
+    char phrase[XSL_BIP39_PHRASE_MAX], address[XSL_ADDRESS_TEXT_MAX];
+    const uint8_t entropy[16] = {0};
+    REQUIRE(xsl_wallet_create(argv[1], entropy, sizeof entropy, 1, "fixture", phrase, address) == XSL_WALLET_CREATE_OK);
+    memset(phrase, 0, sizeof phrase);
+    struct stat revision, after;
+    REQUIRE(lstat(argv[1], &revision) == 0);
+    XslWalletLock lock;
+    REQUIRE(xsl_wallet_lock_acquire(argv[1], &lock) == XSL_WALLET_LOCK_OK);
+    GtkWidget *parent = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_widget_show(parent);
+    Driver d = {.oracle=argv[2],.deadline=g_get_monotonic_time()+40*G_TIME_SPAN_SECOND};
+    g_timeout_add(40, drive, &d);
+    scruple_gui_vault_pair_run(GTK_WINDOW(parent), argv[1], &lock, &revision);
+    REQUIRE(d.phase == 7);
+    g_strfreev(d.answers);
+    REQUIRE(!lstat(argv[1], &after) && xsl_wallet_file_identity_equal(&revision,&after));
+    REQUIRE(xsl_wallet_lock_matches(&lock,argv[1]));
+    gtk_widget_destroy(parent);
+    xsl_wallet_lock_release(&lock);
+    puts("Rendered offline pairing: Rust response, explicit downgrade and identical final address/security code with unchanged wallet.");
+    return 0;
+}

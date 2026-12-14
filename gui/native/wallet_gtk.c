@@ -7,6 +7,7 @@
 #include "wallet_crypto.h"
 #include "wallet_encrypt.h"
 #include "wallet_vault_save.h"
+#include "vault_pair_gtk.h"
 #include "wallet_vault_catalog.h"
 #include "wallet_document.h"
 #include "wallet_file.h"
@@ -2616,6 +2617,30 @@ static void saved_vault_destroyed(GtkWidget *dialog, gpointer data)
     if (ui->operation_cancel) g_cancellable_cancel(ui->operation_cancel);
 }
 
+static void pair_vault(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    WalletSession *session = selected_wallet(parent);
+    if (working || !devnet_wallet || !session) return;
+    if (!session->encrypted) {
+        notice(parent, GTK_MESSAGE_WARNING, "Open an encrypted wallet first",
+               "Offline vault setup derives public keys from the selected encrypted private-devnet wallet.");
+        return;
+    }
+    GtkWidget *toolbar = g_object_get_data(G_OBJECT(parent), wallet_bar_key);
+    struct stat revision;
+    if (!toolbar || g_lstat(session->path, &revision) || !S_ISREG(revision.st_mode)) return;
+    g_object_ref(parent);
+    session_ref(session);
+    working = TRUE;
+    gtk_widget_set_sensitive(toolbar, FALSE);
+    scruple_gui_vault_pair_run(parent, session->path, &session->lock, &revision);
+    session_unref(session);
+    working = FALSE;
+    if (gtk_widget_get_visible(GTK_WIDGET(parent))) gtk_widget_set_sensitive(toolbar, TRUE);
+    g_object_unref(parent);
+}
+
 static void saved_vaults(GtkButton *button, GtkWindow *parent)
 {
     (void)button;
@@ -2726,6 +2751,11 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_box_pack_start(GTK_BOX(payments), preview, FALSE, FALSE, 0);
     g_signal_connect(next, "clicked", G_CALLBACK(next_receive_wallet), window);
     if (owns_devnet) {
+        GtkWidget *pair = gtk_button_new_with_label("Offline vault setup…");
+        gtk_widget_set_name(pair, "wallet-offline-vault-setup");
+        gtk_box_pack_start(GTK_BOX(selection), pair, FALSE, FALSE, 0);
+        g_ptr_array_add(actions, pair);
+        g_signal_connect(pair, "clicked", G_CALLBACK(pair_vault), window);
         GtkWidget *vaults = gtk_button_new_with_mnemonic("Saved _vaults");
         gtk_widget_set_name(vaults, "wallet-saved-vaults");
         gtk_box_pack_start(GTK_BOX(payments), vaults, FALSE, FALSE, 0);
