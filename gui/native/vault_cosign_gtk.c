@@ -13,6 +13,11 @@ enum { CODE_CAP = 2 * 1024 * 1024, FRAME_CAP = 4096 };
 
 typedef struct {
     const ScrupleDevnet *node;
+    GtkWindow *owner;
+    XslRpcClient selected_rpc;
+    ScrupleGuiVaultMatch match;
+    void *match_context;
+    GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *summary, *reset;
     XslMsQrAssembler *frames;
     GCancellable *cancel;
@@ -21,6 +26,7 @@ typedef struct {
 
 typedef struct {
     char *code, *endpoint, *cookie;
+    int timeout_ms;
 } ReadRequest;
 
 static void release_request(gpointer data)
@@ -36,6 +42,10 @@ static void release_dialog(gpointer data)
 {
     Dialog *ui = data;
     xsl_msqr_assembler_free(ui->frames);
+    g_free((char *)ui->selected_rpc.loopback);
+    g_free((char *)ui->selected_rpc.cookie_path);
+    if (ui->release_context) ui->release_context(ui->match_context);
+    g_clear_object(&ui->owner);
     g_free(ui);
 }
 
@@ -49,7 +59,8 @@ static void append_hash(GString *text, const XslHash hash)
     for (size_t i = 0; i < XSL_HASH_SIZE; ++i) g_string_append_printf(text, "%02x", (unsigned)hash[i]);
 }
 
-static char *summary(const XslCosignInspection *r)
+static char *summary(const XslCosignInspection *r,
+    const XslSavedVaultOutputMatch *match, const char *note)
 {
     GString *text = g_string_new("Transaction ID: ");
     append_hash(text, r->transaction.txid);
@@ -60,7 +71,7 @@ static char *summary(const XslCosignInspection *r)
         r->transaction.amounts.fee, r->transaction.amounts.final_bytes,
         r->transaction.complete_authorizations, r->transaction.authorizations);
     const XslCosignMeasure *amounts = &r->transaction.amounts;
-    int fee_flags = xsl_cosign_fee_flags(amounts,amounts->output_total);
+    int fee_flags = xsl_cosign_fee_flags(amounts, match ? match->external_total : amounts->output_total);
     if (fee_flags < 0) {
         g_string_free(text, TRUE);
         return g_strdup("Could not verify the request's fee totals.");
@@ -74,10 +85,16 @@ static char *summary(const XslCosignInspection *r)
         if (fee_flags == (XSL_COSIGN_FEE_ABSOLUTE | XSL_COSIGN_FEE_RELATIVE))
             g_string_append(text," and ");
         if (fee_flags & XSL_COSIGN_FEE_RELATIVE)
-            g_string_append(text,"over 5% even counting all outputs");
+            g_string_append(text, !match ? "over 5% even counting all outputs" :
+                match->external_total ? "over 5% of outputs outside the selected vault" :
+                "over 5% of all outputs (none outside the selected vault)");
         g_string_append(text,". Verify every output before proceeding.");
     }
-    g_string_append(text, "\n\nRequested outputs (no change inferred):");
+    if (note) g_string_append_printf(text, "\n%s", note);
+    if (match) g_string_append_printf(text, "\nReturns to selected vault: %" PRIu64
+        " grains; other outputs: %" PRIu64 " grains.", match->vault_total, match->external_total);
+    g_string_append(text, match ? "\n\nRequested outputs:" :
+        "\n\nRequested outputs (no change inferred):");
     for (size_t i = 0; i < r->output_count; ++i) {
         char address[XSL_ADDRESS_TEXT_MAX];
         const XslOutput *out = &r->outputs[i];
@@ -86,6 +103,8 @@ static char *summary(const XslCosignInspection *r)
             return g_strdup("Could not format a requested devnet output.");
         }
         g_string_append_printf(text, "\n%zu. %" PRIu64 " grains to %s",i + 1,out->amount,address);
+        if (match && match->returns_to_vault[i])
+            g_string_append(text, " (returns to selected saved vault)");
     }
     g_string_append(text, "\n\nApprovals by input owner:");
     for (size_t i = 0; i < r->transaction.authorizations; ++i) {
@@ -122,9 +141,9 @@ static const char *message(XslCosignInspectionStatus status)
 
 static void read_request(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
-    (void)source;
+    const Dialog *ui = g_object_get_data(source, "scruple-cosign");
     const ReadRequest *r = data;
-    const XslRpcClient config = {r->endpoint, r->cookie, 3000};
+    const XslRpcClient config = {r->endpoint, r->cookie, r->timeout_ms};
     XslRpcPin *pin = NULL;
     char *text;
     if (xsl_rpc_pin(&config, &pin) == XSL_RPC_CALL_OK) {
@@ -132,8 +151,17 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         XslCosignInspectionStatus status = xsl_wallet_cosign_inspect(pin, r->code, strlen(r->code),
                 xsl_verify_signature_reference, NULL, is_cancelled, cancel, &result);
         xsl_rpc_unpin(pin);
-        text = status.review == XSL_COSIGN_REVIEW_OK && status.anchor == XSL_COSIGN_ANCHOR_OK
-            ? summary(&result) : g_strdup(message(status));
+        if (status.review != XSL_COSIGN_REVIEW_OK || status.anchor != XSL_COSIGN_ANCHOR_OK)
+            text = g_strdup(message(status));
+        else if (!ui->match) text = summary(&result, NULL, NULL);
+        else {
+            XslSavedVaultOutputMatch matched;
+            XslWalletVaultPageStatus membership = ui->match(ui->match_context, &result, cancel, &matched);
+            text = membership == XSL_VAULT_PAGE_OK ? summary(&result, &matched, NULL) :
+                summary(&result, NULL, membership == XSL_VAULT_PAGE_UNRELATED ?
+                    "No input belongs to the selected vault." :
+                    "Could not confirm the selected vault. Close this review and reopen Saved vaults.");
+        }
     } else text = g_strdup("Could not authenticate the managed private devnet.");
     g_task_return_pointer(task, text, g_free);
 }
@@ -234,7 +262,10 @@ static void inspect(GtkButton *button, Dialog *ui)
 {
     (void)button;
     if (ui->cancel || ui->destroyed) return;
-    if (ui->node->pid <= 0 || !ui->node->endpoint[0] || !ui->node->cookie[0]) {
+    const XslRpcClient rpc = ui->node ?
+        (XslRpcClient){ui->node->endpoint, ui->node->cookie, 3000} : ui->selected_rpc;
+    if ((ui->node && ui->node->pid <= 0) || !rpc.loopback || !*rpc.loopback ||
+        !rpc.cookie_path || !*rpc.cookie_path) {
         gtk_label_set_text(GTK_LABEL(ui->summary), "The managed private devnet is not available.");
         return;
     }
@@ -250,7 +281,7 @@ static void inspect(GtkButton *button, Dialog *ui)
     code = request_code(ui, buffer, code);
     if (!code) return;
     ReadRequest *r = g_new0(ReadRequest, 1);
-    *r = (ReadRequest){code, g_strdup(ui->node->endpoint), g_strdup(ui->node->cookie)};
+    *r = (ReadRequest){code, g_strdup(rpc.loopback), g_strdup(rpc.cookie_path), rpc.timeout_ms};
     ui->cancel = g_cancellable_new();
     gtk_widget_set_sensitive(ui->review, FALSE);
     gtk_widget_set_sensitive(ui->reset, FALSE);
@@ -262,14 +293,24 @@ static void inspect(GtkButton *button, Dialog *ui)
     g_object_unref(task);
 }
 
-static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
+static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
+    const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match,
+    void *context, GDestroyNotify release_context)
 {
-    GtkWindow *parent = GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(button)));
-    GtkWidget *dialog = gtk_dialog_new_with_buttons("Review vault spend", parent,
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(match ?
+        "Review spend against selected vault" : "Review vault spend", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, NULL);
     gtk_window_set_default_size(GTK_WINDOW(dialog), 710, 560);
     Dialog *ui = g_new0(Dialog, 1);
     ui->node = node;
+    if (match) {
+        ui->owner = g_object_ref(parent);
+        ui->selected_rpc = (XslRpcClient){g_strdup(rpc->loopback),
+            g_strdup(rpc->cookie_path), rpc->timeout_ms};
+        ui->match = match;
+        ui->match_context = context;
+        ui->release_context = release_context;
+    }
     ui->dialog = dialog;
     ui->frames = xsl_msqr_assembler_new_limited(CODE_CAP);
     g_object_set_data_full(G_OBJECT(dialog), "scruple-cosign", ui, release_dialog);
@@ -279,7 +320,10 @@ static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
     gtk_box_set_spacing(GTK_BOX(box), 8);
-    GtkWidget *hint = gtk_label_new("Paste a complete cosign request or one animated QR frame at a time. This only reads the managed private devnet.");
+    gchar *hint_text = g_strdup_printf("%s%s%sPaste a complete cosign request or one animated QR frame at a time. This only reads the managed private devnet.",
+        vault_code ? "Selected saved vault: " : "", vault_code ? vault_code : "", vault_code ? "\n" : "");
+    GtkWidget *hint = gtk_label_new(hint_text);
+    g_free(hint_text);
     gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
     gtk_label_set_xalign(GTK_LABEL(hint), 0);
     gtk_box_pack_start(GTK_BOX(box), hint, FALSE, FALSE, 0);
@@ -318,6 +362,19 @@ static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
     gtk_container_add(GTK_CONTAINER(out_scroll), ui->summary);
     gtk_box_pack_start(GTK_BOX(box), out_scroll, TRUE, TRUE, 0);
     gtk_widget_show_all(dialog);
+}
+
+void scruple_gui_vault_cosign_open_selected(GtkWindow *parent,
+    const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match,
+    void *context, GDestroyNotify release_context)
+{
+    g_return_if_fail(rpc && match);
+    open_review(parent, NULL, rpc, vault_code, match, context, release_context);
+}
+
+static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
+{
+    open_review(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(button))), node, NULL, NULL, NULL, NULL, NULL);
 }
 
 GtkWidget *scruple_gui_vault_cosign_button(const ScrupleDevnet *node)

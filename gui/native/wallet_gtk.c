@@ -9,6 +9,7 @@
 #include "wallet_vault_save.h"
 #include "vault_pair_gtk.h"
 #include "wallet_vault_catalog.h"
+#include "vault_cosign_gtk.h"
 #include "wallet_document.h"
 #include "wallet_file.h"
 
@@ -2491,6 +2492,50 @@ static GtkWidget *vault_label(const char *text, gboolean copyable)
     return label;
 }
 
+typedef struct {
+    const SavedVaultList *list;
+    struct stat revision;
+    XslHash id;
+} SelectedCosignVault;
+
+static const char *selected_cosign_passphrase(void *context)
+{
+    return ((const SelectedCosignVault *)context)->list->passphrase;
+}
+
+static XslWalletVaultPageStatus match_selected_vault(void *context,
+    const XslCosignInspection *review, GCancellable *cancel, XslSavedVaultOutputMatch *result)
+{
+    const SelectedCosignVault *selected = context;
+    const WalletSession *session = selected->list->session;
+    return xsl_wallet_cosign_vault_match_leased(session->path, selected_cosign_passphrase,
+        context, &session->lock, selected->id, &selected->revision, review,
+        operation_cancelled, cancel, result);
+}
+
+static void release_selected_cosign_vault(gpointer context)
+{
+    g_free(context);
+    working = FALSE;
+}
+
+static void review_selected_vault(GtkButton *button, SavedVaultList *ui)
+{
+    if (working || ui->busy || ui->destroyed || ui->stale || !ui->loaded ||
+        !wallet_rpc.loopback || !wallet_rpc.cookie_path) return;
+    guint slot = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "scruple-vault-slot"));
+    if (slot >= ui->page.count) return;
+    const XslSavedVault *row = &ui->page.rows[slot];
+    SelectedCosignVault *selected = g_new0(SelectedCosignVault, 1);
+    selected->list = ui;
+    selected->revision = ui->page.revision;
+    memcpy(selected->id, row->policy.identity.hash, sizeof selected->id);
+    working = TRUE;
+    scruple_gui_vault_cosign_open_selected(GTK_WINDOW(ui->dialog), &wallet_rpc,
+        row->policy.identity.security_code, match_selected_vault, selected,
+        release_selected_cosign_vault);
+}
+
 static void show_vault_page(SavedVaultList *ui)
 {
     GList *children = gtk_container_get_children(GTK_CONTAINER(ui->rows));
@@ -2526,6 +2571,11 @@ static void show_vault_page(SavedVaultList *ui)
         GtkWidget *copy = gtk_button_new_with_label("Copy public backup JSON");
         GtkWidget *save = gtk_button_new_with_label("Save public backup…");
         GtkWidget *check = gtk_button_new_with_label("Check receive address");
+        GtkWidget *review = gtk_button_new_with_label("Review spend");
+        gtk_widget_set_name(review, "saved-vault-review");
+        gtk_widget_set_sensitive(review, wallet_rpc.loopback && wallet_rpc.cookie_path);
+        g_object_set_data(G_OBJECT(review), "scruple-vault-slot", GUINT_TO_POINTER((guint)i));
+        g_signal_connect(review, "clicked", G_CALLBACK(review_selected_vault), ui);
         gtk_widget_set_name(copy, "saved-vault-copy");
         gtk_widget_set_name(save, "saved-vault-save");
         gtk_widget_set_name(check, "saved-vault-check");
@@ -2539,6 +2589,7 @@ static void show_vault_page(SavedVaultList *ui)
         gtk_box_pack_start(GTK_BOX(actions), copy, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(actions), save, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(actions), check, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(actions), review, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(content), actions, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(ui->rows), frame, FALSE, FALSE, 5);
     }

@@ -16,14 +16,14 @@ static GtkWidget *find(GtkWidget *root, const char *name)
     return child;
 }
 
-static GtkWidget *saved_dialog(void)
+static GtkWidget *visible_dialog(const char *title)
 {
     GList *windows = gtk_window_list_toplevels();
     GtkWidget *found = NULL;
     for (GList *entry = windows; entry; entry = entry->next) {
         GtkWidget *window = entry->data;
         if (GTK_IS_DIALOG(window) && gtk_widget_get_visible(window) &&
-            !g_strcmp0(gtk_window_get_title(GTK_WINDOW(window)), "Saved multisig vaults")) {
+            !g_strcmp0(gtk_window_get_title(GTK_WINDOW(window)), title)) {
             found = window;
             break;
         }
@@ -55,7 +55,7 @@ int main(int argc, char **argv)
     do { pump(); } while (!gtk_widget_is_sensitive(button) && g_get_monotonic_time() < end);
     REQUIRE(gtk_widget_is_sensitive(button));
     gtk_button_clicked(GTK_BUTTON(button));
-    GtkWidget *saved = saved_dialog();
+    GtkWidget *saved = visible_dialog("Saved multisig vaults");
     REQUIRE(saved);
     GtkWidget *status = find(saved, "saved-vault-status"), *check = NULL;
     REQUIRE(status && GTK_IS_LABEL(status));
@@ -64,6 +64,13 @@ int main(int argc, char **argv)
     while (!check && g_get_monotonic_time() < end);
     REQUIRE(check && gtk_widget_is_sensitive(check));
     REQUIRE(strstr(gtk_label_get_text(GTK_LABEL(status)), "not checked for use"));
+    GtkWidget *open_review = find(saved, "saved-vault-review");
+    REQUIRE(open_review && gtk_widget_is_sensitive(open_review));
+    gtk_button_clicked(GTK_BUTTON(open_review));
+    GtkWidget *review = visible_dialog("Review spend against selected vault");
+    REQUIRE(review && gtk_window_get_transient_for(GTK_WINDOW(review)) == GTK_WINDOW(saved));
+    gtk_dialog_response(GTK_DIALOG(review), GTK_RESPONSE_CLOSE);
+    pump();
     gtk_button_clicked(GTK_BUTTON(check));
     end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
     do { pump(); } while (!strstr(gtk_label_get_text(GTK_LABEL(status)), caption) &&
