@@ -105,7 +105,7 @@ fn main() {
         println!("{}", serde_json::json!({"keys": [], "multisig_vaults": [vault]}));
         return;
     }
-    if mode == "live-return" {
+    if mode == "live-return" || mode == "live-return-approved" {
         let vault = live_vault(0);
         let line = io::stdin().lock().lines().next().unwrap().unwrap();
         let value: serde_json::Value = serde_json::from_str(&line).unwrap();
@@ -117,9 +117,21 @@ fn main() {
         let change = amount - external - fee;
         let returned = vault.addr_hash_at(1).unwrap();
         assert_eq!(utxo.output.addr_hash, vault.addr_hash_at(2).unwrap());
-        let tx = PartialTx { spent_inputs: vec![PartialInput { outpoint, utxo }],
+        let mut tx = PartialTx { spent_inputs: vec![PartialInput { outpoint, utxo }],
             outputs: vec![Output::new_v1([44;32], external), Output::new_v2(returned, change)],
             signatures: vec![], multisig_descriptors: vec![vault.descriptor_at(2).unwrap()] };
+        if mode == "live-return-approved" {
+            // Only an in-memory, deterministic devnet fixture. Never load an actual
+            // wallet or submit a spend. Leave the 2-of-3 request incomplete.
+            let mut wallet = Wallet::default();
+            wallet.master_seed_hex = Some(hex::encode([7;64]));
+            wallet.multisig_vaults.push(vault.clone());
+            assert_eq!(tx.sign_with_wallet(&wallet).unwrap(), 1);
+            let (progress, verified) = tx.signature_progress_and_signers().unwrap();
+            assert_eq!((progress[0].1, progress[0].2), (1, 2));
+            assert!(verified.contains(&hex::encode(derive_multisig_pubkey(&[7;64], 0, 2))));
+            assert!(tx.finalize().is_err());
+        }
         let vault_hashes = (0..vault.pool_size()).map(|i| vault.addr_hash_at(i).unwrap()).collect();
         let inspect = tx.format_inspection_summary(Network::Devnet, Some(&vault_hashes)).unwrap();
         assert!(inspect.lines().any(|line| line.contains("HIGH FEE DETECTED") && line.contains("% of spend")));

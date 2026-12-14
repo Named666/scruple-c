@@ -73,7 +73,8 @@ int main(int argc, char **argv)
     GtkWidget *toolbar = scruple_gui_wallet_toolbar(GTK_WINDOW(parent), TRUE);
     gtk_container_add(GTK_CONTAINER(parent), toolbar);
     gtk_widget_show_all(parent);
-    gboolean hd = argc == 10 && (!strcmp(argv[9], "hd") || !strcmp(argv[9], "wrong-hd"));
+    gboolean approved = argc == 10 && !strcmp(argv[9], "approved-hd");
+    gboolean hd = argc == 10 && (approved || !strcmp(argv[9], "hd") || !strcmp(argv[9], "wrong-hd"));
     unsigned prompts = 0;
     if (hd) g_timeout_add(20, unlock_fixture, &prompts);
     scruple_gui_wallet_startup(GTK_WINDOW(parent), wallet, NULL);
@@ -112,8 +113,12 @@ int main(int argc, char **argv)
             REQUIRE(strstr(review_text, "over 5% of outputs outside the selected vault"));
             REQUIRE(!strstr(review_text, "over 0.01 XSL"));
             if (hd) {
-                REQUIRE(prompts == 2 && !strstr(review_text, "already approved"));
-                const char *expected_hd = !strcmp(argv[9], "hd") ?
+                REQUIRE(prompts == 2);
+                REQUIRE((strstr(review_text, "already approved") != NULL) == approved);
+                if (approved) REQUIRE(strstr(review_text, "1 of 2 approvals") &&
+                                      !strstr(review_text, "no approval from it"));
+                const char *expected_hd = approved ? "Local HD key already approved (vault slot #2)" :
+                    !strcmp(argv[9], "hd") ?
                     "Matching local HD key; no approval from it (vault slot #2)" :
                     "No matching local HD key (vault slot #2)";
                 REQUIRE(strstr(review_text, expected_hd));
