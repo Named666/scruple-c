@@ -34,6 +34,8 @@ typedef enum {
 int xsl_msqr_chunk_plan(const char *, size_t, size_t max_chunk, XslMsQrChunkPlan *);
 int xsl_msqr_chunk_frame(const XslMsQrChunkPlan *, size_t index, char *, size_t cap, size_t *written);
 XslMsQrAssembler *xsl_msqr_assembler_new(void);
+/* Optional cumulative payload ceiling. It remains in force across resets. */
+XslMsQrAssembler *xsl_msqr_assembler_new_limited(size_t max_payload);
 void xsl_msqr_assembler_reset(XslMsQrAssembler *);
 void xsl_msqr_assembler_free(XslMsQrAssembler *);
 XslMsQrChunkStatus xsl_msqr_assembler_feed(XslMsQrAssembler *, const char *, size_t, XslMsQrProgress *);

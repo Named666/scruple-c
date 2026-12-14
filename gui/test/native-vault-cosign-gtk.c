@@ -44,8 +44,25 @@ int main(int argc, char **argv)
               *summary = find(dialog,"cosign-summary");
     CHECK(input && review && summary);
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(input));
-    gtk_text_buffer_set_text(buffer,argv[3],-1);
-    gtk_button_clicked(GTK_BUTTON(review));
+    gboolean chunked = strchr(argv[3],'\n') != NULL;
+    if (chunked) {
+        GtkWidget *clear = find(dialog,"cosign-clear");
+        CHECK(clear);
+        gchar **frames = g_strsplit(argv[3],"\n",-1);
+        CHECK(frames[0] && frames[1] && frames[2]);
+        for (gsize i = 0; frames[i]; ++i) {
+            gtk_text_buffer_set_text(buffer,frames[i],-1);
+            gtk_button_clicked(GTK_BUTTON(review));
+            if (i < 2) {
+                CHECK(gtk_widget_is_sensitive(review));
+                CHECK(strstr(gtk_label_get_text(GTK_LABEL(summary)),"received 1 of "));
+            }
+        }
+        g_strfreev(frames);
+    } else {
+        gtk_text_buffer_set_text(buffer,argv[3],-1);
+        gtk_button_clicked(GTK_BUTTON(review));
+    }
     gint64 deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
     while (!gtk_widget_is_sensitive(review) && g_get_monotonic_time() < deadline) {
         while (g_main_context_iteration(NULL,FALSE)) {}
@@ -57,6 +74,14 @@ int main(int argc, char **argv)
     for (int i = 4; i < argc; ++i) CHECK(strstr(text,argv[i]));
     gtk_text_buffer_set_text(buffer,"edited code",-1);
     CHECK(!*gtk_label_get_text(GTK_LABEL(summary)));
+    if (chunked) {
+        GtkWidget *clear = find(dialog,"cosign-clear");
+        gtk_button_clicked(GTK_BUTTON(clear));
+        CHECK(strstr(gtk_label_get_text(GTK_LABEL(summary)),"Cleared request and collected frames."));
+        gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
+        gtk_widget_destroy(window);
+        return 0;
+    }
     /* Start another check and close before its UI callback can run. */
     gtk_text_buffer_set_text(buffer,argv[3],-1);
     gtk_button_clicked(GTK_BUTTON(review));

@@ -1,16 +1,19 @@
 #include "vault_cosign_gtk.h"
 #include "address.h"
+#include "multisig_chunks.h"
 #include "sqi_verify_ref.h"
 #include "wallet_cosign_inspect.h"
 
 #include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 
-enum { CODE_CAP = 2 * 1024 * 1024 };
+enum { CODE_CAP = 2 * 1024 * 1024, FRAME_CAP = 4096 };
 
 typedef struct {
     const ScrupleDevnet *node;
-    GtkWidget *dialog, *input, *review, *summary;
+    GtkWidget *dialog, *input, *review, *summary, *reset;
+    XslMsQrAssembler *frames;
     GCancellable *cancel;
     gboolean destroyed;
 } Dialog;
@@ -26,6 +29,13 @@ static void release_request(gpointer data)
     g_free(r->endpoint);
     g_free(r->cookie);
     g_free(r);
+}
+
+static void release_dialog(gpointer data)
+{
+    Dialog *ui = data;
+    xsl_msqr_assembler_free(ui->frames);
+    g_free(ui);
 }
 
 static int is_cancelled(void *state)
@@ -105,6 +115,7 @@ static void finished(GObject *source, GAsyncResult *result, gpointer unused)
     g_clear_object(&ui->cancel);
     if (!ui->destroyed) {
         gtk_widget_set_sensitive(ui->review, TRUE);
+        gtk_widget_set_sensitive(ui->reset, TRUE);
         gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), TRUE);
         gtk_label_set_text(GTK_LABEL(ui->summary), text ? text : "Review cancelled.");
     }
@@ -136,6 +147,58 @@ static void bound_paste(GtkTextBuffer *buffer, GtkTextIter *where, gchar *text, 
     }
 }
 
+static void reset_frames(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (ui->cancel) return;
+    xsl_msqr_assembler_reset(ui->frames);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input)), "", 0);
+    gtk_label_set_text(GTK_LABEL(ui->summary), "Cleared request and collected frames.");
+}
+
+/* Transport checks are not transaction verification. Only the fully joined
+ * code goes to the normal authenticated review path. */
+static char *request_code(Dialog *ui, GtkTextBuffer *buffer, char *code)
+{
+    if (g_ascii_strncasecmp(code, "xslms1:c:", 9)) {
+        xsl_msqr_assembler_reset(ui->frames);
+        return code;
+    }
+    const size_t n = strlen(code);
+    if (!ui->frames || n > FRAME_CAP) {
+        g_free(code);
+        gtk_label_set_text(GTK_LABEL(ui->summary), "Cannot collect this animated QR frame.");
+        return NULL;
+    }
+    XslMsQrProgress result;
+    XslMsQrChunkStatus status = xsl_msqr_assembler_feed(ui->frames,code,n,&result);
+    g_free(code);
+    gtk_text_buffer_set_text(buffer,"",0);
+    if (status != XSL_MSQR_CHUNK_OK) {
+        gtk_label_set_text(GTK_LABEL(ui->summary),
+            status == XSL_MSQR_CHUNK_INTEGRITY ? "Transfer checksum did not match. Collect the frames again." :
+            status == XSL_MSQR_CHUNK_RESOURCE ? "The collected frames exceed the review limit." :
+                                                "Invalid animated QR frame.");
+        return NULL;
+    }
+    if (!result.completed) {
+        char *text = g_strdup_printf("Transfer %02X%02X: received %zu of %zu frames.",
+            (unsigned)result.id[0],(unsigned)result.id[1],result.received,result.total);
+        gtk_label_set_text(GTK_LABEL(ui->summary),text);
+        g_free(text);
+        return NULL;
+    }
+    char *joined = g_strndup(result.completed,result.length);
+    gboolean valid = strlen(joined) == result.length;
+    free(result.completed);
+    if (!valid) {
+        g_free(joined);
+        gtk_label_set_text(GTK_LABEL(ui->summary),"Invalid animated cosign request.");
+        return NULL;
+    }
+    return joined;
+}
+
 static void inspect(GtkButton *button, Dialog *ui)
 {
     (void)button;
@@ -153,10 +216,13 @@ static void inspect(GtkButton *button, Dialog *ui)
         g_free(code);
         return;
     }
+    code = request_code(ui, buffer, code);
+    if (!code) return;
     ReadRequest *r = g_new0(ReadRequest, 1);
     *r = (ReadRequest){code, g_strdup(ui->node->endpoint), g_strdup(ui->node->cookie)};
     ui->cancel = g_cancellable_new();
     gtk_widget_set_sensitive(ui->review, FALSE);
+    gtk_widget_set_sensitive(ui->reset, FALSE);
     gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), FALSE);
     gtk_label_set_text(GTK_LABEL(ui->summary), "Checking request and active-chain inputs…");
     GTask *task = g_task_new(ui->dialog, ui->cancel, finished, NULL);
@@ -174,14 +240,15 @@ static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
     Dialog *ui = g_new0(Dialog, 1);
     ui->node = node;
     ui->dialog = dialog;
-    g_object_set_data_full(G_OBJECT(dialog), "scruple-cosign", ui, g_free);
+    ui->frames = xsl_msqr_assembler_new_limited(CODE_CAP);
+    g_object_set_data_full(G_OBJECT(dialog), "scruple-cosign", ui, release_dialog);
     g_signal_connect(dialog, "destroy", G_CALLBACK(destroyed), ui);
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
 
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
     gtk_box_set_spacing(GTK_BOX(box), 8);
-    GtkWidget *hint = gtk_label_new("Paste one complete cosign request. This is read-only and uses only the managed private devnet.");
+    GtkWidget *hint = gtk_label_new("Paste a complete cosign request or one animated QR frame at a time. This only reads the managed private devnet.");
     gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
     gtk_label_set_xalign(GTK_LABEL(hint), 0);
     gtk_box_pack_start(GTK_BOX(box), hint, FALSE, FALSE, 0);
@@ -200,7 +267,13 @@ static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
     ui->review = gtk_button_new_with_mnemonic("_Review request");
     gtk_widget_set_name(ui->review, "cosign-review");
     g_signal_connect(ui->review, "clicked", G_CALLBACK(inspect), ui);
-    gtk_box_pack_start(GTK_BOX(box), ui->review, FALSE, FALSE, 0);
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    gtk_box_pack_start(GTK_BOX(actions),ui->review,FALSE,FALSE,0);
+    ui->reset = gtk_button_new_with_mnemonic("_Clear request and frames");
+    gtk_widget_set_name(ui->reset,"cosign-clear");
+    g_signal_connect(ui->reset,"clicked",G_CALLBACK(reset_frames),ui);
+    gtk_box_pack_start(GTK_BOX(actions),ui->reset,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(box),actions,FALSE,FALSE,0);
 
     GtkWidget *out_scroll = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(out_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);

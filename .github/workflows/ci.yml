@@ -141,6 +141,8 @@ jobs:
           upstream/target/release/examples/c_multisig_pair_session_oracle | build/vault-pair-session-probe
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/chunks_probe.c build/libscruple.a -o build/vault-chunks-probe
           python3 tests/multisig/compare_chunks.py build/vault-chunks-probe upstream/target/release/examples/c_multisig_chunks_oracle
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/chunks_limit.c build/libscruple.a -o build/vault-chunks-limit
+          build/vault-chunks-limit
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/final_probe.c build/libscruple.a -o build/vault-final-probe
           python3 tests/multisig/compare_final.py build/vault-final-probe upstream/target/release/examples/c_multisig_final_oracle
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/invite_probe.c build/libscruple.a -o build/vault-invite-probe
