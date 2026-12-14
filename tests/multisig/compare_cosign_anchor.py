@@ -1,0 +1,99 @@
+"""Compare pinned cosign anchor reads against independent isolated C and Rust devnets."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "p2p"))
+from named_node_roundtrip import launched
+from sync_roundtrip import node, rpc, wallet
+
+
+def main(probe, rust, daemon, oracle):
+    with tempfile.TemporaryDirectory(prefix="scruple-cosign-anchor-") as tmp:
+        root = Path(tmp)
+
+        def exercise(port, data):
+            alice, bob = data / "alice.json", data / "bob.json"
+            env = {k: v for k, v in os.environ.items() if k != "SCRUPLE_PASSPHRASE"}
+            payout, recipient = wallet(rust, alice), wallet(rust, bob)
+            cookie = data / ".cookie"
+            token = cookie.read_text().strip()
+            endpoint = f"127.0.0.1:{port}"
+
+            def call(*args, data=None):
+                result = subprocess.run(args, input=data, capture_output=True, text=True, env=env, timeout=90)
+                assert result.returncode == 0, f"{Path(args[0]).name} failed ({result.returncode})"
+                return result.stdout.strip()
+
+            def cli(*args):
+                return call(rust, *args, "--network", "devnet", "--rpc", endpoint, "--data-dir", data)
+
+            def info():
+                value = rpc(port, token, "info")
+                assert value["network"] == "devnet"
+                return value
+
+            def mine(to=payout):
+                cli("mine", "--blocks", "1", "--threads", "2", "--to", to)
+
+            def utxos(address):
+                return rpc(port, token, "utxos", addr_hashes=[address.split(":")[1]])
+
+            def check(coin, expected, variant="exact"):
+                before = info()
+                code, rust_summary = call(oracle, "live", data=json.dumps(dict(coin, variant=variant))).splitlines()
+                if expected == "bad-code":
+                    code, expected = code + "=", "invalid"
+                got = call(probe, endpoint, cookie, code)
+                if expected == "ok":
+                    expected = f"ok {before['height']} {before['tip_hash']} {rust_summary}"
+                assert got == expected, (got, expected)
+                after = info()
+                assert (after["height"], after["tip_hash"], after["mempool_len"]) == (
+                    before["height"], before["tip_hash"], before["mempool_len"])
+
+            assert info()["height"] == 0 and not rpc(port, token, "peers")
+            mine()
+            reward, = utxos(payout)
+            assert reward["utxo"]["is_coinbase"] and not reward["mature"]
+            assert reward["outpoint"] == {"height": 1, "tx_index": 0, "out_index": 0}
+            check(reward, "immature")
+            vault = call(oracle, "live-vault-address")
+            mine(vault)
+            vault_reward, = utxos(vault)
+            assert vault_reward["utxo"]["output"]["addr_version"] == 2
+            check(vault_reward, "immature")
+            assert info()["height"] == 2
+            check(reward, "ok")
+            check(reward, "bad-code")
+            check(reward, "invalid", "mainnet")
+            check(reward, "mismatch", "amount")
+            check(reward, "mismatch", "txid")
+            cli("send", "--wallet", alice, "--to", recipient, "--amount", "0.25", "--coin", "1:0:0")
+            assert info()["mempool_len"] == 1
+            check(reward, "ok")  # An active-chain anchor is not a mempool check.
+            mine()
+            assert info()["height"] == 3 and info()["mempool_len"] == 0
+            check(reward, "missing")
+            payment, = utxos(recipient)
+            assert not payment["utxo"]["is_coinbase"] and payment["mature"]
+            assert payment["outpoint"]["height"] == 3
+            check(payment, "ok")
+            check(vault_reward, "ok")
+            assert not rpc(port, token, "peers")
+
+        cdir, rdir = root / "c", root / "rust"
+        rdir.mkdir()
+        with launched(daemon, ("--network", "devnet", "--data-dir", str(cdir),
+                      "--rpc", "127.0.0.1:0", "--no-listen", "--no-dns-seeds"), root / "c.log") as port:
+            exercise(port, cdir)
+        with node(rust, rdir) as (port, _):
+            exercise(port, rdir)
+    print("Cosign review matched Rust transaction ID, digest, fees and outputs on independent C/Rust devnets; rejected wrong-network, malformed, mismatched, immature and spent claims.")
+
+
+if __name__ == "__main__":
+    main(*(str(Path(arg).resolve()) for arg in sys.argv[1:]))
