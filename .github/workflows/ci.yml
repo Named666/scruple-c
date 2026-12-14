@@ -53,6 +53,7 @@ jobs:
           cp tests/multisig/pool_oracle.rs upstream/examples/c_multisig_pool_oracle.rs
           cp tests/multisig/base64_oracle.rs upstream/examples/c_vault_base64_oracle.rs
           cp tests/multisig/backup_check_oracle.rs upstream/examples/c_vault_backup_check_oracle.rs
+          cp tests/multisig/cosign_oracle.rs upstream/examples/c_multisig_cosign_oracle.rs
           cp tests/multisig/final_record_oracle.rs upstream/examples/c_multisig_final_record_oracle.rs
           cp tests/multisig/gui_pair_oracle.rs upstream/examples/c_multisig_gui_pair_oracle.rs
           cp tests/multisig/hd_pool_oracle.rs upstream/examples/c_multisig_hd_pool_oracle.rs
@@ -67,7 +68,7 @@ jobs:
           cp tests/multisig/wallet_save_oracle.rs upstream/examples/c_vault_wallet_save_oracle.rs
           cp tests/multisig/rotation_oracle.rs upstream/examples/c_vault_rotation_oracle.rs
           cp tests/multisig/saved_vault_oracle.rs upstream/examples/c_saved_vault_oracle.rs
-          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle --example c_pool_oracle --example c_pool_json_oracle --example c_wallet_qr_oracle --example c_multisig_identity_oracle --example c_multisig_pool_oracle --example c_vault_base64_oracle --example c_vault_backup_check_oracle --example c_vault_backup_json_oracle --example c_multisig_invite_oracle --example c_multisig_pop_oracle --example c_multisig_final_oracle --example c_multisig_chunks_oracle --example c_multisig_key_share_oracle --example c_multisig_pair_session_oracle --example c_multisig_hd_pool_oracle --example c_multisig_gui_pair_oracle --example c_multisig_final_record_oracle --example c_vault_wallet_stage_oracle --example c_vault_wallet_save_oracle --example c_vault_rotation_oracle --example c_saved_vault_oracle
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle --example c_pool_oracle --example c_pool_json_oracle --example c_wallet_qr_oracle --example c_multisig_identity_oracle --example c_multisig_pool_oracle --example c_vault_base64_oracle --example c_vault_backup_check_oracle --example c_vault_backup_json_oracle --example c_multisig_invite_oracle --example c_multisig_pop_oracle --example c_multisig_final_oracle --example c_multisig_chunks_oracle --example c_multisig_key_share_oracle --example c_multisig_pair_session_oracle --example c_multisig_hd_pool_oracle --example c_multisig_gui_pair_oracle --example c_multisig_final_record_oracle --example c_multisig_cosign_oracle --example c_vault_wallet_stage_oracle --example c_vault_wallet_save_oracle --example c_vault_rotation_oracle --example c_saved_vault_oracle
           cc -std=c99 -O2 nob.c -o nob
           ./nob pool-json-probe
           python3 tests/pool/compare_json.py build/pool-json-probe upstream/target/release/examples/c_pool_json_oracle
@@ -143,6 +144,8 @@ jobs:
           python3 tests/multisig/compare_final.py build/vault-final-probe upstream/target/release/examples/c_multisig_final_oracle
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/invite_probe.c build/libscruple.a -o build/vault-invite-probe
           python3 tests/multisig/compare_invite.py build/vault-invite-probe upstream/target/release/examples/c_multisig_invite_oracle
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/cosign_probe.c build/libscruple.a -o build/vault-cosign-probe
+          python3 tests/multisig/compare_cosign.py build/vault-cosign-probe upstream/target/release/examples/c_multisig_cosign_oracle
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/final_record_probe.c build/libscruple.a -o build/vault-final-record-probe
           upstream/target/release/examples/c_multisig_final_record_oracle | build/vault-final-record-probe
           cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/backup_json_probe.c build/libscruple.a -o build/vault-backup-json-probe
