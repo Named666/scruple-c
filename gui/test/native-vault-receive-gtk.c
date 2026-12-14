@@ -40,7 +40,7 @@ static void pump(void)
 
 int main(int argc, char **argv)
 {
-    REQUIRE(argc == 8 && gtk_init_check(NULL, NULL));
+    REQUIRE((argc == 8 || argc == 10) && gtk_init_check(NULL, NULL));
     const char *wallet = argv[1], *endpoint = argv[2], *cookie = argv[3], *directory = argv[4];
     const char *caption = argv[5], *expected = argv[6], *saved_address = argv[7];
     scruple_gui_wallet_rpc(endpoint, cookie, directory);
@@ -69,6 +69,30 @@ int main(int argc, char **argv)
     gtk_button_clicked(GTK_BUTTON(open_review));
     GtkWidget *review = visible_dialog("Review spend against selected vault");
     REQUIRE(review && gtk_window_get_transient_for(GTK_WINDOW(review)) == GTK_WINDOW(saved));
+    if (argc == 10) {
+        GtkWidget *input = find(review, "cosign-code"), *submit = find(review, "cosign-review"),
+                  *summary = find(review, "cosign-summary");
+        REQUIRE(input && submit && summary);
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(input)), argv[8], -1);
+        gtk_button_clicked(GTK_BUTTON(submit));
+        end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+        do { pump(); } while (!gtk_widget_is_sensitive(submit) && g_get_monotonic_time() < end);
+        REQUIRE(gtk_widget_is_sensitive(submit));
+        const char *review_text = gtk_label_get_text(GTK_LABEL(summary));
+        REQUIRE(strstr(review_text, argv[5]) && strstr(review_text, argv[6]) && strstr(review_text, argv[7]));
+        if (!strcmp(argv[9], "match")) {
+            REQUIRE(strstr(review_text, "over 5% of outputs outside the selected vault"));
+            REQUIRE(!strstr(review_text, "over 0.01 XSL"));
+        } else {
+            REQUIRE(!strstr(review_text, "returns to selected saved vault"));
+            REQUIRE(!strstr(review_text, "High fee:"));
+        }
+        gtk_dialog_response(GTK_DIALOG(review), GTK_RESPONSE_CLOSE);
+        gtk_dialog_response(GTK_DIALOG(saved), GTK_RESPONSE_CLOSE);
+        gtk_widget_destroy(parent);
+        scruple_gui_wallet_drain();
+        return 0;
+    }
     gtk_dialog_response(GTK_DIALOG(review), GTK_RESPONSE_CLOSE);
     pump();
     gtk_button_clicked(GTK_BUTTON(check));

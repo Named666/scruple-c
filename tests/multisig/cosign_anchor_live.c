@@ -35,7 +35,7 @@ int main(int argc, char **argv)
         return 1;
     } else switch (status.anchor) {
     case XSL_COSIGN_ANCHOR_OK:
-        if (inspection.output_count != 1 || inspection.transaction.authorizations != 1 ||
+        if (!inspection.output_count || inspection.transaction.authorizations != 1 ||
             inspection.transaction.complete_authorizations != 0) return 1;
         printf("ok %" PRIu64 " ",inspection.checked_tip.height);
         hex(inspection.checked_tip.hash);
@@ -43,10 +43,12 @@ int main(int argc, char **argv)
         hex(inspection.transaction.txid);
         putchar(' ');
         hex(inspection.transaction.digest);
-        printf(" %" PRIu64 " %zu %" PRIu64 " %u ",inspection.transaction.amounts.fee,
-            inspection.transaction.amounts.final_bytes,inspection.outputs[0].amount,
-            (unsigned)inspection.outputs[0].version);
-        hex(inspection.outputs[0].address);
+        printf(" %" PRIu64 " %zu", inspection.transaction.amounts.fee,
+            inspection.transaction.amounts.final_bytes);
+        for (size_t i = 0; i < inspection.output_count; ++i) {
+            printf(" %" PRIu64 " %u ", inspection.outputs[i].amount, (unsigned)inspection.outputs[i].version);
+            hex(inspection.outputs[i].address);
+        }
         putchar('\n');
         return 0;
     case XSL_COSIGN_ANCHOR_IMMATURE: puts("immature"); break;

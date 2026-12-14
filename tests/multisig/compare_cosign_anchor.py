@@ -11,7 +11,7 @@ from named_node_roundtrip import launched
 from sync_roundtrip import node, rpc, wallet
 
 
-def main(probe, rust, daemon, oracle, gtk=None):
+def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
     with tempfile.TemporaryDirectory(prefix="scruple-cosign-anchor-") as tmp:
         root = Path(tmp)
 
@@ -111,6 +111,26 @@ def main(probe, rust, daemon, oracle, gtk=None):
             assert payment["outpoint"]["height"] == 3
             check(payment, "ok")
             check(vault_reward, "ok", render=True)
+            values, return_summary, return_code = call(oracle, "live-return", data=json.dumps(vault_reward)).splitlines()
+            change, external, address = values.split()
+            snapshot = info()
+            assert call(probe, endpoint, cookie, return_code) == (
+                f"ok {snapshot['height']} {snapshot['tip_hash']} {return_summary}")
+            if saved_gtk:
+                for mode in ("match", "unrelated"):
+                    matching = mode == "match"
+                    path = data / f"cosign-{mode}.json"
+                    path.write_text(call(oracle, "live-wallet" if matching else "unrelated-wallet"))
+                    path.chmod(0o600)
+                    content, inode = path.read_bytes(), path.stat().st_ino
+                    captions = (f"Returns to selected vault: {change} grains; other outputs: {external} grains.",
+                                f"{address} (returns to selected saved vault)", "Approvals by input owner:") if matching else (
+                                "No input belongs to the selected vault.", address, "Requested outputs (no change inferred):")
+                    call(saved_gtk, path, endpoint, cookie, data, *captions, return_code, mode)
+                    assert path.read_bytes() == content and path.stat().st_ino == inode
+                after = info()
+                assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
+                print("Saved-vault review matched a Rust-generated rotated return; unrelated wallet stayed unclassified.")
             assert not rpc(port, token, "peers")
 
         cdir, rdir = root / "c", root / "rust"
