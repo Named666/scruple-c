@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "multisig_cosign_verify.h"
+#include "address.h"
 #include "sqi_verify_ref.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +33,7 @@ int main(void)
     while (getline(&line,&cap,stdin)>0) {
         const char *network = strtok(line," \n"), *id = strtok(NULL," \n"), *digest = strtok(NULL," \n");
         const char *wire = strtok(NULL," \n"), *code = strtok(NULL," \n");
-        CHECK(network && id && digest && wire && code && !strtok(NULL," \n"));
+        CHECK(network && id && digest && wire && code);
         XslCosignRequest *request;
         CHECK(xsl_cosign_decode(code,strlen(code),&request));
         XslNetwork expected = (XslNetwork)strtoul(network,NULL,10);
@@ -50,6 +51,17 @@ int main(void)
             XSL_COSIGN_REVIEW_OK);
         CHECK(matches(result.txid,XSL_HASH_SIZE,id) && matches(result.digest,XSL_HASH_SIZE,digest));
         CHECK(result.authorizations==2 && result.complete_authorizations<=2);
+        for (size_t i = 0; i < result.authorizations; ++i) {
+            const XslCosignApproval *row = &result.approvals[i];
+            char address[XSL_ADDRESS_TEXT_MAX], expected_row[XSL_ADDRESS_TEXT_MAX+16];
+            CHECK(xsl_address_format_legacy(row->version,row->address,address,sizeof address));
+            int n = snprintf(expected_row,sizeof expected_row,"%s,%u,%u",address,
+                (unsigned)row->valid,(unsigned)row->threshold);
+            CHECK(n > 0 && (size_t)n < sizeof expected_row);
+            const char *rust_row = strtok(NULL," \n");
+            CHECK(rust_row && !strcmp(rust_row,expected_row));
+        }
+        CHECK(!strtok(NULL," \n"));
         if (!strcmp(wire,"-")) CHECK(!out && !size && result.complete_authorizations<2);
         else {
             CHECK(out && matches(out,size,wire) && result.complete_authorizations==2);

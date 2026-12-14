@@ -54,6 +54,7 @@ def main(probe, rust, daemon, oracle, gtk=None):
                         phrases = (f"Transaction ID: {txid}", f"Signing digest: {digest}",
                                    f"Fee: {fee} grains", f"Estimated signed size: {size} bytes",
                                    "Complete authorizations: 0 of 1",
+                                   f"0 of {coin['utxo']['output']['addr_version']} approvals",
                                    f"{amount} grains to {call(oracle, 'live-recipient')}",
                                    f"height {before['height']}", before["tip_hash"],
                                    "Pending spends were not checked.")

@@ -67,6 +67,17 @@ static char *summary(const XslCosignInspection *r)
         }
         g_string_append_printf(text, "\n%zu. %" PRIu64 " grains to %s",i + 1,out->amount,address);
     }
+    g_string_append(text, "\n\nApprovals by input owner:");
+    for (size_t i = 0; i < r->transaction.authorizations; ++i) {
+        char address[XSL_ADDRESS_TEXT_MAX];
+        const XslCosignApproval *row = &r->transaction.approvals[i];
+        if (!xsl_address_format_bech32m(XSL_DEVNET,row->version,row->address,address,sizeof address)) {
+            g_string_free(text, TRUE);
+            return g_strdup("Could not format an input owner.");
+        }
+        g_string_append_printf(text,"\n%s: %u of %u approvals",address,
+            (unsigned)row->valid,(unsigned)row->threshold);
+    }
     g_string_append_printf(text, "\n\nChecked private devnet tip: height %" PRIu64 "\n", r->checked_tip.height);
     append_hash(text, r->checked_tip.hash);
     g_string_append(text, "\nInputs matched the active chain at that tip. Pending spends were not checked. "
