@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-enum { MAX_KEYS = 15, PK_LEN = XSL_SQISIGN_KEY_BYTES, SIG_LEN = XSL_SQISIGN_SIG_BYTES };
+enum { MAX_KEYS = XSL_MAX_MULTISIG_KEYS, PK_LEN = XSL_SQISIGN_KEY_BYTES, SIG_LEN = XSL_SQISIGN_SIG_BYTES };
 
 typedef struct {
     const uint8_t *data;

@@ -19,6 +19,23 @@ void xsl_address_hash_sqisign(const uint8_t *public_key, XslHash out)
     hash("scruple-addr-v1", public_key, XSL_SQISIGN_KEY_BYTES, out);
 }
 
+int xsl_address_hash_multisig(uint8_t threshold, size_t key_count, const uint8_t *keys, XslHash out)
+{
+    if (!keys || !out || !threshold || threshold > key_count || key_count > XSL_MAX_MULTISIG_KEYS)
+        return 0;
+    for (size_t i = 1; i < key_count; ++i) {
+        if (memcmp(keys + (i - 1) * XSL_SQISIGN_KEY_BYTES, keys + i * XSL_SQISIGN_KEY_BYTES,
+                   XSL_SQISIGN_KEY_BYTES) >= 0) return 0;
+    }
+    uint8_t body[2 + XSL_MAX_MULTISIG_KEYS * XSL_SQISIGN_KEY_BYTES];
+    body[0] = threshold;
+    body[1] = (uint8_t)key_count;
+    size_t n = key_count * XSL_SQISIGN_KEY_BYTES;
+    memcpy(body + 2, keys, n);
+    hash("scruple-addr-v2", body, n + 2, out);
+    return 1;
+}
+
 void xsl_wire_auth_hash(const XslWireAuth *auth, XslHash out)
 {
     if (auth->version == 1) {

@@ -8,6 +8,9 @@ typedef uint8_t XslHash[XSL_HASH_SIZE];
 typedef struct { XslHash txid, wtxid; } XslTxIds;
 typedef enum { XSL_MAINNET, XSL_TESTNET, XSL_DEVNET } XslNetwork;
 void xsl_address_hash_sqisign(const uint8_t *public_key, XslHash out);
+/* key_count consecutive 83-byte keys, strictly ordered and without
+ * duplicates. Checks shape/order only, not public key curves or ownership. */
+int xsl_address_hash_multisig(uint8_t threshold, size_t key_count, const uint8_t *keys, XslHash out);
 enum { XSL_GENESIS_SIZE = 126 };
 
 /* Off-chain authorization message for a specific old/replacement txid pair. */

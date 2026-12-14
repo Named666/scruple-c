@@ -19,7 +19,7 @@ typedef struct {
     uint64_t nonce;
 } XslHeader;
 
-enum { XSL_MAX_RBF_SHRINK_PROOFS = 4, XSL_MAX_TX_IO = 1024, XSL_SQISIGN_KEY_BYTES = 83, XSL_SQISIGN_SIG_BYTES = 176 };
+enum { XSL_MAX_MULTISIG_KEYS = 15, XSL_MAX_RBF_SHRINK_PROOFS = 4, XSL_MAX_TX_IO = 1024, XSL_SQISIGN_KEY_BYTES = 83, XSL_SQISIGN_SIG_BYTES = 176 };
 
 typedef struct {
     uint64_t height;

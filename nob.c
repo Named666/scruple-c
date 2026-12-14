@@ -157,12 +157,12 @@ int main(int argc, char **argv)
     }
     const char *sources[] = {
         "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/mempool.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c", "src/wallet_hd.c", "src/address.c", "src/wallet_entropy.c", "src/wallet_file.c", "src/wallet_quote.c", "src/wallet_rbf_quote.c",
-        "src/pool_work.c", "src/utxo_analytics.c", "src/miner_dominance.c", "vendor/blake3/blake3.c",
+        "src/pool_work.c", "src/utxo_analytics.c", "src/miner_dominance.c", "src/multisig_descriptor.c", "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
         "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/mempool.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o", "build/wallet_hd.o", "build/address.o", "build/wallet_entropy.o", "build/wallet_file.o", "build/wallet_quote.o", "build/wallet_rbf_quote.o",
-        "build/pool_work.o", "build/utxo_analytics.o", "build/miner_dominance.o", "build/blake3.o",
+        "build/pool_work.o", "build/utxo_analytics.o", "build/miner_dominance.o", "build/multisig_descriptor.o", "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
     for (size_t i = 0; i < sizeof sources / sizeof sources[0]; ++i) {
@@ -481,5 +481,12 @@ int main(int argc, char **argv)
     nob_cmd_append(&cmd, "tests/analytics/dominance.c", "build/libscruple.a", "-o", "build/miner-dominance-test");
     if (!nob_cmd_run(&cmd)) return 1;
     nob_cmd_append(&cmd, "build/miner-dominance-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, cc && *cc ? cc : "cc", "-std=c99", "-pedantic",
+                   "-Wall", "-Wextra", "-Werror", "-Isrc");
+    if (sanitize) nob_cmd_append(&cmd, "-fsanitize=address,undefined");
+    nob_cmd_append(&cmd, "tests/multisig/descriptor.c", "build/libscruple.a", "-o", "build/multisig-descriptor-test");
+    if (!nob_cmd_run(&cmd)) return 1;
+    nob_cmd_append(&cmd, "build/multisig-descriptor-test");
     return nob_cmd_run(&cmd) ? 0 : 1;
 }
