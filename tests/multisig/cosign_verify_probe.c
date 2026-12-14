@@ -36,6 +36,11 @@ int main(void)
         CHECK(network && id && digest && wire && code);
         XslCosignRequest *request;
         CHECK(xsl_cosign_decode(code,strlen(code),&request));
+        char *encoded = NULL;
+        size_t encoded_size;
+        CHECK(xsl_cosign_encode(request, &encoded, &encoded_size) &&
+              encoded_size == strlen(code) && !strcmp(code, encoded));
+        free(encoded);
         XslNetwork expected = (XslNetwork)strtoul(network,NULL,10);
         uint8_t marker, *out = &marker;
         size_t size = 19;

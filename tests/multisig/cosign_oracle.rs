@@ -51,6 +51,28 @@ fn live_vault(offset: u8) -> MultisigVault {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "encode-index-limit" {
+        let descriptors: Vec<_> = (0u16..=256).map(|i| {
+            let mut key = [42;83];
+            key[..2].copy_from_slice(&i.to_le_bytes());
+            MultisigDescriptor::new(1, vec![key]).unwrap()
+        }).collect();
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        let mut signatures = Vec::new();
+        for idx in [255usize,256] {
+            let d = &descriptors[idx];
+            let hash = d.addr_hash().unwrap();
+            inputs.push(input(idx as u64, Output::new_v2(hash, 990000)));
+            outputs.push(Output::new_v2(hash, 980000));
+            signatures.push(PartialSig { addr_hash_hex: hex::encode(hash), pubkey_hex: hex::encode(d.pubkeys[0]),
+                sig_hex: hex::encode([12;176]) });
+        }
+        outputs.sort_by_key(|o| o.addr_hash);
+        let tx = PartialTx { spent_inputs: inputs, outputs, signatures, multisig_descriptors: descriptors };
+        println!("{}", CosignRequestPayload::new(Network::Devnet, tx).unwrap().encode().unwrap());
+        return;
+    }
     if mode == "fee-flags" {
         let d = live_descriptor();
         let vault = d.addr_hash().unwrap();

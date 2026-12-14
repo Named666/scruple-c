@@ -48,3 +48,10 @@ if actual != expected:
     raise AssertionError([(i,a,b) for i,(a,b) in enumerate(zip(actual,expected)) if a != b])
 assert all(v == "invalid" for v in expected[len(valid):len(valid)+len(retag)])
 print(f"{len(cases)} Rust v0.0.7 partial transaction decode/size cases matched.")
+
+index_limit = run(oracle, "encode-index-limit")
+assert len(index_limit) == 1
+canonical = valid + index_limit
+assert run(probe, "--encode", lines=canonical) == canonical
+assert run(probe, "--encode", lines=retag) == ["invalid"] * len(retag)
+print(f"{len(canonical)} byte-exact Rust cosign encodes matched, including descriptor indices 255 and 256.")
