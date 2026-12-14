@@ -241,6 +241,9 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" python3 gui/test/native-vault-backup-file.py \
             build/gui-native/native-vault-backup-file-test upstream/target/release/examples/c_vault_backup_json_oracle \
             upstream/target/release/scruple build/gui-native/native-vault-backup-gtk-test
+          xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" python3 gui/test/native-vault-qr.py \
+            build/gui-native/native-vault-qr-gtk-test upstream/target/release/examples/c_multisig_final_oracle \
+            upstream/target/release/examples/c_multisig_chunks_oracle
           SCRUPLE_GUI_TEST_ANALYTICS=1 SCRUPLE_SWEEP_REVIEW_FIXTURE=1 xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh build/scruple-c-node --desktop
           SCRUPLE_GUI_TEST_ANALYTICS=0 SCRUPLE_SWEEP_REVIEW_FIXTURE=1 SCRUPLE_SELECTED_REVIEW_FIXTURE=1 xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" gui/test/native-smoke.sh upstream/target/release/scruple --desktop
       - name: Continuous full-memory mining (isolated testnet)
