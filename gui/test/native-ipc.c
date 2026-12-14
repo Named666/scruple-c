@@ -65,8 +65,16 @@ int main(int argc, char **argv)
         "{\"id\":\"a\",\"cmd\":\"scruple.readNode\",\"payload\":{\"method\":\"get_block\",\"params\":{\"height\":9007199254740992}}}"
     };
     for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) REQUIRE(!route(bad[i]));
+    REQUIRE(!route("{\"id\":\"vault1\",\"cmd\":\"scruple.deriveVault\",\"payload\":{\"network\":\"devnet\",\"threshold\":1,\"keys\":\"\",\"wallet\":\"secret\"}}"));
+    REQUIRE(!route("{\"id\":\"vault1\",\"cmd\":\"scruple.deriveVault\",\"payload\":{\"network\":\"invalid\",\"threshold\":1,\"keys\":\"\"}}"));
+    REQUIRE(!route("{\"id\":\"vault1\",\"cmd\":\"scruple.deriveVault\",\"payload\":{\"network\":\"devnet\",\"threshold\":1,\"keys\":\"\\u0000\"}}"));
+    REQUIRE(!route("{\"id\":\"vault1\",\"cmd\":\"scruple.deriveVault\",\"payload\":{\"network\":\"devnet\",\"threshold\":1,\"keys\":\"# comment with { braces\"}}"));
     ipc_process_queue();
     REQUIRE(!response[0]);
+    REQUIRE(route("{\"id\":\"vault1\",\"cmd\":\"scruple.deriveVault\",\"payload\":{\"network\":\"devnet\",\"threshold\":1,\"keys\":\"\"}}"));
+    ipc_process_queue();
+    REQUIRE(!strcmp(observed_id, "vault1"));
+    REQUIRE(!strcmp(response, "{\"ok\":false,\"error\":\"Add at least one 83-byte public key.\"}"));
 
     char value[65], params[128], hash[65];
     size_t len;

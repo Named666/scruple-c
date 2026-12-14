@@ -103,6 +103,8 @@ jobs:
           RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob pool-probe
           python3 tests/pool/compare.py build/pool-probe upstream/target/release/examples/c_pool_oracle
           cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --bin scruple
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/manual_probe.c build/libscruple.a -o build/multisig-manual-probe
+          python3 tests/multisig/manual_interop.py build/multisig-manual-probe upstream/target/release/scruple
           WALLET_LIBARGON2=1 ./nob wallet
           python3 tests/wallet_view/interop.py build/scruple-c-wallet upstream/target/release/scruple
           WALLET_LIBARGON2=1 ./nob wallet-write

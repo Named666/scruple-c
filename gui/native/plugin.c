@@ -1,6 +1,7 @@
 #include "plugin.h"
 #include "plug.h"
 #include "rpc_client.h"
+#include "multisig_manual.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -83,6 +84,69 @@ static int read_request(XslJsonView payload, Read *read)
     return empty_object(values[1]);
 }
 
+typedef struct {
+    XslNetwork network;
+    uint8_t threshold;
+    char keys[SCRUPLE_IPC_MESSAGE_CAP];
+} ManualVault;
+
+static int vault_request(XslJsonView payload, ManualVault *request)
+{
+    static const char *const fields[] = {"network", "threshold", "keys"};
+    XslJsonView values[3];
+    uint64_t threshold;
+    char network[8];
+    if (!exact_fields(payload, fields, values, 3) ||
+        !text(values[0], network, sizeof network) || !xsl_json_uint(values[1], &threshold) ||
+        !threshold || threshold > XSL_MAX_MULTISIG_KEYS ||
+        !text(values[2], request->keys, sizeof request->keys)) return 0;
+    /* The broker's object scanner does not understand braces in JSON strings.
+     * Accept only normalized public hex lines, never raw comments or notes. */
+    for (const unsigned char *p = (const unsigned char *)request->keys; *p; ++p)
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F') ||
+              (*p >= 'a' && *p <= 'f') || *p == '\n')) return 0;
+    if (!strcmp(network, "mainnet")) request->network = XSL_MAINNET;
+    else if (!strcmp(network, "testnet")) request->network = XSL_TESTNET;
+    else if (!strcmp(network, "devnet")) request->network = XSL_DEVNET;
+    else return 0;
+    request->threshold = (uint8_t)threshold;
+    return 1;
+}
+
+static bool derive_vault(XslJsonView payload, RespondCallback respond)
+{
+    ManualVault request;
+    if (!vault_request(payload, &request)) {
+        respond("{\"ok\":false,\"error\":\"Invalid vault derivation request.\"}");
+        return false;
+    }
+    XslMultisigIdentity identity;
+    XslMultisigManualStatus status = xsl_multisig_derive_manual(request.network, request.threshold,
+        request.keys, strlen(request.keys), &identity);
+    if (status != XSL_MULTISIG_MANUAL_OK) {
+        const char *message;
+        switch (status) {
+        case XSL_MULTISIG_MANUAL_EMPTY: message = "Add at least one 83-byte public key."; break;
+        case XSL_MULTISIG_MANUAL_TOO_MANY: message = "At most 15 public keys are supported."; break;
+        case XSL_MULTISIG_MANUAL_HEX: message = "Use one 166-character hex public key per line."; break;
+        case XSL_MULTISIG_MANUAL_POLICY: message = "Keys must be distinct and meet the threshold."; break;
+        case XSL_MULTISIG_MANUAL_CURVE: message = "A public key is not a valid SQIsign Level 1 curve."; break;
+        default: message = "Invalid vault derivation request."; break;
+        }
+        char reply[192];
+        (void)snprintf(reply, sizeof reply, "{\"ok\":false,\"error\":\"%s\"}", message);
+        respond(reply);
+        return false;
+    }
+    /* Both strings are emitted by the native formatter (Bech32m and digits). */
+    char reply[224];
+    (void)snprintf(reply, sizeof reply,
+        "{\"ok\":true,\"result\":{\"address\":\"%s\",\"code\":\"%s\"}}",
+        identity.address, identity.security_code);
+    respond(reply);
+    return true;
+}
+
 static int valid_id(const char *id)
 {
     if (!*id) return 0;
@@ -95,16 +159,21 @@ int scruple_gui_ipc_message(const char *message, char *canonical, size_t cap)
 {
     static const char *const fields[] = {"id", "cmd", "payload"};
     XslJsonView envelope, values[3];
-    char id[64], command[24];
+    char id[64], command[32];
     Read request = {0};
     size_t len = strlen(message);
     if (len >= SCRUPLE_IPC_MESSAGE_CAP ||
         !xsl_json_object((const unsigned char *)message, len, &envelope) ||
         !exact_fields(envelope, fields, values, 3) || !text(values[0], id, sizeof id) ||
-        !valid_id(id) || !text(values[1], command, sizeof command) || strcmp(command, "scruple.readNode") ||
-        !read_request(values[2], &request)) return 0;
-    int n = snprintf(canonical, cap, "{\"id\":\"%s\",\"cmd\":\"scruple.readNode\",\"payload\":%.*s}",
-                     id, (int)(values[2].end - values[2].start), values[2].start);
+        !valid_id(id) || !text(values[1], command, sizeof command)) return 0;
+    if (!strcmp(command, "scruple.readNode")) {
+        if (!read_request(values[2], &request)) return 0;
+    } else if (!strcmp(command, "scruple.deriveVault")) {
+        ManualVault vault;
+        if (!vault_request(values[2], &vault)) return 0;
+    } else return 0;
+    int n = snprintf(canonical, cap, "{\"id\":\"%s\",\"cmd\":\"%s\",\"payload\":%.*s}",
+                     id, command, (int)(values[2].end - values[2].start), values[2].start);
     return n > 0 && (size_t)n < cap;
 }
 
@@ -116,8 +185,13 @@ static bool invoke(const char *command, const char *payload, RespondCallback res
     Read read = {0};
     XslJsonView object;
     size_t len = payload ? strlen(payload) : 0;
-    if (!command || strcmp(command, "readNode") || !len || len >= SCRUPLE_IPC_MESSAGE_CAP ||
-        !xsl_json_object((const unsigned char *)payload, len, &object) || !read_request(object, &read)) {
+    if (!command || !len || len >= SCRUPLE_IPC_MESSAGE_CAP ||
+        !xsl_json_object((const unsigned char *)payload, len, &object)) {
+        respond(invalid);
+        return false;
+    }
+    if (!strcmp(command, "deriveVault")) return derive_vault(object, respond);
+    if (strcmp(command, "readNode") || !read_request(object, &read)) {
         respond(invalid);
         return false;
     }

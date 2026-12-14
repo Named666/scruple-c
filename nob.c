@@ -13,10 +13,7 @@ int main(int argc, char **argv)
     Nob_Cmd cmd = {0};
     const char *cc = getenv("CC");
     const char *task = argc > 1 ? argv[1] : "test";
-    if (argc == 2 && strcmp(task, "gui-native") == 0) {
-        nob_cmd_append(&cmd, "sh", "gui/native/build.sh");
-        return nob_cmd_run(&cmd) ? 0 : 1;
-    }
+    bool gui_native = strcmp(task, "gui-native") == 0;
     bool sanitize = strcmp(task, "sanitize") == 0;
     bool test = strcmp(task, "test") == 0 || sanitize;
     bool parity = strcmp(task, "parity-probe") == 0;
@@ -72,7 +69,7 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "%s needs RANDOMX_INCLUDE_DIR and RANDOMX_LIBRARY", task);
         return 2;
     }
-    if (argc > 2 || (!test && !parity && !proof && !pool_probe && !pool_json && !pool_ws && !pool_mine && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_quote && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
+    if (argc > 2 || (!gui_native && !test && !parity && !proof && !pool_probe && !pool_json && !pool_ws && !pool_mine && !miner && !headers && !bodies && !solo && !wallet && !wallet_cli && !rpc_client && !wallet_sqi && !wallet_quote && !wallet_hd && !wallet_bip39 && !address && !wallet_lock && !wallet_file && !wallet_entropy && !signature && !native_body && !mempool && !store && !serve && strcmp(task, "build") != 0)) {
         nob_log(NOB_ERROR, "usage: %s [build|gui-native|test|sanitize|parity-probe|proof-probe|pool-probe|pool-json-probe|pool-ws-probe|pool-mine|mine|header-probe|body-probe|rpc-client|wallet|wallet-write|wallet-crypto|wallet-sqi|wallet-quote-probe|wallet-hd|wallet-bip39|wallet-lock-test|wallet-file-test|wallet-entropy|address-probe|signature-probe|body-native-probe|mempool-probe|store-probe|sync|serve|node|node-page-probe]", argv[0]);
         return 2;
     }
@@ -157,12 +154,12 @@ int main(int argc, char **argv)
     }
     const char *sources[] = {
         "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/mempool.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c", "src/wallet_hd.c", "src/address.c", "src/wallet_entropy.c", "src/wallet_file.c", "src/wallet_quote.c", "src/wallet_rbf_quote.c",
-        "src/pool_work.c", "src/utxo_analytics.c", "src/miner_dominance.c", "src/multisig_descriptor.c", "src/multisig_public_pool.c", "vendor/blake3/blake3.c",
+        "src/pool_work.c", "src/utxo_analytics.c", "src/miner_dominance.c", "src/multisig_descriptor.c", "src/multisig_public_pool.c", "src/multisig_manual.c", "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
         "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/mempool.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o", "build/wallet_hd.o", "build/address.o", "build/wallet_entropy.o", "build/wallet_file.o", "build/wallet_quote.o", "build/wallet_rbf_quote.o",
-        "build/pool_work.o", "build/utxo_analytics.o", "build/miner_dominance.o", "build/multisig_descriptor.o", "build/multisig_public_pool.o", "build/blake3.o",
+        "build/pool_work.o", "build/utxo_analytics.o", "build/miner_dominance.o", "build/multisig_descriptor.o", "build/multisig_public_pool.o", "build/multisig_manual.o", "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };
     for (size_t i = 0; i < sizeof sources / sizeof sources[0]; ++i) {
@@ -181,6 +178,10 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof objects / sizeof objects[0]; ++i)
         nob_cmd_append(&cmd, objects[i]);
     if (!nob_cmd_run(&cmd)) return 1;
+    if (gui_native) {
+        nob_cmd_append(&cmd, "sh", "gui/native/build.sh");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     if (pool_ws || pool_mine) {
         const char *include = getenv("CURL_INCLUDE_DIR");
         const char *lib = getenv("CURL_LIBRARY");

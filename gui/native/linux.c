@@ -44,7 +44,7 @@ static const char *const basedom_scripts[] = {
     "index.js", "lifecycle.js", "navigation.js", "parser.js", "paths.js", "registry.js",
     "render.js", "router.js", "state.js", "store.js", "validation.js", NULL
 };
-static const char *const routes[] = {"/", "/overview", "/node", "/explorer", "/mempool", "/wallet", "/visualizer", NULL};
+static const char *const routes[] = {"/", "/overview", "/node", "/explorer", "/mempool", "/wallet", "/visualizer", "/multisig", NULL};
 
 static gboolean listed(const char *name, const char *const names[])
 {
