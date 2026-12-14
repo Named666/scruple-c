@@ -100,6 +100,25 @@ try {
   await cadence.waitFor();
   assert.equal(await cadence.locator('rect').count(), 1);
   assert.match(await cadence.locator('title').textContent(), /^Block #1: [0-9]+ seconds$/);
+  let analyticsReads = 0;
+  page.on('request', request => {
+    if (request.url() === address + '/api/node' &&
+        request.postDataJSON()?.method === 'utxo_analytics') ++analyticsReads;
+  });
+  await page.getByRole('button', { name: 'Show supply analytics' }).click();
+  if (backend === 'c') {
+    await page.getByRole('img', { name: 'Circulating supply concentration' }).waitFor();
+    await page.getByRole('heading', { name: 'On-chain address rich list (top 15)' }).waitFor();
+    await page.getByRole('cell', { name: 'xsl1:' + '1'.repeat(64) }).waitFor();
+    await page.getByRole('cell', { name: 'Solo Block' }).waitFor();
+    assert.equal(await page.locator('.supply-chart rect').count(), 1);
+    assert.match(await page.locator('.supply-chart title').textContent(), /100\.0%$/);
+  } else {
+    await page.getByRole('alert').filter({ hasText: 'Supply analytics unavailable' }).waitFor();
+    assert.equal(await page.locator('.supply-chart').count(), 0);
+  }
+  await page.getByRole('button', { name: 'Hide supply analytics' }).click();
+  assert.equal(await page.locator('.supply-chart').count(), 0);
   await page.getByRole('link', { name: 'Wallet' }).click();
   await page.getByRole('heading', { name: 'Wallet not available in this build' }).waitFor();
   await page.getByRole('button', { name: 'Light appearance' }).click();
@@ -111,10 +130,12 @@ try {
   await page.getByRole('link', { name: 'Explorer' }).click();
   await page.getByRole('heading', { name: 'Recent headers' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  assert.deepEqual(errors, [{
+  assert.ok(analyticsReads >= 1);
+  const expected404 = {
     text: 'Failed to load resource: the server responded with a status of 404 (Not Found)',
     url: address + '/api/node',
-  }]);
+  };
+  assert.deepEqual(errors, backend === 'rust' ? [expected404, expected404] : [expected404]);
   console.log(`Headless Chromium + isolated ${label} devnet: Overview, Peers, headers, block 0, indexed transaction drill-down, unknown transaction, Mempool, Visualizer, Wallet gate, theme, and 390px layout passed.`);
 } finally {
   await browser?.close();

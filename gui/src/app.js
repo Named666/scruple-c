@@ -2,6 +2,7 @@ import { createComponent, defineRoute, signal, startApp } from '../vendor/basedo
 import { readNode, hasNativeBridge } from './transport.js';
 import { requestForSearch } from './contract.js';
 import { difficultySnapshot, historyLimit, spacingSeconds } from './difficulty.js';
+import { supplyView } from './supply.js';
 
 const PAGES = [
   ['/', 'Overview', '01'], ['/node', 'Node & peers', '02'], ['/explorer', 'Explorer', '03'],
@@ -279,6 +280,126 @@ function cadenceChart(data) {
       ' seconds · dashed: 300-second target · bars capped at ' + cap + ' seconds'));
 }
 
+const grainsPerXsl = 100_000_000n;
+const holderLabels = {
+  'single-block': 'Solo Block', 'static-miner': 'Static Miner',
+  'miner-and-wallet': 'Miner + Tx', active: 'Active',
+};
+
+function displayXsl(grains) {
+  const fraction = (grains % grainsPerXsl).toString().padStart(8, '0').replace(/0+$/, '');
+  return number.format(grains / grainsPerXsl) + (fraction ? '.' + fraction : '') + ' XSL';
+}
+
+function percentTenths(grains, total) {
+  return total ? (grains * 1000n + total / 2n) / total : 0n;
+}
+
+function displayShare(grains, total) {
+  const p = percentTenths(grains, total);
+  return p / 10n + '.' + p % 10n + '%';
+}
+
+function supplyChart(view) {
+  if (!view.total) return notice('No UTXOs indexed yet.');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 10000 300');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Circulating supply concentration');
+  let cumulative = 0n, offset = 0n;
+  const labels = view.segments.map(segment => {
+    const style = 'supply-' + (segment.type === 'leader' ? segment.rank : segment.type);
+    const label = segment.type === 'leader' ? '#' + segment.rank + ' (' + segment.address.slice(0, 8) + '…)'
+      : segment.type === 'solo' ? '1-block solo (' + number.format(segment.count) + ')' : 'Other addresses';
+    cumulative += segment.grains;
+    const end = cumulative * 10000n / view.total;
+    const share = displayShare(segment.grains, view.total);
+    const bar = document.createElementNS(svg.namespaceURI, 'rect');
+    for (const [key, value] of Object.entries({ x: offset, y: 0, width: end - offset, height: 300, class: style })) {
+      bar.setAttribute(key, String(value));
+    }
+    const title = document.createElementNS(svg.namespaceURI, 'title');
+    title.textContent = label + ': ' + share;
+    bar.appendChild(title);
+    svg.appendChild(bar);
+    offset = end;
+    return h('li', {}, h('span', { class: 'supply-key ' + style, 'aria-hidden': 'true' }), label + ': ' + share);
+  });
+  return h('figure', { class: 'supply-chart' }, svg, h('figcaption', {}, h('ul', {}, ...labels)));
+}
+
+function supplyResults(view, height) {
+  return h('div', { class: 'stack' },
+    h('div', { class: 'metrics' },
+      metric('Circulating supply', displayXsl(view.total), 'Validated height ' + displayNumber(height)),
+      metric('Funded addresses', number.format(view.funded), 'Addresses with UTXOs'),
+      metric('Solo-block addresses', number.format(view.single), 'Exactly one coinbase UTXO')),
+    section('Supply concentration', supplyChart(view)),
+    section('On-chain address rich list (top 15)', table(
+      ['Rank', 'Address', 'Balance', 'Share', 'UTXOs', 'Pattern'],
+      view.rich.slice(0, 15).map((row, i) => [
+        textCell(i + 1), textCell(row.address, true), textCell(displayXsl(row.grains)),
+        textCell(displayShare(row.grains, view.total)), textCell(number.format(row.utxos)),
+        textCell(holderLabels[row.pattern]),
+      ]), 'No UTXOs indexed yet.')));
+}
+
+function supplyPanel() {
+  const [visible, setVisible] = signal(false);
+  const [status, setStatus] = signal({ message: '' });
+  let generation = 0, timer;
+  function clear() {
+    ++generation;
+    clearTimeout(timer);
+  }
+  async function read(id) {
+    try {
+      const result = await readNode('utxo_analytics');
+      if (id !== generation) return;
+      if (result?.state === 'ready') {
+        const info = await readNode('info');
+        if (id !== generation) return;
+        const view = supplyView(info, result);
+        setStatus(view ? { view, height: info.height } : { message: 'The snapshot no longer matches the active tip. Checking again…' });
+      } else {
+        const messages = {
+          deferred: 'Syncing blocks. Supply and the rich list will appear after initial block download.',
+          pending: 'Waiting for an active-tip analytics snapshot…',
+          unavailable: 'The local node could not complete the supply scan. Checking again…',
+        };
+        if (!Object.hasOwn(messages, result?.state)) throw new Error('Invalid supply analytics response.');
+        setStatus({ message: messages[result.state] });
+      }
+      timer = setTimeout(() => read(id), 3000);
+    } catch (error) {
+      if (id === generation) setStatus({ error: true, message: 'Supply analytics unavailable: ' + error.message });
+    }
+  }
+  function toggle() {
+    clear();
+    const open = !visible();
+    setVisible(open);
+    if (open) {
+      setStatus({ message: 'Requesting supply analytics…' });
+      read(generation);
+    }
+  }
+  return createComponent('section', {
+    attrs: { class: 'panel supply-panel' },
+    children: [
+      h('h2', {}, 'Supply and address distribution'),
+      h('button', { type: 'button', onclick: toggle }, () => visible() ? 'Hide supply analytics' : 'Show supply analytics'),
+      () => {
+        if (!visible()) return null;
+        const state = status();
+        return state.view ? supplyResults(state.view, state.height) : notice(state.message, state.error ? 'alert' : 'status');
+      },
+    ],
+    onUnmount: clear,
+  });
+}
+
 function visualizer(data) {
   return h('div', { class: 'stack' }, section('Network difficulty & implied hashrate',
     keyValues([
@@ -320,5 +441,5 @@ defineRoute({ path: '/mempool', component: () => layout('/mempool', 'Inspect pen
   readPanel(() => readNode('mempool'), mempoolPage)) });
 defineRoute({ path: '/wallet', component: () => layout('/wallet', 'Wallet operations require a native wallet backend.', wallet()) });
 defineRoute({ path: '/visualizer', component: () => layout('/visualizer', 'Read the node’s difficulty projection and recent active-chain history.',
-  readPanel(readDifficulty, visualizer)) });
+  h('div', { class: 'stack' }, readPanel(readDifficulty, visualizer), supplyPanel())) });
 startApp('#app');

@@ -6,7 +6,8 @@ enum { XSL_RPC_HEADER_READ_LIMIT = 61 };
 
 typedef enum {
     XSL_RPC_READ_INFO, XSL_RPC_READ_BLOCK_HEIGHT, XSL_RPC_READ_SEEN, XSL_RPC_READ_UTXOS, XSL_RPC_READ_TX,
-    XSL_RPC_READ_PEERS, XSL_RPC_READ_MEMPOOL, XSL_RPC_READ_HEADERS, XSL_RPC_READ_BLOCK_HASH, XSL_RPC_READ_HISTORY
+    XSL_RPC_READ_PEERS, XSL_RPC_READ_MEMPOOL, XSL_RPC_READ_HEADERS, XSL_RPC_READ_BLOCK_HASH, XSL_RPC_READ_HISTORY,
+    XSL_RPC_READ_UTXO_ANALYTICS
 } XslRpcReadMethod;
 
 typedef struct {
@@ -30,7 +31,7 @@ typedef enum {
  * READ_TX and READ_BLOCK_HASH take one 64-hex selector. Height selects an
  * active block for READ_BLOCK_HEIGHT, or gives the bounded READ_HEADERS count
  * (1..XSL_RPC_HEADER_READ_LIMIT) or read-only READ_HISTORY page size (1..21, offset 0).
- * History requires at least one address. PEERS/MEMPOOL take no arguments. */
+ * History requires at least one address. PEERS/MEMPOOL/UTXO_ANALYTICS take no arguments. */
 XslRpcCallResult xsl_rpc_client_read(const XslRpcClient *, XslRpcReadMethod, uint64_t height,
                                      const char *const hashes[], size_t count, XslRpcAnswer *);
 /* Deliver exact, already-signed hex once, only to an authenticated loopback
