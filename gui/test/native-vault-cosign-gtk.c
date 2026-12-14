@@ -1,0 +1,76 @@
+#include "vault_cosign_gtk.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(v) do { if (!(v)) { fprintf(stderr,"cosign-gtk:%d: %s\n",__LINE__,#v); return 1; } } while (0)
+
+static GtkWidget *find(GtkWidget *w, const char *name)
+{
+    if (!strcmp(gtk_widget_get_name(w),name)) return w;
+    if (!GTK_IS_CONTAINER(w)) return NULL;
+    GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+    GtkWidget *result = NULL;
+    for (GList *i = children; i && !result; i = i->next) result = find(i->data,name);
+    g_list_free(children);
+    return result;
+}
+
+static void finalized(gpointer data, GObject *dialog)
+{
+    (void)dialog;
+    *(gboolean *)data = TRUE;
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc >= 5 && gtk_init_check(NULL,NULL));
+    ScrupleDevnet node = {.pid=1}; /* The Python harness owns the isolated daemon. */
+    CHECK(g_strlcpy(node.endpoint,argv[1],sizeof node.endpoint) < sizeof node.endpoint);
+    CHECK(g_strlcpy(node.cookie,argv[2],sizeof node.cookie) < sizeof node.cookie);
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *open = scruple_gui_vault_cosign_button(&node);
+    gtk_container_add(GTK_CONTAINER(window),open);
+    gtk_widget_show_all(window);
+    gtk_button_clicked(GTK_BUTTON(open));
+
+    GtkWidget *dialog = NULL;
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *i = windows; i && !dialog; i = i->next)
+        if (GTK_IS_DIALOG(i->data) && gtk_widget_get_visible(i->data)) dialog = i->data;
+    g_list_free(windows);
+    CHECK(dialog);
+    GtkWidget *input = find(dialog,"cosign-code"), *review = find(dialog,"cosign-review"),
+              *summary = find(dialog,"cosign-summary");
+    CHECK(input && review && summary);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(input));
+    gtk_text_buffer_set_text(buffer,argv[3],-1);
+    gtk_button_clicked(GTK_BUTTON(review));
+    gint64 deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while (!gtk_widget_is_sensitive(review) && g_get_monotonic_time() < deadline) {
+        while (g_main_context_iteration(NULL,FALSE)) {}
+        g_usleep(5000);
+    }
+    CHECK(gtk_widget_is_sensitive(review));
+    const char *text = gtk_label_get_text(GTK_LABEL(summary));
+    if (argc == 5) CHECK(!strstr(text,"Transaction ID:") && !strstr(text,"Checked private devnet tip:"));
+    for (int i = 4; i < argc; ++i) CHECK(strstr(text,argv[i]));
+    gtk_text_buffer_set_text(buffer,"edited code",-1);
+    CHECK(!*gtk_label_get_text(GTK_LABEL(summary)));
+    /* Start another check and close before its UI callback can run. */
+    gtk_text_buffer_set_text(buffer,argv[3],-1);
+    gtk_button_clicked(GTK_BUTTON(review));
+    CHECK(!gtk_widget_is_sensitive(review));
+    gboolean released = FALSE;
+    g_object_weak_ref(G_OBJECT(dialog),finalized,&released);
+    gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
+    deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while (!released && g_get_monotonic_time() < deadline) {
+        while (g_main_context_iteration(NULL,FALSE)) {}
+        g_usleep(5000);
+    }
+    if (!released) g_object_weak_unref(G_OBJECT(dialog),finalized,&released);
+    CHECK(released);
+    gtk_widget_destroy(window);
+    return 0;
+}
