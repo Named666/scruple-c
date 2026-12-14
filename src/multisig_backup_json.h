@@ -1,6 +1,8 @@
 #ifndef XSL_MULTISIG_BACKUP_JSON_H
 #define XSL_MULTISIG_BACKUP_JSON_H
 #include "multisig_backup_check.h"
+#include "multisig_rotation.h"
+#include "json_view.h"
 
 /* Maximum backup file size in this preview. Covers normally serialized
  * v0.0.7 backups at the maximum active + reserve population. */
@@ -19,6 +21,19 @@ XslBackupCheck xsl_multisig_backup_preview(const unsigned char *json, size_t len
     XslNetwork expected, int (*cancelled)(void *), void *context,
     XslBackupPreview *out);
 
+
+enum { XSL_SAVED_VAULT_NAME_CAP = 129 };
+typedef struct {
+    char name[XSL_SAVED_VAULT_NAME_CAP];
+    XslBackupPreview policy;
+    XslMultisigCursors cursors;
+    XslMultisigReceive receive;
+} XslSavedVault;
+
+/* View a saved public record in an authenticated wallet. Computes the
+ * stored-cursor address, not fresh or unused balance. Validates shape and
+ * the public curves used by the displayed identities, without wallet writes. */
+int xsl_multisig_saved_vault_summary(XslJsonView, XslNetwork, XslSavedVault *);
 
 /* The persistable public record exposes only fields understood by the Rust
  * v0.0.7 wallet. Unknown backup metadata (including unknown vault/cosigner

@@ -1,6 +1,7 @@
 #include "multisig_backup_json.h"
 #include "base64url.h"
 #include "json_view.h"
+#include "sqisign.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -161,6 +162,48 @@ static int optional_u32(XslJsonView v, uint64_t *out)
     return !v.start || (xsl_json_uint(v, out) && *out <= UINT32_MAX);
 }
 
+typedef struct {
+    XslMultisigPublicPool pools[XSL_MAX_MULTISIG_KEYS];
+    XslMultisigPublicVault vault;
+    XslMultisigCursors cursors;
+    XslJsonView name;
+    XslHash id;
+} DecodedVault;
+
+static void release_pools(DecodedVault *d)
+{
+    for (size_t i = 0; i < XSL_MAX_MULTISIG_KEYS; ++i) {
+        free((void *)d->pools[i].active);
+        free((void *)d->pools[i].reserve);
+    }
+}
+
+/* On failure d may own a partial decode; callers always release it. */
+static XslBackupCheck decode_vault(XslJsonView value, DecodedVault *d,
+    int (*cancelled)(void *), void *context)
+{
+    XslJsonArray list;
+    XslJsonView f[8], member;
+    uint64_t threshold, account = 0, receive = 0, change = 1, unused;
+    if (!xsl_json_fields(value, vault_fields, f, 8) || !hex_field(f[0], d->id, sizeof d->id, 0) ||
+        !required_string(f[1]) || !xsl_json_uint(f[2], &threshold) || !threshold ||
+        threshold > XSL_MAX_MULTISIG_KEYS || !xsl_json_array(f[3], &list) ||
+        !xsl_json_uint(f[4], &unused) || !optional_u32(f[5], &account) ||
+        !optional_u32(f[6], &receive) || !optional_u32(f[7], &change)) return XSL_BACKUP_INVALID;
+    size_t count = 0;
+    int next;
+    while ((next = xsl_json_next(&list, &member)) > 0) {
+        if (cancelled && cancelled(context)) return XSL_BACKUP_CANCELLED;
+        if (count == XSL_MAX_MULTISIG_KEYS || !cosigner(member, &d->pools[count])) return XSL_BACKUP_INVALID;
+        ++count;
+    }
+    if (next < 0 || count < threshold) return XSL_BACKUP_INVALID;
+    d->vault = (XslMultisigPublicVault){(uint8_t)threshold, (uint32_t)account, count, d->pools};
+    d->cursors = (XslMultisigCursors){(uint32_t)receive, (uint32_t)change};
+    d->name = f[1];
+    return XSL_BACKUP_OK;
+}
+
 static XslBackupCheck verify(const unsigned char *json, size_t n,
     XslNetwork expected, int (*cancelled)(void *), void *context, XslBackupPreview *out,
     XslJsonView *verified_vault)
@@ -168,19 +211,12 @@ static XslBackupCheck verify(const unsigned char *json, size_t n,
     static const char *const cfg[] = {"format","network","vault","security_code","checksum_hex"};
     const char *net = expected == XSL_MAINNET ? "mainnet" :
                       expected == XSL_TESTNET ? "testnet" : expected == XSL_DEVNET ? "devnet" : NULL;
-    XslJsonView root, c[5], f[8];
-    XslJsonArray list;
-    XslHash id, checksum;
-    uint64_t threshold, account = 0, unused;
+    XslJsonView root, c[5];
+    XslHash checksum;
     if (!json || !out || !net || n > XSL_BACKUP_JSON_MAX) return XSL_BACKUP_INVALID;
     if (cancelled && cancelled(context)) return XSL_BACKUP_CANCELLED;
     if (!xsl_json_object(json, n, &root) || !xsl_json_fields(root, cfg, c, 5) ||
         !string_equals(c[0], "scruple-vault-config-v1", 0) || !string_equals(c[1], net, 1) ||
-        !xsl_json_fields(c[2], vault_fields, f, 8) || !hex_field(f[0], id, sizeof id, 0) ||
-        !required_string(f[1]) || !xsl_json_uint(f[2], &threshold) || !threshold ||
-        threshold > XSL_MAX_MULTISIG_KEYS || !xsl_json_array(f[3], &list) ||
-        !xsl_json_uint(f[4], &unused) || !optional_u32(f[5], &account) ||
-        !optional_u32(f[6], &unused) || !optional_u32(f[7], &unused) ||
         !hex_field(c[4], checksum, sizeof checksum, 1)) return XSL_BACKUP_INVALID;
     size_t code_len;
     char *code = decode(c[3], &code_len);
@@ -194,31 +230,21 @@ static XslBackupCheck verify(const unsigned char *json, size_t n,
     memcpy(trimmed_code, normalized.p, normalized.n);
     trimmed_code[normalized.n] = '\0';
     free(code);
-    XslBackupCheck result = XSL_BACKUP_INVALID;
-    XslMultisigPublicPool pools[XSL_MAX_MULTISIG_KEYS] = {{0}};
-    XslJsonView member;
-    size_t count = 0;
-    int next;
-    while ((next = xsl_json_next(&list, &member)) > 0) {
-        if (cancelled && cancelled(context)) { result = XSL_BACKUP_CANCELLED; goto done; }
-        if (count == XSL_MAX_MULTISIG_KEYS || !cosigner(member, &pools[count])) goto done;
-        ++count;
-    }
-    if (next < 0 || count < threshold) goto done;
-    XslBackupPreview preview = {.network = expected, .account = (uint32_t)account, .threshold = (uint8_t)threshold,
-        .cosigner_count = (uint8_t)count, .active_count = pools[0].active_count};
-    const XslMultisigPublicVault vault = {preview.threshold, preview.account, count, pools};
-    result = xsl_multisig_backup_check(expected, &vault, id, trimmed_code, checksum,
-                                      cancelled, context, &preview.identity);
+    DecodedVault decoded = {0};
+    XslBackupCheck result = decode_vault(c[2], &decoded, cancelled, context);
     if (result == XSL_BACKUP_OK) {
-        *out = preview;
-        if (verified_vault) *verified_vault = c[2];
+        const XslMultisigPublicVault *v = &decoded.vault;
+        XslBackupPreview preview = {.network = expected, .account = v->account,
+            .threshold = v->threshold, .cosigner_count = (uint8_t)v->count,
+            .active_count = decoded.pools[0].active_count};
+        result = xsl_multisig_backup_check(expected, v, decoded.id, trimmed_code, checksum,
+                                          cancelled, context, &preview.identity);
+        if (result == XSL_BACKUP_OK) {
+            *out = preview;
+            if (verified_vault) *verified_vault = c[2];
+        }
     }
-done:
-    for (size_t i = 0; i < XSL_MAX_MULTISIG_KEYS; ++i) {
-        free((void *)pools[i].active);
-        free((void *)pools[i].reserve);
-    }
+    release_pools(&decoded);
     return result;
 }
 
@@ -226,6 +252,56 @@ XslBackupCheck xsl_multisig_backup_preview(const unsigned char *json, size_t n,
     XslNetwork expected, int (*cancelled)(void *), void *context, XslBackupPreview *out)
 {
     return verify(json, n, expected, cancelled, context, out, NULL);
+}
+
+static int selected_curves(const XslMultisigPublicVault *vault, uint32_t index)
+{
+    XslMultisigDescriptor desc;
+    if (!xsl_multisig_pool_descriptor(vault, index, &desc)) return 0;
+    for (size_t i = 0; i < desc.key_count; ++i)
+        if (!xsl_sqi_validate_public_curve(desc.keys[i])) return 0;
+    return 1;
+}
+
+static int public_name(XslJsonView v, char out[static XSL_SAVED_VAULT_NAME_CAP])
+{
+    size_t n;
+    char *text = decode(v, &n);
+    if (!text) return 0;
+    size_t size = n < XSL_SAVED_VAULT_NAME_CAP ? n : XSL_SAVED_VAULT_NAME_CAP - 1;
+    while (size && size < n && ((unsigned char)text[size] & 0xc0u) == 0x80u) --size;
+    for (size_t i = 0; i < size; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        out[i] = (c < 32 || c == 127) ? ' ' : text[i];
+    }
+    out[size] = 0;
+    free(text);
+    return 1;
+}
+
+int xsl_multisig_saved_vault_summary(XslJsonView vault, XslNetwork network, XslSavedVault *out)
+{
+    if (!out) return 0;
+    DecodedVault d = {0};
+    int ok = decode_vault(vault, &d, NULL, NULL) == XSL_BACKUP_OK;
+    if (ok) {
+        XslHash unused;
+        XslMultisigDescriptor base;
+        XslSavedVault result = {.cursors = d.cursors,
+            .policy = {.network = network, .account = d.vault.account,
+                       .threshold = d.vault.threshold, .cosigner_count = (uint8_t)d.vault.count,
+                       .active_count = d.pools[0].active_count}};
+        ok = xsl_multisig_pool_checksum(network, &d.vault, d.id, unused) &&
+             xsl_multisig_pool_descriptor(&d.vault, 0, &base) &&
+             xsl_multisig_identity(network, &base, &result.policy.identity) &&
+             xsl_multisig_saved_receive(network, &d.vault, d.cursors, &result.receive) &&
+             selected_curves(&d.vault, 0) &&
+             (!result.receive.index || selected_curves(&d.vault, result.receive.index)) &&
+             public_name(d.name, result.name);
+        if (ok) *out = result;
+    }
+    release_pools(&d);
+    return ok;
 }
 
 struct XslBackupRecord {
