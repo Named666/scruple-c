@@ -1,0 +1,357 @@
+#define _POSIX_C_SOURCE 200809L
+#include "vault_pair_gtk.h"
+#include "multisig_chunks.h"
+#include "multisig_pair_session.h"
+#include "sqi_verify_ref.h"
+#include "wallet_crypto.h"
+#include "wallet_file.h"
+#include "wallet_multisig_pool.h"
+
+#include <openssl/rand.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { PREPARE = 1, VERIFY, DOWNGRADE, ENTRY_LIMIT = 4096 };
+
+typedef struct {
+    GtkWidget *dialog, *config, *name, *account, *threshold, *total, *pool, *password;
+    GtkWidget *input, *invitation, *result;
+    const char *path;
+    const XslWalletLock *lease;
+    struct stat revision;
+    gboolean destroyed, busy;
+    GCancellable *cancel;
+    XslMsQrAssembler *frames;
+    XslMultisigPairSession *session;
+    XslMultisigResponse *pending;
+    char *password_copy;
+    XslMultisigInvite invite;
+    XslWalletMultisigPoolStatus prepare_result;
+    XslMultisigPairStatus accept_result;
+    XslMultisigProofStatus proof;
+    gboolean allow_downgrade, final_verified;
+    XslMultisigFinal final;
+    XslMultisigFinalView view;
+} Pair;
+
+static int cancelled(void *data) { return g_cancellable_is_cancelled(data); }
+static const char *password(void *data) { return data; }
+
+static void wipe_password(Pair *p)
+{
+    if (p->password_copy) xsl_wallet_crypto_wipe(p->password_copy, strlen(p->password_copy));
+    g_clear_pointer(&p->password_copy, g_free);
+}
+
+static gboolean current(const Pair *p)
+{
+    struct stat seen;
+    return xsl_wallet_lock_matches(p->lease, p->path) && !lstat(p->path, &seen) &&
+        S_ISREG(seen.st_mode) && xsl_wallet_file_identity_equal(&p->revision, &seen);
+}
+
+static void status(Pair *p, const char *text)
+{
+    gtk_label_set_text(GTK_LABEL(p->result), text);
+}
+
+static void set_action(Pair *p, gint action, gboolean enabled)
+{
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(p->dialog), action, enabled);
+}
+
+static int fresh(uint8_t session[static 8])
+{
+    static const uint8_t zero[8] = {0};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (RAND_bytes(session, 8) != 1) return 0;
+        if (memcmp(zero, session, 8)) return 1;
+    }
+    return 0;
+}
+
+static void work(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    Pair *p = data;
+    if (!p->session) {
+        uint8_t *keys = NULL;
+        p->prepare_result = xsl_wallet_multisig_pool_leased(p->path, password, p->password_copy,
+            p->lease, &p->revision, p->invite.account, p->invite.pool_size, cancelled, NULL, cancel, &keys);
+        wipe_password(p);
+        if (p->prepare_result == XSL_WALLET_MS_POOL_OK) {
+            XslMultisigPublicPool local = {keys, NULL, p->invite.pool_size, 0};
+            memcpy(p->invite.public_key, keys, sizeof p->invite.public_key);
+            p->session = xsl_multisig_pair_new(&p->invite, &local, cancelled, cancel);
+        }
+        free(keys);
+    } else {
+        p->accept_result = xsl_multisig_pair_accept(p->session, 0, p->pending, p->allow_downgrade,
+            xsl_verify_signature_reference, NULL, cancelled, cancel, &p->proof);
+        if (p->accept_result == XSL_MS_PAIR_OK && !xsl_multisig_pair_pending(p->session))
+            p->final_verified = xsl_multisig_pair_final(p->session, 1, &p->final) &&
+                xsl_multisig_final_inspect(&p->final, XSL_DEVNET, p->invite.session, p->invite.public_key,
+                    cancelled, cancel, &p->view) == XSL_MS_FINAL_OK && p->view.known_key_index >= 0;
+    }
+    g_task_return_boolean(task, TRUE);
+}
+
+static const char *rejection(const Pair *p)
+{
+    if (p->accept_result == XSL_MS_PAIR_POOL) return "The response has the wrong number of address keys.";
+    if (p->accept_result == XSL_MS_PAIR_COLLISION) return "This device duplicates an existing vault key.";
+    if (p->accept_result == XSL_MS_PAIR_PROOF && p->proof == XSL_MS_POP_WRONG_NETWORK)
+        return "This response is for a different network.";
+    if (p->accept_result == XSL_MS_PAIR_PROOF && p->proof == XSL_MS_POP_WRONG_SESSION)
+        return "This response belongs to a different pairing session.";
+    return "Could not verify the cosigner response. No slot was changed.";
+}
+
+static void show_session(Pair *p)
+{
+    size_t remaining = xsl_multisig_pair_pending(p->session), count;
+    if (remaining) {
+        XslMultisigInvite i;
+        char code[XSL_MS_INVITE_TEXT];
+        if (!xsl_multisig_pair_invite(p->session, &i) ||
+            !xsl_multisig_invite_encode(&i, code, sizeof code, &count)) {
+            status(p, "Could not prepare an invitation.");
+            return;
+        }
+        gtk_label_set_text(GTK_LABEL(p->invitation), code);
+        gchar *detail = g_strdup_printf("%zu cosigner response(s) still needed. Share the public invitation with your intended cosigner only.", remaining);
+        status(p, detail);
+        g_free(detail);
+        gtk_widget_set_sensitive(p->input, TRUE);
+        set_action(p, VERIFY, TRUE);
+        return;
+    }
+    gtk_label_set_text(GTK_LABEL(p->invitation), "");
+    if (!p->final_verified) {
+        status(p, "Could not assemble the verified final vault.");
+        return;
+    }
+    gchar *detail = g_strdup_printf(
+        "Verified devnet setup: %u of %u cosigners, %u active address(es)\n%s\nSecurity code: %s\n"
+        "Compare these with your cosigners independently. Nothing was saved to the wallet.",
+        (unsigned)p->final.threshold, (unsigned)p->final.count, (unsigned)p->final.pools[0].active_count,
+        p->view.identity.address, p->view.identity.security_code);
+    status(p, detail);
+    g_free(detail);
+}
+
+static void complete(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    Pair *p = data;
+    gboolean ok = g_task_propagate_boolean(G_TASK(result), NULL);
+    g_clear_object(&p->cancel);
+    p->busy = FALSE;
+    if (p->destroyed) return;
+    if (!ok || !current(p)) {
+        status(p, "The selected wallet changed or its lock was lost. Close and reopen setup.");
+        return;
+    }
+    if (!p->session) {
+        status(p, p->prepare_result == XSL_WALLET_MS_POOL_AUTH ? "The passphrase did not unlock the wallet." :
+            "Could not prepare the local public keys. Verify the selected encrypted wallet.");
+        gtk_widget_set_sensitive(p->config, TRUE);
+        set_action(p, PREPARE, TRUE);
+    } else if (p->pending && p->accept_result == XSL_MS_PAIR_DOWNGRADE) {
+        status(p, "This verified response supplies only one address. Continue with one address for the entire vault, or paste a different response.");
+        gtk_widget_set_sensitive(p->input, TRUE);
+        set_action(p, VERIFY, TRUE);
+        set_action(p, DOWNGRADE, TRUE);
+        return;
+    } else if (p->pending && p->accept_result != XSL_MS_PAIR_OK) {
+        status(p, rejection(p));
+        gtk_widget_set_sensitive(p->input, TRUE);
+        set_action(p, VERIFY, TRUE);
+    } else show_session(p);
+    xsl_multisig_response_free(p->pending);
+    p->pending = NULL;
+}
+
+static void launch(Pair *p)
+{
+    p->busy = TRUE;
+    p->cancel = g_cancellable_new();
+    gtk_widget_set_sensitive(p->config, FALSE);
+    gtk_widget_set_sensitive(p->input, FALSE);
+    set_action(p, PREPARE, FALSE);
+    set_action(p, VERIFY, FALSE);
+    set_action(p, DOWNGRADE, FALSE);
+    status(p, p->session ? "Verifying the cosigner…" : "Preparing public keys. You can close to cancel.");
+    GTask *task = g_task_new(NULL, p->cancel, complete, p);
+    g_task_set_task_data(task, p, NULL);
+    g_task_run_in_thread(task, work);
+    g_object_unref(task);
+}
+
+static void prepare(Pair *p)
+{
+    const char *name = gtk_entry_get_text(GTK_ENTRY(p->name)), *pass = gtk_entry_get_text(GTK_ENTRY(p->password));
+    const size_t n = strlen(name);
+    XslMultisigInvite i = {.network=XSL_DEVNET, .role=0, .label="Desktop PC"};
+    i.threshold = (uint8_t)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(p->threshold));
+    i.total_keys = (uint8_t)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(p->total));
+    i.pool_size = (uint16_t)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(p->pool));
+    i.account = (uint32_t)gtk_spin_button_get_value(GTK_SPIN_BUTTON(p->account));
+    if (!n || n > XSL_MS_INVITE_LABEL || !*pass || i.threshold > i.total_keys || !fresh(i.session)) {
+        status(p, "Enter a vault name of up to 32 UTF-8 bytes, a valid threshold and the wallet passphrase.");
+        return;
+    }
+    memcpy(i.name, name, n+1);
+    size_t written;
+    if (!xsl_multisig_invite_encode(&i, NULL, 0, &written)) {
+        status(p, "The vault name contains a character that the invitation does not support.");
+        return;
+    }
+    p->invite = i;
+    p->password_copy = g_strdup(pass);
+    gtk_entry_set_text(GTK_ENTRY(p->password), "");
+    launch(p);
+}
+
+static void paste(Pair *p)
+{
+    xsl_multisig_response_free(p->pending);
+    p->pending = NULL;
+    set_action(p, DOWNGRADE, FALSE);
+    if (gtk_entry_get_text_length(GTK_ENTRY(p->input)) >= ENTRY_LIMIT) {
+        status(p, "Use the animated frames for a response this long.");
+        return;
+    }
+    gchar *input = g_strdup(gtk_entry_get_text(GTK_ENTRY(p->input)));
+    g_strstrip(input);
+    gtk_entry_set_text(GTK_ENTRY(p->input), "");
+    XslMsQrProgress progress = {0};
+    if (!g_ascii_strncasecmp(input, "xslms1:r:", 9)) {
+        (void)xsl_multisig_response_decode(input, strlen(input), &p->pending);
+        xsl_msqr_assembler_reset(p->frames);
+    } else {
+        const XslMsQrChunkStatus result = xsl_msqr_assembler_feed(p->frames, input, strlen(input), &progress);
+        if (result == XSL_MSQR_CHUNK_OK && !progress.completed) {
+            gchar *detail = g_strdup_printf("Received %zu of %zu frames.", progress.received, progress.total);
+            status(p, detail);
+            g_free(detail);
+            g_free(input);
+            return;
+        }
+        if (result == XSL_MSQR_CHUNK_OK)
+            (void)xsl_multisig_response_decode(progress.completed, progress.length, &p->pending);
+        free(progress.completed);
+    }
+    g_free(input);
+    if (!p->pending) {
+        status(p, "Paste a valid pairing response or its animated QR frames.");
+        return;
+    }
+    p->allow_downgrade = FALSE;
+    launch(p);
+}
+
+static void destroyed(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    Pair *p = data;
+    p->destroyed = TRUE;
+    if (p->cancel) g_cancellable_cancel(p->cancel);
+}
+
+static void invalidate_downgrade(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    Pair *p = data;
+    if (!p->busy && p->pending) {
+        xsl_multisig_response_free(p->pending);
+        p->pending = NULL;
+        set_action(p, DOWNGRADE, FALSE);
+        status(p, "Verify the newly entered response before continuing.");
+    }
+}
+
+static GtkWidget *number(GtkWidget *box, const char *label, double low, double high, double def)
+{
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *spin = gtk_spin_button_new_with_range(low, high, 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), def);
+    gtk_box_pack_start(GTK_BOX(row), gtk_label_new(label), FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(row), spin, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
+    return spin;
+}
+
+void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
+    const XslWalletLock *lease, const struct stat *revision)
+{
+    Pair p = {.path=path,.lease=lease,.revision=*revision,.frames=xsl_msqr_assembler_new()};
+    if (!p.frames || !current(&p)) { xsl_msqr_assembler_free(p.frames); return; }
+    p.dialog = gtk_dialog_new_with_buttons("Set up offline devnet vault", parent,
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        "_Close", GTK_RESPONSE_CLOSE, "_Prepare invitation", PREPARE,
+        "_Verify response", VERIFY, "Use one address for the _entire vault", DOWNGRADE, NULL);
+    g_object_ref_sink(p.dialog);
+    g_signal_connect(p.dialog, "destroy", G_CALLBACK(destroyed), &p);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(p.dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    gtk_box_set_spacing(GTK_BOX(box), 8);
+    p.config = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_box_pack_start(GTK_BOX(box), p.config, FALSE, FALSE, 0);
+    p.name = gtk_entry_new();
+    gtk_widget_set_name(p.name, "pair-vault-name");
+    gtk_entry_set_max_length(GTK_ENTRY(p.name), XSL_MS_INVITE_LABEL);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(p.name), "Vault name");
+    gtk_box_pack_start(GTK_BOX(p.config), p.name, FALSE, FALSE, 0);
+    p.account = number(p.config, "Multisig account", 0, UINT32_MAX, 0);
+    p.threshold = number(p.config, "Required signatures", 1, XSL_MAX_MULTISIG_KEYS, 2);
+    p.total = number(p.config, "Total cosigners, including this desktop", 2, XSL_MAX_MULTISIG_KEYS, 2);
+    p.pool = number(p.config, "Address keys per cosigner", 1, XSL_VAULT_MAX_POOL, 1);
+    gtk_widget_set_name(p.pool, "pair-vault-pool");
+    p.password = gtk_entry_new();
+    gtk_widget_set_name(p.password, "pair-vault-password");
+    gtk_entry_set_visibility(GTK_ENTRY(p.password), FALSE);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(p.password), "Passphrase for the selected encrypted wallet");
+    gtk_box_pack_start(GTK_BOX(p.config), p.password, FALSE, FALSE, 0);
+    p.invitation = gtk_label_new("");
+    gtk_widget_set_name(p.invitation, "pair-vault-invite");
+    gtk_label_set_max_width_chars(GTK_LABEL(p.invitation), 62);
+    gtk_label_set_line_wrap(GTK_LABEL(p.invitation), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(p.invitation), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), p.invitation, FALSE, FALSE, 0);
+    p.input = gtk_entry_new();
+    gtk_widget_set_name(p.input, "pair-vault-code");
+    gtk_entry_set_max_length(GTK_ENTRY(p.input), ENTRY_LIMIT);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(p.input), "Paste a pairing response or one animated QR frame");
+    gtk_box_pack_start(GTK_BOX(box), p.input, FALSE, FALSE, 0);
+    g_signal_connect(p.input, "changed", G_CALLBACK(invalidate_downgrade), &p);
+    p.result = gtk_label_new("Private devnet only. This previews an offline setup; it does not save a vault or move funds.");
+    gtk_widget_set_name(p.result, "pair-vault-result");
+    gtk_label_set_max_width_chars(GTK_LABEL(p.result), 62);
+    gtk_label_set_line_wrap(GTK_LABEL(p.result), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(p.result), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), p.result, FALSE, FALSE, 0);
+    gtk_widget_set_sensitive(p.input, FALSE);
+    set_action(&p, VERIFY, FALSE);
+    set_action(&p, DOWNGRADE, FALSE);
+    gtk_widget_show_all(p.dialog);
+    while (!p.destroyed) {
+        const gint response = gtk_dialog_run(GTK_DIALOG(p.dialog));
+        if (response != PREPARE && response != VERIFY && response != DOWNGRADE) break;
+        if (p.destroyed || p.busy) continue;
+        if (!current(&p)) { status(&p, "The selected wallet changed. Close and reopen setup."); continue; }
+        if (response == PREPARE && !p.session) prepare(&p);
+        if (response == VERIFY && p.session && xsl_multisig_pair_pending(p.session)) paste(&p);
+        if (response == DOWNGRADE && p.pending && p.accept_result == XSL_MS_PAIR_DOWNGRADE) {
+            p.allow_downgrade = TRUE;
+            launch(&p);
+        }
+    }
+    if (!p.destroyed) gtk_widget_destroy(p.dialog);
+    while (p.busy) g_main_context_iteration(NULL, TRUE);
+    wipe_password(&p);
+    xsl_multisig_response_free(p.pending);
+    xsl_multisig_pair_free(p.session);
+    xsl_msqr_assembler_free(p.frames);
+    g_object_unref(p.dialog);
+}

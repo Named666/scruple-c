@@ -111,6 +111,11 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             tests/multisig/wallet_save_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-vault-save-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \
             tests/multisig/hd_pool_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-hd-pool-test"
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+            $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
+            $(pkg-config --cflags-only-other gtk+-3.0) \
+            gui/test/native-vault-pair-gtk.c gui/native/vault_pair_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
+            $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-pair-gtk-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \
             tests/multisig/wallet_vault_catalog_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-vault-catalog-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \
@@ -128,21 +133,21 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
-            gui/test/native-wallet-dialogs.c gui/native/wallet_gtk.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c \
+            gui/test/native-wallet-dialogs.c gui/native/wallet_gtk.c gui/native/vault_pair_gtk.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c \
             "$@" $(pkg-config --libs gtk+-3.0) -o "$stage/native-wallet-dialog-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
-            gui/test/native-vault-restore-gtk.c gui/native/wallet_gtk.c gui/native/vault_backup_file.c \
+            gui/test/native-vault-restore-gtk.c gui/native/wallet_gtk.c gui/native/vault_pair_gtk.c gui/native/vault_backup_file.c \
             gui/native/vault_backup_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
             $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-restore-gtk-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
-            gui/test/native-vault-receive-gtk.c gui/native/wallet_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
+            gui/test/native-vault-receive-gtk.c gui/native/wallet_gtk.c gui/native/vault_pair_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
             $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-receive-gtk-test"
     fi
-    set -- gui/native/wallet_gtk.c "$@"
+    set -- gui/native/wallet_gtk.c gui/native/vault_pair_gtk.c "$@"
 fi
 solo_define=
 if [ "${SCRUPLE_GUI_SOLO:-0}" = 1 ]; then
@@ -210,6 +215,6 @@ if [ -f "$stage/native-solo-dialog-test" ]; then
     mv "$stage/native-solo-dialog-test" "$out/"
 fi
 if [ -f "$stage/native-wallet-test" ]; then
-    mv "$stage/native-wallet-hd-pool-test" "$stage/native-wallet-test" "$stage/native-vault-restore-gtk-test" "$stage/native-wallet-vault-save-test" "$stage/native-wallet-vault-catalog-test" "$stage/native-wallet-vault-receive-test" "$stage/native-vault-receive-gtk-test" "$stage/native-wallet-dialog-test" "$stage/native-wallet-reviewed-test" "$stage/native-wallet-qr-test" "$out/"
+    mv "$stage/native-vault-pair-gtk-test" "$stage/native-wallet-hd-pool-test" "$stage/native-wallet-test" "$stage/native-vault-restore-gtk-test" "$stage/native-wallet-vault-save-test" "$stage/native-wallet-vault-catalog-test" "$stage/native-wallet-vault-receive-test" "$stage/native-vault-receive-gtk-test" "$stage/native-wallet-dialog-test" "$stage/native-wallet-reviewed-test" "$stage/native-wallet-qr-test" "$out/"
 fi
 printf 'Built %s/%s\n' "$out" "$binary"
