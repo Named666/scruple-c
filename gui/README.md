@@ -108,8 +108,12 @@ With the optional wallet toolbar and an open managed private devnet wallet,
 **Save restored vault…** presents a separate review before saving the public
 metadata. It does not prove control of any key or import private keys.
 **Saved vaults** lists that wallet’s stored receive addresses. It does not check
-whether an address is already used or advance its index. Never select a seed backup or
-private wallet file for this public backup workflow.
+whether an address is already used or advance its index. In that list, explicitly
+choose **Copy public backup JSON** or **Save public backup…** for a vault. The app
+rechecks the exact selected wallet revision and exports only its public configuration.
+Use a new filename in a folder you own; the Linux desktop does not overwrite an existing
+backup. The file contains public keys and labels, not spending keys or recovery words.
+Never select a seed backup or private wallet file for this public-backup workflow.
 
 ### Native wallet files (Linux)
 

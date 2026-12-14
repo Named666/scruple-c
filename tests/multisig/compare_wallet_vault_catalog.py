@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-c, oracle, rust = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
+c, oracle, rust, export_oracle = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
 with tempfile.TemporaryDirectory(prefix="scruple-vault-catalog-") as tmp:
     root = Path(tmp)
     rows = []
@@ -24,6 +24,13 @@ with tempfile.TemporaryDirectory(prefix="scruple-vault-catalog-") as tmp:
     path.chmod(0o600)
     before = path.read_bytes()
     info = path.stat()
-    subprocess.run([c, path, *addresses], check=True, timeout=30)
+    encoded = subprocess.check_output([c, path, *addresses], timeout=30)
+    decoded = json.loads(encoded)
+    expected = json.loads(subprocess.check_output([export_oracle, "2", "export"],
+                          input=json.dumps(rows[-1]).encode(), timeout=30))
+    assert decoded == expected
+    readback = subprocess.check_output([export_oracle, "2"], input=encoded, timeout=30)
+    assert readback.decode().split()[0] == addresses[1]
+    print("Saved vault catalog and selected public export matched Rust, with unchanged wallet.")
     assert path.read_bytes() == before
     assert path.stat().st_ino == info.st_ino
