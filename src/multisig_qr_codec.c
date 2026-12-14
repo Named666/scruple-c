@@ -78,3 +78,29 @@ int xsl_msqr_prefix(const char *text, uint8_t kind)
     }
     return 1;
 }
+
+/* Rust char::is_whitespace, limited to the exact UTF-8 forms it trims. */
+static size_t space(const unsigned char *p, size_t n)
+{
+    if (!n) return 0;
+    if (p[0] == 0x20 || (p[0] >= 0x09 && p[0] <= 0x0d)) return 1;
+    if (n >= 2 && p[0] == 0xc2 && (p[1] == 0x85 || p[1] == 0xa0)) return 2;
+    if (n < 3) return 0;
+    if (p[0] == 0xe1 && p[1] == 0x9a && p[2] == 0x80) return 3;
+    if (p[0] == 0xe2 && p[1] == 0x80 &&
+        ((p[2] >= 0x80 && p[2] <= 0x8a) || p[2] == 0xa8 || p[2] == 0xa9 || p[2] == 0xaf)) return 3;
+    if (p[0] == 0xe2 && p[1] == 0x81 && p[2] == 0x9f) return 3;
+    return p[0] == 0xe3 && p[1] == 0x80 && p[2] == 0x80 ? 3 : 0;
+}
+
+void xsl_msqr_trim(const char **p, size_t *n)
+{
+    size_t m;
+    while ((m=space((const unsigned char *)*p,*n)) != 0) { *p += m; *n -= m; }
+    while (*n) {
+        size_t start = *n-1;
+        while (start && *n-start < 3 && (((unsigned char)(*p)[start] & 0xc0) == 0x80)) --start;
+        if (space((const unsigned char *)*p + start,*n-start) != *n-start) break;
+        *n = start;
+    }
+}

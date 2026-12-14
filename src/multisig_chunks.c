@@ -89,32 +89,6 @@ void xsl_msqr_assembler_free(XslMsQrAssembler *q)
     free(q);
 }
 
-/* Rust char::is_whitespace, limited to the exact UTF-8 forms it trims. */
-static size_t space(const unsigned char *p, size_t n)
-{
-    if (!n) return 0;
-    if (p[0] == 0x20 || (p[0] >= 0x09 && p[0] <= 0x0d)) return 1;
-    if (n >= 2 && p[0] == 0xc2 && (p[1] == 0x85 || p[1] == 0xa0)) return 2;
-    if (n < 3) return 0;
-    if (p[0] == 0xe1 && p[1] == 0x9a && p[2] == 0x80) return 3;
-    if (p[0] == 0xe2 && p[1] == 0x80 &&
-        ((p[2] >= 0x80 && p[2] <= 0x8a) || p[2] == 0xa8 || p[2] == 0xa9 || p[2] == 0xaf)) return 3;
-    if (p[0] == 0xe2 && p[1] == 0x81 && p[2] == 0x9f) return 3;
-    return p[0] == 0xe3 && p[1] == 0x80 && p[2] == 0x80 ? 3 : 0;
-}
-
-static void trim(const char **p, size_t *n)
-{
-    size_t m;
-    while ((m=space((const unsigned char *)*p,*n)) != 0) { *p += m; *n -= m; }
-    while (*n) {
-        size_t start = *n-1;
-        while (start && *n-start < 3 && (((unsigned char)(*p)[start] & 0xc0) == 0x80)) --start;
-        if (space((const unsigned char *)*p + start,*n-start) != *n-start) break;
-        *n = start;
-    }
-}
-
 static int hex(unsigned char c)
 {
     if (c >= '0' && c <= '9') return c-'0';
@@ -141,7 +115,7 @@ XslMsQrChunkStatus xsl_msqr_assembler_feed(XslMsQrAssembler *q, const char *p, s
                                          XslMsQrProgress *out)
 {
     if (!q || !p || !out || n > RAW_FRAME_MAX) return XSL_MSQR_CHUNK_INVALID;
-    trim(&p,&n);
+    xsl_msqr_trim(&p,&n);
     if (n < 19 || !xsl_msqr_prefix(p,'c') || p[13]!=':') return XSL_MSQR_CHUNK_INVALID;
     uint8_t id[2];
     for (size_t i=0;i<2;++i) {
