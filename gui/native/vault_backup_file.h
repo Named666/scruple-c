@@ -13,4 +13,9 @@ typedef enum {
 ScrupleVaultFileResult scruple_vault_backup_file(const char *path, XslNetwork,
     int (*cancelled)(void *), void *context, XslBackupPreview *preview);
 
+/* Identical bounded read, returning an owned validated record suitable
+ * for a later explicit restore review. */
+ScrupleVaultFileResult scruple_vault_backup_record_file(const char *, XslNetwork,
+    int (*cancelled)(void *), void *context, XslBackupRecord **record);
+
 #endif

@@ -369,7 +369,12 @@ int main(int argc, char **argv)
         gtk_box_pack_start(GTK_BOX(content), mine, FALSE, FALSE, 6);
     }
 #endif
+#ifdef SCRUPLE_GUI_WALLET
+    GtkWidget *backup = scruple_gui_vault_backup_button_with_restore(GTK_WINDOW(window), managed,
+        scruple_gui_wallet_restore_vault);
+#else
     GtkWidget *backup = scruple_gui_vault_backup_button(GTK_WINDOW(window), managed);
+#endif
     gtk_widget_set_halign(backup, GTK_ALIGN_START);
     gtk_box_pack_start(GTK_BOX(content), backup, FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(content), GTK_WIDGET(app.view), TRUE, TRUE, 0);

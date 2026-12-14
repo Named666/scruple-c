@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-c, oracle, backup_oracle, rust = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
+c, oracle, backup_oracle, rust, *gtk = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
 with tempfile.TemporaryDirectory(prefix="scruple-synthetic-vault-save-") as root:
     keys = []
     env = {k: v for k, v in os.environ.items() if k != "SCRUPLE_PASSPHRASE"}
@@ -33,4 +33,19 @@ with tempfile.TemporaryDirectory(prefix="scruple-synthetic-vault-save-") as root
         if password:
             assert outer["encrypted"] and "wallet" not in outer and "multisig_vaults" not in outer
         assert subprocess.check_output([oracle, target], env=selected, timeout=30).strip() == address
+    if gtk:
+        password = "disposable-gtk-vault-passphrase"
+        selected = dict(env, SCRUPLE_PASSPHRASE=password)
+        target = Path(root) / "gtk-wallet.json"
+        backup_path = Path(root) / "backup.json"
+        backup_path.write_bytes(backup)
+        subprocess.run([rust, "wallet", "new", "--wallet", target, "--encrypt"],
+                       env=selected, capture_output=True, check=True, timeout=30)
+        original = subprocess.check_output([rust, "wallet", "pubkey", "--wallet", target],
+                                           env=selected, timeout=30)
+        subprocess.run([gtk[0], target, password, backup_path, address.decode(), root],
+                       env=env, check=True, timeout=55)
+        assert subprocess.check_output([oracle, target], env=selected, timeout=30).strip() == address
+        assert subprocess.check_output([rust, "wallet", "pubkey", "--wallet", target],
+                                       env=selected, timeout=30) == original
 print("Rust reopened both C-restored disposable wallets with the exact vault; wrong passphrase, missing lease, stale revision and no-op checked.")

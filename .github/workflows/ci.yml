@@ -194,8 +194,10 @@ jobs:
           export SCRUPLE_GUI_TEST_RESCAN=1
           export SCRUPLE_GUI_TEST_MINER="$PWD/upstream/target/release/scruple"
           python3 gui/test/native-wallet-interop.py build/gui-native/native-wallet-test upstream/target/release/scruple
-          python3 tests/multisig/compare_wallet_save.py build/gui-native/native-wallet-vault-save-test \
-            upstream/target/release/examples/c_vault_wallet_save_oracle upstream/target/release/examples/c_vault_backup_json_oracle upstream/target/release/scruple
+          xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" python3 tests/multisig/compare_wallet_save.py \
+            build/gui-native/native-wallet-vault-save-test upstream/target/release/examples/c_vault_wallet_save_oracle \
+            upstream/target/release/examples/c_vault_backup_json_oracle upstream/target/release/scruple \
+            build/gui-native/native-vault-restore-gtk-test
           python3 gui/test/native-wallet-snapshot.py build/gui-native/native-wallet-test
           python3 gui/test/native-wallet-qr.py build/gui-native/native-wallet-qr-test upstream/target/release/examples/c_wallet_qr_oracle
           scratch=$(mktemp -d)
