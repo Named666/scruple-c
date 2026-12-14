@@ -1,9 +1,9 @@
-use scruple::crypto::{format_address, format_address_bech32m, generate_keypair_from_seed};
+use scruple::crypto::{derive_multisig_pubkey, format_address, format_address_bech32m, generate_keypair_from_seed};
 use scruple::multisig_qr::CosignerRole;
 use scruple::multisig_qr::{base64url_encode, compute_integrity_tag, encode_chunked_qr, network_to_wire, CosignRequestPayload, MultisigQrMessage};
 use scruple::params::Network;
 use scruple::types::{OutPoint, Output, Utxo};
-use scruple::wallet::{MultisigVault, MultisigDescriptor, PartialInput, PartialSig, PartialTx};
+use scruple::wallet::{Wallet, MultisigVault, MultisigDescriptor, PartialInput, PartialSig, PartialTx};
 use std::io::{self, BufRead};
 
 fn input(height: u64, output: Output) -> PartialInput {
@@ -38,12 +38,15 @@ fn sample(case: usize) -> PartialTx {
 }
 
 fn live_descriptor() -> MultisigDescriptor {
-    MultisigDescriptor::new(2, (1..=3).map(|i| generate_keypair_from_seed([i;32]).0).collect()).unwrap()
+    live_vault(0).descriptor_at(2).unwrap()
 }
 
 fn live_vault(offset: u8) -> MultisigVault {
     let keys = (1..=3).map(|i| {
-        let pool = (0..=2).map(|slot| generate_keypair_from_seed([offset + i + slot * 10;32]).0).collect();
+        let pool = (0..=2).map(|slot| {
+            if i == 1 && offset == 0 { derive_multisig_pubkey(&[7;64], 0, slot as u32) }
+            else { generate_keypair_from_seed([offset + i + slot * 10;32]).0 }
+        }).collect();
         (format!("Fixture {i}"), CosignerRole::Desktop, pool, None)
     }).collect();
     MultisigVault::new_with_pools("Disposable review fixture".into(), 2, 0, keys, 42).unwrap()
@@ -89,6 +92,14 @@ fn main() {
         println!("{}", format_address(2, &live_descriptor().addr_hash().unwrap()));
         return;
     }
+    if mode == "live-hd-wallet" || mode == "wrong-hd-wallet" {
+        let mut wallet = Wallet::default();
+        wallet.master_seed_hex = Some(hex::encode(if mode == "live-hd-wallet" { [7;64] } else { [8;64] }));
+        wallet.multisig_vaults.push(live_vault(0));
+        let path = std::env::args().nth(2).unwrap();
+        wallet.save_encrypted(std::path::Path::new(&path), "fixture").unwrap();
+        return;
+    }
     if mode == "live-wallet" || mode == "unrelated-wallet" {
         let vault = live_vault(if mode == "live-wallet" { 0 } else { 40 });
         println!("{}", serde_json::json!({"keys": [], "multisig_vaults": [vault]}));
@@ -105,10 +116,10 @@ fn main() {
         let external = amount / 20;
         let change = amount - external - fee;
         let returned = vault.addr_hash_at(1).unwrap();
-        assert_eq!(utxo.output.addr_hash, vault.addr_hash_at(0).unwrap());
+        assert_eq!(utxo.output.addr_hash, vault.addr_hash_at(2).unwrap());
         let tx = PartialTx { spent_inputs: vec![PartialInput { outpoint, utxo }],
             outputs: vec![Output::new_v1([44;32], external), Output::new_v2(returned, change)],
-            signatures: vec![], multisig_descriptors: vec![vault.descriptor_at(0).unwrap()] };
+            signatures: vec![], multisig_descriptors: vec![vault.descriptor_at(2).unwrap()] };
         let vault_hashes = (0..vault.pool_size()).map(|i| vault.addr_hash_at(i).unwrap()).collect();
         let inspect = tx.format_inspection_summary(Network::Devnet, Some(&vault_hashes)).unwrap();
         assert!(inspect.lines().any(|line| line.contains("HIGH FEE DETECTED") && line.contains("% of spend")));

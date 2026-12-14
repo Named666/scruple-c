@@ -2504,11 +2504,11 @@ static const char *selected_cosign_passphrase(void *context)
 }
 
 static XslWalletVaultPageStatus match_selected_vault(void *context,
-    const XslCosignInspection *review, GCancellable *cancel, XslSavedVaultOutputMatch *result)
+    const XslCosignInspection *review, GCancellable *cancel, XslWalletSavedVaultReview *result)
 {
     const SelectedCosignVault *selected = context;
     const WalletSession *session = selected->list->session;
-    return xsl_wallet_cosign_vault_match_leased(session->path, selected_cosign_passphrase,
+    return xsl_wallet_cosign_vault_review_leased(session->path, selected_cosign_passphrase,
         context, &session->lock, selected->id, &selected->revision, review,
         operation_cancelled, cancel, result);
 }

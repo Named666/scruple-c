@@ -25,12 +25,15 @@ static void finalized(gpointer data, GObject *dialog)
 /* Controlled presentation fixture. Real leased ownership is checked
  * separately with authenticated Rust-encrypted wallet fixtures. */
 static XslWalletVaultPageStatus fixture_match(void *context, const XslCosignInspection *r,
-    GCancellable *cancel, XslSavedVaultOutputMatch *out)
+    GCancellable *cancel, XslWalletSavedVaultReview *out)
 {
     if (g_cancellable_is_cancelled(cancel)) return XSL_VAULT_PAGE_CANCELLED;
-    if (strcmp(context, "fixture-selected")) return XSL_VAULT_PAGE_UNRELATED;
+    gboolean approved = !strcmp(context, "fixture-approved");
+    if (strcmp(context, "fixture-selected") && !approved) return XSL_VAULT_PAGE_UNRELATED;
     if (r->output_count != 1) return XSL_VAULT_PAGE_INVALID;
-    *out = (XslSavedVaultOutputMatch){.returns_to_vault={1}, .vault_total=r->outputs[0].amount};
+    *out = (XslWalletSavedVaultReview){.outputs={.returns_to_vault={1}, .vault_total=r->outputs[0].amount}};
+    if (approved)
+        out->owners[0] = (XslWalletHdOwnerApproval){.index=2,.hd_checked=1,.local_mask=1,.approved_local_mask=1};
     return XSL_VAULT_PAGE_OK;
 }
 
@@ -88,7 +91,7 @@ int main(int argc, char **argv)
     const char *text = gtk_label_get_text(GTK_LABEL(summary));
     if (argc == 5 && !mode) CHECK(!strstr(text,"Transaction ID:") && !strstr(text,"Checked private devnet tip:"));
     for (int i = 4; i < argc; ++i) CHECK(strstr(text,argv[i]));
-    if (mode && strcmp(mode,"fixture-selected"))
+    if (mode && !strcmp(mode,"fixture-unrelated"))
         CHECK(!strstr(text,"returns to selected saved vault"));
     gtk_text_buffer_set_text(buffer,"edited code",-1);
     CHECK(!*gtk_label_get_text(GTK_LABEL(summary)));
