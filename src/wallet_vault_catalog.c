@@ -1,9 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet_vault_catalog.h"
 #include "wallet_file.h"
+#include "wallet_payment_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int page(XslJsonView payload, XslNetwork network, XslWalletVaultPage *out)
 {
@@ -65,6 +67,16 @@ done:
 }
 
 
+static void hash_hex(const XslHash hash, char hex[static 65])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(XslHash); ++i) {
+        hex[2*i] = digits[hash[i] >> 4];
+        hex[2*i+1] = digits[hash[i] & 15u];
+    }
+    hex[64] = 0;
+}
+
 static XslWalletVaultPageStatus selected_vault(XslJsonView payload, const char *expected_id,
     int (*cancelled)(void *), void *context, XslJsonView *out)
 {
@@ -108,12 +120,7 @@ XslWalletVaultPageStatus xsl_wallet_vault_export_leased(const char *path,
     XslWalletVaultPageStatus result = XSL_VAULT_PAGE_STALE;
     if (!xsl_wallet_file_identity_equal(expected, &doc.identity)) goto done;
     char expected_id[2 * sizeof(XslHash) + 1];
-    static const char digits[] = "0123456789abcdef";
-    for (size_t i = 0; i < sizeof(XslHash); ++i) {
-        expected_id[2*i] = digits[id[i] >> 4];
-        expected_id[2*i+1] = digits[id[i] & 15u];
-    }
-    expected_id[sizeof expected_id - 1] = 0;
+    hash_hex(id, expected_id);
     XslJsonView vault;
     result = selected_vault(doc.payload, expected_id, cancelled, context, &vault);
     if (result != XSL_VAULT_PAGE_OK) goto done;
@@ -134,6 +141,131 @@ XslWalletVaultPageStatus xsl_wallet_vault_export_leased(const char *path,
         free(json);
     }
 done:
+    xsl_wallet_document_wipe(&doc);
+    return result;
+}
+
+
+static uint64_t monotonic_ms(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
+typedef struct {
+    const XslRpcPin *pin;
+    int (*cancelled)(void *);
+    void *context;
+    XslWalletVaultPageStatus status;
+    uint64_t deadline;
+} VaultSeen;
+
+static int query_seen(void *opaque, const XslHash *hashes, size_t count, unsigned char *seen)
+{
+    VaultSeen *s = opaque;
+    if (!count || count > XSL_VAULT_SEEN_BATCH) return 0;
+    if (s->cancelled && s->cancelled(s->context)) {
+        s->status = XSL_VAULT_PAGE_CANCELLED;
+        return 0;
+    }
+    const uint64_t now = monotonic_ms();
+    if (!now || now >= s->deadline) {
+        s->status = XSL_VAULT_PAGE_NODE;
+        return 0;
+    }
+    char encoded[XSL_VAULT_SEEN_BATCH][65];
+    const char *args[XSL_VAULT_SEEN_BATCH];
+    for (size_t i = 0; i < count; ++i) {
+        hash_hex(hashes[i], encoded[i]);
+        args[i] = encoded[i];
+    }
+    XslRpcAnswer response;
+    if (xsl_rpc_pinned_read(s->pin, XSL_RPC_READ_SEEN, 0, args, count, &response) != XSL_RPC_CALL_OK) {
+        s->status = XSL_VAULT_PAGE_NODE;
+        return 0;
+    }
+    memset(seen, 0, count);
+    XslJsonArray list;
+    XslJsonView row;
+    int next = -1;
+    size_t rows = 0;
+    if (xsl_json_array(response.result, &list))
+        while ((next = xsl_json_next(&list, &row)) > 0) {
+            char value[65];
+            size_t n;
+            if (++rows > count || !xsl_json_utf8(row, value, sizeof value, &n) || n != 64) break;
+            int known = 0, duplicate = 0;
+            for (size_t i = 0; i < count; ++i)
+                if (!memcmp(value, encoded[i], 64)) {
+                    known = 1;
+                    duplicate |= seen[i];
+                    seen[i] = 1;
+                }
+            if (!known || duplicate) break;
+        }
+    xsl_rpc_answer_free(&response);
+    if (next) s->status = XSL_VAULT_PAGE_NODE;
+    return next == 0;
+}
+
+XslWalletVaultPageStatus xsl_wallet_vault_receive_leased(const char *path,
+    XslWalletPassphrase passphrase, void *password_context, const XslWalletLock *lease,
+    const XslRpcClient *rpc, XslNetwork network, const XslHash id, const struct stat *expected,
+    int (*cancelled)(void *), void *context, XslWalletVaultReceive *out)
+{
+    if (!path || !out || !rpc || !id || !expected ||
+        (network != XSL_MAINNET && network != XSL_TESTNET && network != XSL_DEVNET))
+        return XSL_VAULT_PAGE_INVALID;
+    if (!xsl_wallet_lock_matches(lease, path)) return XSL_VAULT_PAGE_LOST_LEASE;
+    if (cancelled && cancelled(context)) return XSL_VAULT_PAGE_CANCELLED;
+    XslWalletDocument doc;
+    XslWalletViewResult loaded = xsl_wallet_document_load(path, 1, passphrase, password_context, &doc);
+    if (loaded != XSL_WALLET_VIEW_OK) return view_status(loaded);
+    XslWalletVaultPageStatus result = XSL_VAULT_PAGE_STALE;
+    XslRpcPin *node = NULL;
+    if (!xsl_wallet_file_identity_equal(expected, &doc.identity)) goto done;
+    char expected_id[65];
+    hash_hex(id, expected_id);
+    XslJsonView vault;
+    result = selected_vault(doc.payload, expected_id, cancelled, context, &vault);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    result = XSL_VAULT_PAGE_NODE;
+    XslWalletTip before, after;
+    XslRpcCallResult error;
+    if (xsl_rpc_pin(rpc, &node) != XSL_RPC_CALL_OK ||
+        xsl_wallet_read_tip(node, network, &before, &error) != XSL_PREVIEW_OK) goto done;
+    const uint64_t now = monotonic_ms();
+    if (!now) goto done;
+    VaultSeen seen = {node, cancelled, context, XSL_VAULT_PAGE_INVALID, now + 15000};
+    XslWalletVaultReceive reply = {.height = before.height};
+    if (!xsl_multisig_saved_vault_receive(vault, network, query_seen, &seen, &reply.address, &reply.legacy)) {
+        result = seen.status;
+        goto done;
+    }
+    /* Recheck a selected candidate against the current mempool before
+     * reporting it. A moving tip, eviction or later tx is not a reservation. */
+    if (!reply.legacy && !reply.address.exhausted) {
+        unsigned char flag;
+        if (!query_seen(&seen, (const XslHash *)&reply.address.identity.hash, 1, &flag)) {
+            result = seen.status;
+            goto done;
+        }
+        if (flag) { result = XSL_VAULT_PAGE_TIP_CHANGED; goto done; }
+    }
+    if (xsl_wallet_read_tip(node, network, &after, &error) != XSL_PREVIEW_OK) goto done;
+    if (before.height != after.height || memcmp(before.id, after.id, sizeof before.id)) {
+        result = XSL_VAULT_PAGE_TIP_CHANGED;
+        goto done;
+    }
+    if (cancelled && cancelled(context)) { result = XSL_VAULT_PAGE_CANCELLED; goto done; }
+    result = check_current(path, lease, &doc.identity);
+    if (result == XSL_VAULT_PAGE_OK) {
+        memcpy(reply.tip, before.id, sizeof reply.tip);
+        *out = reply;
+    }
+done:
+    xsl_rpc_unpin(node);
     xsl_wallet_document_wipe(&doc);
     return result;
 }

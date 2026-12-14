@@ -35,6 +35,12 @@ typedef struct {
  * the public curves used by the displayed identities, without wallet writes. */
 int xsl_multisig_saved_vault_summary(XslJsonView, XslNetwork, XslSavedVault *);
 
+/* Select a receive address using a snapshot lookup supplied by the caller.
+ * Validates canonical policy, stored ID and the selected public curves.
+ * A legacy or exhausted result is not evidence of unused status. */
+int xsl_multisig_saved_vault_receive(XslJsonView, XslNetwork,
+    XslMultisigSeenQuery, void *context, XslMultisigReceive *, int *legacy);
+
 /* Export exactly one saved public vault object (not a wallet document).
  * Only v0.0.7 public vault/cosigner fields are emitted, with derived network,
  * code and checksum. Validates full pool and reserve curves. On success

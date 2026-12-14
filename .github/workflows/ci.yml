@@ -205,6 +205,9 @@ jobs:
           python3 tests/multisig/compare_wallet_vault_catalog.py build/gui-native/native-wallet-vault-catalog-test \
             upstream/target/release/examples/c_saved_vault_oracle upstream/target/release/scruple \
             upstream/target/release/examples/c_vault_backup_json_oracle
+          xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" python3 tests/multisig/compare_wallet_vault_receive.py \
+            build/gui-native/native-wallet-vault-receive-test upstream/target/release/examples/c_vault_backup_json_oracle \
+            upstream/target/release/scruple build/scruple-c-node build/gui-native/native-vault-receive-gtk-test
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" python3 tests/multisig/compare_wallet_save.py \
             build/gui-native/native-wallet-vault-save-test upstream/target/release/examples/c_vault_wallet_save_oracle \
             upstream/target/release/examples/c_vault_backup_json_oracle upstream/target/release/scruple \

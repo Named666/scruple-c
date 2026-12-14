@@ -3,6 +3,7 @@
 #include "multisig_backup_json.h"
 #include "wallet_document.h"
 #include "wallet_lock.h"
+#include "rpc_client.h"
 
 enum { XSL_WALLET_VAULT_PAGE_MAX = 16 };
 typedef struct {
@@ -14,7 +15,7 @@ typedef struct {
 typedef enum {
     XSL_VAULT_PAGE_OK, XSL_VAULT_PAGE_INVALID, XSL_VAULT_PAGE_AUTH,
     XSL_VAULT_PAGE_LOST_LEASE, XSL_VAULT_PAGE_STALE, XSL_VAULT_PAGE_IO,
-    XSL_VAULT_PAGE_CANCELLED
+    XSL_VAULT_PAGE_CANCELLED, XSL_VAULT_PAGE_NODE, XSL_VAULT_PAGE_TIP_CHANGED
 } XslWalletVaultPageStatus;
 
 /* Authenticate and view the saved public vault page under the existing wallet
@@ -31,5 +32,21 @@ XslWalletVaultPageStatus xsl_wallet_vault_export_leased(const char *path,
     XslWalletPassphrase, void *password_context, const XslWalletLock *,
     XslNetwork, const XslHash id, const struct stat *expected,
     int (*cancelled)(void *), void *context, unsigned char **out, size_t *length);
+
+typedef struct {
+    XslMultisigReceive address;
+    XslHash tip;
+    uint64_t height;
+    int legacy;
+} XslWalletVaultReceive;
+
+/* Query the selected vault's public receive candidates using the local node's
+ * seen-address index plus pending outputs, under one pinned cookie and stable
+ * active tip. The result is a local observation, not a global proof, and never
+ * reserves, advances, or signs. Legacy and exhausted results are not fresh. */
+XslWalletVaultPageStatus xsl_wallet_vault_receive_leased(const char *path,
+    XslWalletPassphrase, void *password_context, const XslWalletLock *,
+    const XslRpcClient *, XslNetwork, const XslHash id, const struct stat *expected,
+    int (*cancelled)(void *), void *context, XslWalletVaultReceive *);
 
 #endif

@@ -2278,7 +2278,7 @@ typedef struct {
     char *passphrase;
     XslWalletVaultPage page;
     gboolean loaded, destroyed, busy, stale;
-    GCancellable *export_cancel;
+    GCancellable *operation_cancel;
 } SavedVaultList;
 
 typedef struct {
@@ -2290,42 +2290,57 @@ typedef struct {
     XslWalletVaultPageStatus result;
 } SavedVaultRead;
 
+enum VaultAction { VAULT_COPY, VAULT_SAVE, VAULT_CHECK };
+
 typedef struct {
     SavedVaultList *ui;
+    enum VaultAction action;
     struct stat revision;
     XslHash id;
-    char *destination;
+    char *destination, *endpoint, *cookie;
+    int timeout_ms;
+    XslWalletVaultReceive receive;
     unsigned char *json;
     size_t length;
     XslWalletVaultPageStatus result;
     XslWalletFileStatus file;
-} SavedVaultExport;
+} SavedVaultOperation;
 
-static void free_vault_export(gpointer data)
+static void free_vault_operation(gpointer data)
 {
-    SavedVaultExport *op = data;
+    SavedVaultOperation *op = data;
     g_free(op->destination);
+    g_free(op->endpoint);
+    g_free(op->cookie);
     free(op->json);
     g_free(op);
 }
 
-static const char *export_passphrase(void *data)
+static const char *operation_passphrase(void *data)
 {
-    return ((SavedVaultExport *)data)->ui->passphrase;
+    return ((SavedVaultOperation *)data)->ui->passphrase;
 }
 
-static int export_cancelled(void *data)
+static int operation_cancelled(void *data)
 {
     return g_cancellable_is_cancelled(G_CANCELLABLE(data));
 }
 
-static void export_saved_vault(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+static void run_vault_operation(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
     (void)source;
-    SavedVaultExport *op = data;
+    SavedVaultOperation *op = data;
+    if (op->action == VAULT_CHECK) {
+        XslRpcClient rpc = {op->endpoint, op->cookie, op->timeout_ms};
+        op->result = xsl_wallet_vault_receive_leased(op->ui->session->path,
+            operation_passphrase, op, &op->ui->session->lock, &rpc, XSL_DEVNET, op->id,
+            &op->revision, operation_cancelled, cancel, &op->receive);
+        g_task_return_boolean(task, TRUE);
+        return;
+    }
     op->result = xsl_wallet_vault_export_leased(op->ui->session->path,
-        export_passphrase, op, &op->ui->session->lock, XSL_DEVNET, op->id,
-        &op->revision, export_cancelled, cancel, &op->json, &op->length);
+        operation_passphrase, op, &op->ui->session->lock, XSL_DEVNET, op->id,
+        &op->revision, operation_cancelled, cancel, &op->json, &op->length);
     if (op->result == XSL_VAULT_PAGE_OK && op->destination) {
         if (g_cancellable_is_cancelled(cancel)) op->result = XSL_VAULT_PAGE_CANCELLED;
         else op->file = xsl_wallet_file_create_atomic_0600(op->destination, op->json, op->length);
@@ -2335,18 +2350,29 @@ static void export_saved_vault(GTask *task, gpointer source, gpointer data, GCan
 
 static void show_vault_page(SavedVaultList *ui);
 
-static void vault_export_complete(GObject *object, GAsyncResult *result, gpointer unused)
+static void vault_operation_complete(GObject *object, GAsyncResult *result, gpointer unused)
 {
     (void)object;
     (void)unused;
-    SavedVaultExport *op = g_task_get_task_data(G_TASK(result));
+    SavedVaultOperation *op = g_task_get_task_data(G_TASK(result));
     SavedVaultList *ui = op->ui;
     (void)g_task_propagate_boolean(G_TASK(result), NULL);
-    g_clear_object(&ui->export_cancel);
+    g_clear_object(&ui->operation_cancel);
     ui->busy = working = FALSE;
     if (ui->destroyed) return;
     const char *message;
-    if (op->result == XSL_VAULT_PAGE_OK && !op->destination) {
+    gchar *checked = NULL;
+    if (op->action == VAULT_CHECK && op->result == XSL_VAULT_PAGE_OK) {
+        if (op->receive.legacy) message = "Legacy single-address vault; no rotating receive address.";
+        else if (op->receive.address.exhausted) message = "No unseen receive address remains after the saved cursor.";
+        else {
+            checked = g_strdup_printf("Not seen by this node at height %" PRIu64
+                " · Receive address #%u\n%s\nNo wallet index changed.",
+                op->receive.height, (unsigned)op->receive.address.index,
+                op->receive.address.identity.address);
+            message = checked;
+        }
+    } else if (op->result == XSL_VAULT_PAGE_OK && !op->destination) {
         gtk_clipboard_set_text(gtk_widget_get_clipboard(ui->dialog, GDK_SELECTION_CLIPBOARD),
             (const gchar *)op->json, (gint)op->length);
         message = "Copied public vault backup JSON to clipboard. No keys or seed words copied.";
@@ -2356,7 +2382,11 @@ static void vault_export_complete(GObject *object, GAsyncResult *result, gpointe
         message = "Could not create that backup file. Choose an unused name in a private folder.";
     } else if (op->result == XSL_VAULT_PAGE_STALE || op->result == XSL_VAULT_PAGE_LOST_LEASE) {
         ui->stale = TRUE;
-        message = "Wallet changed. Reopen the list before exporting.";
+        message = "Wallet changed. Reopen the list before using this vault.";
+    } else if (op->action == VAULT_CHECK) {
+        message = op->result == XSL_VAULT_PAGE_TIP_CHANGED ?
+            "The chain tip or pending activity changed. Check again." :
+            "Could not verify this receive address against the node. No index changed.";
     } else {
         message = "Could not export the verified public vault. No wallet data changed.";
     }
@@ -2366,22 +2396,32 @@ static void vault_export_complete(GObject *object, GAsyncResult *result, gpointe
     gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), VAULT_PAGE_NEXT,
         !ui->stale && ui->page.from + ui->page.count < ui->page.total);
     gtk_label_set_text(GTK_LABEL(ui->status), message);
+    g_free(checked);
 }
 
-static void begin_vault_export(GtkButton *button, gpointer data)
+static void begin_vault_operation(GtkButton *button, gpointer data)
 {
     SavedVaultList *ui = data;
     if (working || ui->busy || ui->stale || !ui->loaded) return;
     guint slot = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "scruple-vault-slot"));
     if (slot >= ui->page.count) return;
-    gboolean save = !strcmp(gtk_widget_get_name(GTK_WIDGET(button)), "saved-vault-save");
-    SavedVaultExport *op = g_new0(SavedVaultExport, 1);
+    const gchar *name = gtk_widget_get_name(GTK_WIDGET(button));
+    enum VaultAction action = !strcmp(name, "saved-vault-save") ? VAULT_SAVE :
+        !strcmp(name, "saved-vault-check") ? VAULT_CHECK : VAULT_COPY;
+    if (action == VAULT_CHECK && (!wallet_rpc.loopback || !wallet_rpc.cookie_path)) return;
+    SavedVaultOperation *op = g_new0(SavedVaultOperation, 1);
     op->ui = ui;
+    op->action = action;
+    if (action == VAULT_CHECK) {
+        op->endpoint = g_strdup(wallet_rpc.loopback);
+        op->cookie = g_strdup(wallet_rpc.cookie_path);
+        op->timeout_ms = wallet_rpc.timeout_ms;
+    }
     op->revision = ui->page.revision;
     memcpy(op->id, ui->page.rows[slot].policy.identity.hash, sizeof op->id);
     g_object_ref(ui->dialog);
     GtkWidget *dialog = ui->dialog;
-    if (save) {
+    if (action == VAULT_SAVE) {
         GtkWidget *chooser = gtk_file_chooser_dialog_new("Save public vault backup",
             GTK_WINDOW(dialog), GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel", GTK_RESPONSE_CANCEL,
             "_Create backup", GTK_RESPONSE_ACCEPT, NULL);
@@ -2395,20 +2435,21 @@ static void begin_vault_export(GtkButton *button, gpointer data)
         gtk_widget_destroy(chooser);
         g_object_unref(chooser);
     }
-    if (ui->destroyed || working || ui->busy || (save && !op->destination)) {
-        free_vault_export(op);
+    if (ui->destroyed || working || ui->busy || (action == VAULT_SAVE && !op->destination)) {
+        free_vault_operation(op);
         g_object_unref(dialog);
         return;
     }
     working = ui->busy = TRUE;
     gtk_widget_set_sensitive(ui->rows, FALSE);
-    gtk_label_set_text(GTK_LABEL(ui->status), "Checking public vault backup…");
+    gtk_label_set_text(GTK_LABEL(ui->status), action == VAULT_CHECK ?
+        "Checking the node’s receive-address history…" : "Checking public vault backup…");
     gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), VAULT_PAGE_PREVIOUS, FALSE);
     gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), VAULT_PAGE_NEXT, FALSE);
-    ui->export_cancel = g_cancellable_new();
-    GTask *task = g_task_new(dialog, ui->export_cancel, vault_export_complete, NULL);
-    g_task_set_task_data(task, op, free_vault_export);
-    g_task_run_in_thread(task, export_saved_vault);
+    ui->operation_cancel = g_cancellable_new();
+    GTask *task = g_task_new(dialog, ui->operation_cancel, vault_operation_complete, NULL);
+    g_task_set_task_data(task, op, free_vault_operation);
+    g_task_run_in_thread(task, run_vault_operation);
     g_object_unref(task);
     g_object_unref(dialog);
 }
@@ -2416,7 +2457,7 @@ static void begin_vault_export(GtkButton *button, gpointer data)
 static void release_vault_list(gpointer data)
 {
     SavedVaultList *ui = data;
-    g_clear_object(&ui->export_cancel);
+    g_clear_object(&ui->operation_cancel);
     forget_passphrase(ui->passphrase);
     session_unref(ui->session);
     g_free(ui);
@@ -2483,14 +2524,20 @@ static void show_vault_page(SavedVaultList *ui)
         GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         GtkWidget *copy = gtk_button_new_with_label("Copy public backup JSON");
         GtkWidget *save = gtk_button_new_with_label("Save public backup…");
+        GtkWidget *check = gtk_button_new_with_label("Check receive address");
         gtk_widget_set_name(copy, "saved-vault-copy");
         gtk_widget_set_name(save, "saved-vault-save");
+        gtk_widget_set_name(check, "saved-vault-check");
+        gtk_widget_set_sensitive(check, wallet_rpc.loopback && wallet_rpc.cookie_path);
         g_object_set_data(G_OBJECT(copy), "scruple-vault-slot", GUINT_TO_POINTER((guint)i));
         g_object_set_data(G_OBJECT(save), "scruple-vault-slot", GUINT_TO_POINTER((guint)i));
-        g_signal_connect(copy, "clicked", G_CALLBACK(begin_vault_export), ui);
-        g_signal_connect(save, "clicked", G_CALLBACK(begin_vault_export), ui);
+        g_object_set_data(G_OBJECT(check), "scruple-vault-slot", GUINT_TO_POINTER((guint)i));
+        g_signal_connect(copy, "clicked", G_CALLBACK(begin_vault_operation), ui);
+        g_signal_connect(save, "clicked", G_CALLBACK(begin_vault_operation), ui);
+        g_signal_connect(check, "clicked", G_CALLBACK(begin_vault_operation), ui);
         gtk_box_pack_start(GTK_BOX(actions), copy, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(actions), save, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(actions), check, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(content), actions, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(ui->rows), frame, FALSE, FALSE, 5);
     }
@@ -2566,7 +2613,7 @@ static void saved_vault_destroyed(GtkWidget *dialog, gpointer data)
     (void)dialog;
     SavedVaultList *ui = data;
     ui->destroyed = TRUE;
-    if (ui->export_cancel) g_cancellable_cancel(ui->export_cancel);
+    if (ui->operation_cancel) g_cancellable_cancel(ui->operation_cancel);
 }
 
 static void saved_vaults(GtkButton *button, GtkWindow *parent)
@@ -2593,7 +2640,7 @@ static void saved_vaults(GtkButton *button, GtkWindow *parent)
     g_object_set_data_full(G_OBJECT(ui->dialog), "scruple-saved-vault-list", ui, release_vault_list);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(ui->dialog));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
-    ui->status = vault_label("Reading saved public vaults…", FALSE);
+    ui->status = vault_label("Reading saved public vaults…", TRUE);
     gtk_widget_set_name(ui->status, "saved-vault-status");
     gtk_box_pack_start(GTK_BOX(box), ui->status, FALSE, FALSE, 6);
     GtkWidget *scroller = gtk_scrolled_window_new(NULL, NULL);
