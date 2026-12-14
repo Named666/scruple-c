@@ -1,0 +1,214 @@
+#include "multisig_backup_json.h"
+#include "base64url.h"
+#include "json_view.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { const unsigned char *p; size_t n; } Span;
+
+static size_t rust_space(const unsigned char *p, size_t n)
+{
+    if (!n) return 0;
+    if (*p == 32 || (*p >= 9 && *p <= 13)) return 1;
+    if (n >= 2 && p[0] == 0xc2 && (p[1] == 0x85 || p[1] == 0xa0)) return 2;
+    if (n < 3) return 0;
+    if ((p[0] == 0xe1 && p[1] == 0x9a && p[2] == 0x80) ||
+        (p[0] == 0xe2 && p[1] == 0x80 &&
+          ((p[2] >= 0x80 && p[2] <= 0x8a) || p[2] == 0xa8 || p[2] == 0xa9 || p[2] == 0xaf)) ||
+        (p[0] == 0xe2 && p[1] == 0x81 && p[2] == 0x9f) ||
+        (p[0] == 0xe3 && p[1] == 0x80 && p[2] == 0x80)) return 3;
+    return 0;
+}
+
+static Span trim(const void *p, size_t n)
+{
+    Span text = {p, n};
+    size_t step, from = 0, end = 0;
+    while ((step = rust_space(text.p + from, n - from))) from += step;
+    for (size_t i = from; i < n;) {
+        step = rust_space(text.p + i, n - i);
+        if (step) i += step;
+        else end = ++i;
+    }
+    return (Span){text.p + from, end > from ? end - from : 0};
+}
+
+static unsigned char ascii_lower(unsigned char c)
+{
+    return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static int equals(Span value, const char *literal, int fold)
+{
+    if (value.n != strlen(literal)) return 0;
+    for (size_t i = 0; i < value.n; ++i)
+        if ((fold ? ascii_lower(value.p[i]) : value.p[i]) != (unsigned char)literal[i]) return 0;
+    return 1;
+}
+
+static int hex(unsigned char c, int fold)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (fold) c = ascii_lower(c);
+    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+static int unhex(Span s, uint8_t *out, size_t n, int fold)
+{
+    if (s.n != 2*n) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        int hi = hex(s.p[2*i], fold), lo = hex(s.p[2*i+1], fold);
+        if (hi < 0 || lo < 0) return 0;
+        out[i] = (uint8_t)(16 * hi + lo);
+    }
+    return 1;
+}
+
+/* Return owned string storage after JSON decoding. The entire document is
+ * already bounded; decoded strings never exceed their encoded token length. */
+static char *decode(XslJsonView v, size_t *n)
+{
+    size_t z;
+    if (!v.start || !xsl_json_utf8(v, NULL, 0, &z) || z >= XSL_BACKUP_JSON_MAX) return NULL;
+    char *s = malloc(z + 1);
+    if (!s) return NULL;
+    if (!xsl_json_utf8(v, s, z + 1, n)) { free(s); return NULL; }
+    return s;
+}
+
+static int required_string(XslJsonView v)
+{
+    size_t n;
+    return v.start && xsl_json_utf8(v, NULL, 0, &n);
+}
+
+static int string_equals(XslJsonView v, const char *expected, int trim_fold)
+{
+    if (!expected) return 0;
+    size_t n;
+    char *s = decode(v, &n);
+    if (!s) return 0;
+    int good = equals(trim_fold ? trim(s, n) : (Span){(const unsigned char *)s,n},
+                      expected, trim_fold);
+    free(s);
+    return good;
+}
+
+static int hex_field(XslJsonView v, uint8_t *out, size_t len, int trimmed_fold)
+{
+    size_t n;
+    char *s = decode(v, &n);
+    if (!s) return 0;
+    int good = unhex(trimmed_fold ? trim(s,n) : (Span){(const unsigned char *)s,n}, out, len, trimmed_fold);
+    free(s);
+    return good;
+}
+
+static int optional_pool(XslJsonView v, const uint8_t **out, uint32_t *count)
+{
+    if (!v.start || xsl_json_null(v)) return 1;
+    size_t n, bytes = 0;
+    char *s = decode(v, &n);
+    if (!s) return 0;
+    Span tr = trim(s, n);
+    int good = xsl_base64url_decode((const char *)tr.p, tr.n, NULL, 0, &bytes) &&
+               bytes % XSL_SQISIGN_KEY_BYTES == 0 &&
+               bytes / XSL_SQISIGN_KEY_BYTES <= XSL_VAULT_MAX_POOL;
+    uint8_t *keys = NULL;
+    if (good && bytes) {
+        keys = malloc(bytes);
+        good = keys && xsl_base64url_decode((const char *)tr.p, tr.n, keys, bytes, &bytes);
+    }
+    free(s);
+    if (!good) { free(keys); return 0; }
+    *out = keys;
+    *count = (uint32_t)(bytes / XSL_SQISIGN_KEY_BYTES);
+    return 1;
+}
+
+static int cosigner(XslJsonView v, XslMultisigPublicPool *p)
+{
+    static const char *const names[] = {"label","role","pubkey_hex","pubkey_pool_b64","backup_reserve_b64"};
+    static const char *const roles[] = {"desktop","phone","offline_backup","other"};
+    XslJsonView f[5];
+    uint8_t key[XSL_SQISIGN_KEY_BYTES];
+    if (!xsl_json_fields(v, names, f, 5) || !required_string(f[0]) ||
+        !hex_field(f[2], key, sizeof key, 1)) return 0;
+    int role_ok = 0;
+    for (size_t i = 0; i < sizeof roles / sizeof *roles; ++i)
+        if (string_equals(f[1], roles[i], 0)) { role_ok = 1; break; }
+    if (!role_ok || !optional_pool(f[3], &p->active, &p->active_count) ||
+        !optional_pool(f[4], &p->reserve, &p->reserve_count)) return 0;
+    if (p->active_count) return !memcmp(p->active, key, sizeof key);
+    uint8_t *first = malloc(sizeof key);
+    if (!first) return 0;
+    memcpy(first, key, sizeof key);
+    p->active = first;
+    p->active_count = 1;
+    return 1;
+}
+
+static int optional_u32(XslJsonView v, uint64_t *out)
+{
+    return !v.start || (xsl_json_uint(v, out) && *out <= UINT32_MAX);
+}
+
+XslBackupCheck xsl_multisig_backup_preview(const unsigned char *json, size_t n,
+    XslNetwork expected, int (*cancelled)(void *), void *context, XslBackupPreview *out)
+{
+    static const char *const cfg[] = {"format","network","vault","security_code","checksum_hex"};
+    static const char *const fields[] = {"id","name","threshold","cosigners","created_at","account",
+                                        "next_receive_index","next_change_index"};
+    const char *net = expected == XSL_MAINNET ? "mainnet" :
+                      expected == XSL_TESTNET ? "testnet" : expected == XSL_DEVNET ? "devnet" : NULL;
+    XslJsonView root, c[5], f[8];
+    XslJsonArray list;
+    XslHash id, checksum;
+    uint64_t threshold, account = 0, unused;
+    if (!json || !out || !net || n > XSL_BACKUP_JSON_MAX) return XSL_BACKUP_INVALID;
+    if (cancelled && cancelled(context)) return XSL_BACKUP_CANCELLED;
+    if (!xsl_json_object(json, n, &root) || !xsl_json_fields(root, cfg, c, 5) ||
+        !string_equals(c[0], "scruple-vault-config-v1", 0) || !string_equals(c[1], net, 1) ||
+        !xsl_json_fields(c[2], fields, f, 8) || !hex_field(f[0], id, sizeof id, 0) ||
+        !required_string(f[1]) || !xsl_json_uint(f[2], &threshold) || !threshold ||
+        threshold > XSL_MAX_MULTISIG_KEYS || !xsl_json_array(f[3], &list) ||
+        !xsl_json_uint(f[4], &unused) || !optional_u32(f[5], &account) ||
+        !optional_u32(f[6], &unused) || !optional_u32(f[7], &unused) ||
+        !hex_field(c[4], checksum, sizeof checksum, 1)) return XSL_BACKUP_INVALID;
+    size_t code_len;
+    char *code = decode(c[3], &code_len);
+    if (!code) return XSL_BACKUP_INVALID;
+    Span normalized = trim(code, code_len);
+    char trimmed_code[XSL_VAULT_SECURITY_CODE_CAP];
+    if (normalized.n != sizeof trimmed_code - 1 || memchr(normalized.p, 0, normalized.n)) {
+        free(code);
+        return XSL_BACKUP_CODE;
+    }
+    memcpy(trimmed_code, normalized.p, normalized.n);
+    trimmed_code[normalized.n] = '\0';
+    free(code);
+    XslBackupCheck result = XSL_BACKUP_INVALID;
+    XslMultisigPublicPool pools[XSL_MAX_MULTISIG_KEYS] = {{0}};
+    XslJsonView member;
+    size_t count = 0;
+    int next;
+    while ((next = xsl_json_next(&list, &member)) > 0) {
+        if (cancelled && cancelled(context)) { result = XSL_BACKUP_CANCELLED; goto done; }
+        if (count == XSL_MAX_MULTISIG_KEYS || !cosigner(member, &pools[count])) goto done;
+        ++count;
+    }
+    if (next < 0 || count < threshold) goto done;
+    XslBackupPreview preview = {.account = (uint32_t)account, .threshold = (uint8_t)threshold,
+        .cosigner_count = (uint8_t)count, .active_count = pools[0].active_count};
+    const XslMultisigPublicVault vault = {preview.threshold, preview.account, count, pools};
+    result = xsl_multisig_backup_check(expected, &vault, id, trimmed_code, checksum,
+                                      cancelled, context, &preview.identity);
+    if (result == XSL_BACKUP_OK) *out = preview;
+done:
+    for (size_t i = 0; i < XSL_MAX_MULTISIG_KEYS; ++i) {
+        free((void *)pools[i].active);
+        free((void *)pools[i].reserve);
+    }
+    return result;
+}
