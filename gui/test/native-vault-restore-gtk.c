@@ -63,6 +63,10 @@ static gboolean drive(gpointer data)
         s->unlocked = TRUE;
         unlock(window, s->password);
     }
+    if (!s->unlocked && (window = named_dialog("Read saved vaults"))) {
+        s->unlocked = TRUE;
+        unlock(window, s->password);
+    }
     if (s->result && !s->finished) {
         GList *windows = gtk_window_list_toplevels();
         for (GList *entry = windows; entry; entry = entry->next) {
@@ -121,6 +125,18 @@ static GtkWidget *open_verified(GtkWidget *button, const char *path, const char 
     return NULL;
 }
 
+static gboolean contains_label(GtkWidget *root, const char *text)
+{
+    if (GTK_IS_LABEL(root) && strstr(gtk_label_get_text(GTK_LABEL(root)), text)) return TRUE;
+    if (!GTK_IS_CONTAINER(root)) return FALSE;
+    GList *children = gtk_container_get_children(GTK_CONTAINER(root));
+    gboolean found = FALSE;
+    for (GList *entry = children; entry && !found; entry = entry->next)
+        found = contains_label(entry->data, text);
+    g_list_free(children);
+    return found;
+}
+
 static int same_bytes(const char *path, const char *before, gsize length)
 {
     char *now = NULL;
@@ -171,11 +187,24 @@ int main(int argc, char **argv)
             REQUIRE(preview);
         }
     }
+    g_free(bytes);
+    REQUIRE(g_file_get_contents(wallet, &bytes, &length, NULL));
+    GtkWidget *list_button = find(toolbar, "wallet-saved-vaults", 0);
+    REQUIRE(list_button && gtk_widget_is_sensitive(list_button));
+    state = (Driver){.opened = TRUE, .reviewed = TRUE, .password = pass};
+    gtk_button_clicked(GTK_BUTTON(list_button));
+    GtkWidget *saved = named_dialog("Saved multisig vaults");
+    REQUIRE(saved && state.unlocked);
+    end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    do { pump(); } while (!contains_label(saved, address) && g_get_monotonic_time() < end);
+    REQUIRE(contains_label(saved, address) && contains_label(saved, "not checked for use"));
+    gtk_dialog_response(GTK_DIALOG(saved), GTK_RESPONSE_CLOSE);
+    REQUIRE(same_bytes(wallet, bytes, length));
     g_source_remove(tick);
     g_free(bytes);
     gtk_widget_destroy(parent);
     scruple_gui_vault_backup_drain();
     scruple_gui_wallet_drain();
-    puts("Rendered vault restore: reviewed exact address, canceled unchanged, refused bad password, saved explicitly.");
+    puts("Rendered vault restore: reviewed exact address, canceled unchanged, refused bad password, saved explicitly and verified the read-only catalog.");
     return 0;
 }

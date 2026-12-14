@@ -7,6 +7,7 @@
 #include "wallet_crypto.h"
 #include "wallet_encrypt.h"
 #include "wallet_vault_save.h"
+#include "wallet_vault_catalog.h"
 #include "wallet_document.h"
 
 #include <fcntl.h>
@@ -2267,6 +2268,204 @@ static void observe_wallet(GtkButton *button, GtkWindow *parent)
     else g_free(path);
 }
 
+enum { VAULT_PAGE_PREVIOUS = 1, VAULT_PAGE_NEXT = 2 };
+
+typedef struct {
+    GtkWidget *dialog, *rows, *status;
+    WalletSession *session;
+    char *passphrase;
+    XslWalletVaultPage page;
+    gboolean loaded, destroyed, busy, stale;
+} SavedVaultList;
+
+typedef struct {
+    SavedVaultList *ui;
+    size_t from;
+    XslWalletVaultPage page;
+    struct stat expected;
+    gboolean has_expected;
+    XslWalletVaultPageStatus result;
+} SavedVaultRead;
+
+static void release_vault_list(gpointer data)
+{
+    SavedVaultList *ui = data;
+    forget_passphrase(ui->passphrase);
+    session_unref(ui->session);
+    g_free(ui);
+}
+
+static const char *list_passphrase(void *opaque)
+{
+    const SavedVaultRead *op = opaque;
+    return op->ui->passphrase;
+}
+
+static void read_saved_vaults(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    SavedVaultRead *op = data;
+    op->result = xsl_wallet_saved_vaults_leased(op->ui->session->path, list_passphrase, op,
+        &op->ui->session->lock, XSL_DEVNET, op->from, op->has_expected ? &op->expected : NULL,
+        &op->page);
+    g_task_return_boolean(task, TRUE);
+}
+
+static GtkWidget *vault_label(const char *text, gboolean copyable)
+{
+    GtkWidget *label = gtk_label_new(text);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 75);
+    gtk_label_set_selectable(GTK_LABEL(label), copyable);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    return label;
+}
+
+static void show_vault_page(SavedVaultList *ui)
+{
+    GList *children = gtk_container_get_children(GTK_CONTAINER(ui->rows));
+    for (GList *node = children; node; node = node->next) gtk_widget_destroy(node->data);
+    g_list_free(children);
+    if (!ui->page.total) {
+        gtk_label_set_text(GTK_LABEL(ui->status), "This wallet has no saved multisig vaults.");
+        return;
+    }
+    gchar *range = g_strdup_printf("Saved vaults %zu–%zu of %zu · Stored addresses only; not checked for use.",
+        ui->page.from + 1, ui->page.from + ui->page.count, ui->page.total);
+    gtk_label_set_text(GTK_LABEL(ui->status), range);
+    g_free(range);
+    for (size_t i = 0; i < ui->page.count; ++i) {
+        const XslSavedVault *row = &ui->page.rows[i];
+        GtkWidget *frame = gtk_frame_new(NULL);
+        GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_container_set_border_width(GTK_CONTAINER(content), 8);
+        gtk_container_add(GTK_CONTAINER(frame), content);
+        gtk_box_pack_start(GTK_BOX(content), vault_label(*row->name ? row->name : "Unnamed vault", TRUE), FALSE, FALSE, 0);
+        gchar *policy = g_strdup_printf("%u of %u cosigners · account %u · %u active addresses · code %s",
+            (unsigned)row->policy.threshold, (unsigned)row->policy.cosigner_count, (unsigned)row->policy.account,
+            (unsigned)row->policy.active_count, row->policy.identity.security_code);
+        gtk_box_pack_start(GTK_BOX(content), vault_label(policy, FALSE), FALSE, FALSE, 0);
+        g_free(policy);
+        gchar *address = g_strdup_printf("Stored receive address #%u\n%s",
+            (unsigned)row->receive.index, row->receive.identity.address);
+        gtk_box_pack_start(GTK_BOX(content), vault_label(address, TRUE), FALSE, FALSE, 0);
+        g_free(address);
+        gtk_box_pack_start(GTK_BOX(ui->rows), frame, FALSE, FALSE, 5);
+    }
+    gtk_widget_show_all(ui->rows);
+}
+
+static void vault_list_complete(GObject *object, GAsyncResult *result, gpointer unused)
+{
+    (void)object;
+    (void)unused;
+    SavedVaultRead *op = g_task_get_task_data(G_TASK(result));
+    SavedVaultList *ui = op->ui;
+    (void)g_task_propagate_boolean(G_TASK(result), NULL);
+    ui->busy = FALSE;
+    working = FALSE;
+    if (ui->destroyed) return;
+    if (op->result == XSL_VAULT_PAGE_OK) {
+        ui->page = op->page;
+        ui->loaded = TRUE;
+        show_vault_page(ui);
+    } else {
+        ui->stale = TRUE;
+        const char *message = op->result == XSL_VAULT_PAGE_AUTH ?
+            "Could not unlock the selected wallet. Close this list and try again." :
+            op->result == XSL_VAULT_PAGE_STALE || op->result == XSL_VAULT_PAGE_LOST_LEASE ?
+            "The wallet changed. Close this list and reopen it before using an address." :
+            "Could not read the saved vaults. No wallet data was changed.";
+        /* Do not leave the old address selectable after a rejected refresh. */
+        GList *children = gtk_container_get_children(GTK_CONTAINER(ui->rows));
+        for (GList *node = children; node; node = node->next) gtk_widget_destroy(node->data);
+        g_list_free(children);
+        gtk_label_set_text(GTK_LABEL(ui->status), message);
+    }
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), VAULT_PAGE_PREVIOUS,
+        ui->loaded && !ui->stale && ui->page.from > 0);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), VAULT_PAGE_NEXT,
+        ui->loaded && !ui->stale && ui->page.from + ui->page.count < ui->page.total);
+}
+
+static void queue_saved_vaults(SavedVaultList *ui, size_t from)
+{
+    if (working || ui->busy || ui->stale) return;
+    SavedVaultRead *op = g_new0(SavedVaultRead, 1);
+    op->ui = ui;
+    op->from = from;
+    op->has_expected = ui->loaded;
+    op->expected = ui->page.revision;
+    working = ui->busy = TRUE;
+    gtk_label_set_text(GTK_LABEL(ui->status), "Reading saved public vaults…");
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), VAULT_PAGE_PREVIOUS, FALSE);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), VAULT_PAGE_NEXT, FALSE);
+    GTask *task = g_task_new(ui->dialog, NULL, vault_list_complete, NULL);
+    g_task_set_task_data(task, op, g_free);
+    g_task_run_in_thread(task, read_saved_vaults);
+    g_object_unref(task);
+}
+
+static void saved_vault_response(GtkDialog *dialog, gint response, gpointer data)
+{
+    SavedVaultList *ui = data;
+    if (response == VAULT_PAGE_NEXT && ui->loaded && !ui->busy &&
+        ui->page.from + ui->page.count < ui->page.total)
+        queue_saved_vaults(ui, ui->page.from + ui->page.count);
+    else if (response == VAULT_PAGE_PREVIOUS && ui->loaded && !ui->busy && ui->page.from)
+        queue_saved_vaults(ui, ui->page.from >= XSL_WALLET_VAULT_PAGE_MAX ?
+                               ui->page.from - XSL_WALLET_VAULT_PAGE_MAX : 0);
+    else if (response != VAULT_PAGE_PREVIOUS && response != VAULT_PAGE_NEXT)
+        gtk_widget_destroy(GTK_WIDGET(dialog));
+}
+
+static void saved_vault_destroyed(GtkWidget *dialog, gpointer data)
+{
+    (void)dialog;
+    ((SavedVaultList *)data)->destroyed = TRUE;
+}
+
+static void saved_vaults(GtkButton *button, GtkWindow *parent)
+{
+    (void)button;
+    WalletSession *session = selected_wallet(parent);
+    if (working || !devnet_wallet || !session || !xsl_wallet_lock_matches(&session->lock, session->path)) return;
+    session_ref(session);
+    g_object_ref(parent);
+    char *pass = session->encrypted ? ask_passphrase(parent, "Read saved vaults", FALSE, NULL) : g_strdup("");
+    if (!pass || !gtk_widget_get_visible(GTK_WIDGET(parent)) || selected_wallet(parent) != session) {
+        forget_passphrase(pass);
+        session_unref(session);
+        g_object_unref(parent);
+        return;
+    }
+    SavedVaultList *ui = g_new0(SavedVaultList, 1);
+    ui->session = session;
+    ui->passphrase = pass;
+    ui->dialog = gtk_dialog_new_with_buttons("Saved multisig vaults", parent,
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE,
+        "_Previous", VAULT_PAGE_PREVIOUS, "_Next", VAULT_PAGE_NEXT, NULL);
+    gtk_window_set_default_size(GTK_WINDOW(ui->dialog), 720, 490);
+    g_object_set_data_full(G_OBJECT(ui->dialog), "scruple-saved-vault-list", ui, release_vault_list);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(ui->dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    ui->status = vault_label("Reading saved public vaults…", FALSE);
+    gtk_widget_set_name(ui->status, "saved-vault-status");
+    gtk_box_pack_start(GTK_BOX(box), ui->status, FALSE, FALSE, 6);
+    GtkWidget *scroller = gtk_scrolled_window_new(NULL, NULL);
+    ui->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_name(ui->rows, "saved-vault-rows");
+    gtk_container_add(GTK_CONTAINER(scroller), ui->rows);
+    gtk_box_pack_start(GTK_BOX(box), scroller, TRUE, TRUE, 4);
+    gtk_dialog_set_default_response(GTK_DIALOG(ui->dialog), GTK_RESPONSE_CLOSE);
+    g_signal_connect(ui->dialog, "response", G_CALLBACK(saved_vault_response), ui);
+    g_signal_connect(ui->dialog, "destroy", G_CALLBACK(saved_vault_destroyed), ui);
+    queue_saved_vaults(ui, 0);
+    gtk_widget_show_all(ui->dialog);
+    g_object_unref(parent);
+}
+
 GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
 {
     g_signal_connect(window, "destroy", G_CALLBACK(release_selection), NULL);
@@ -2337,6 +2536,11 @@ GtkWidget *scruple_gui_wallet_toolbar(GtkWindow *window, gboolean owns_devnet)
     gtk_box_pack_start(GTK_BOX(payments), preview, FALSE, FALSE, 0);
     g_signal_connect(next, "clicked", G_CALLBACK(next_receive_wallet), window);
     if (owns_devnet) {
+        GtkWidget *vaults = gtk_button_new_with_mnemonic("Saved _vaults");
+        gtk_widget_set_name(vaults, "wallet-saved-vaults");
+        gtk_box_pack_start(GTK_BOX(payments), vaults, FALSE, FALSE, 0);
+        g_ptr_array_add(actions, vaults);
+        g_signal_connect(vaults, "clicked", G_CALLBACK(saved_vaults), window);
         GtkWidget *send = gtk_button_new_with_mnemonic("Send on private _devnet");
         gtk_box_pack_start(GTK_BOX(payments), send, FALSE, FALSE, 0);
         GtkWidget *observe = gtk_button_new_with_mnemonic("Check devnet _payment");
