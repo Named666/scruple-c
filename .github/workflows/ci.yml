@@ -56,7 +56,9 @@ jobs:
           cp tests/multisig/backup_json_oracle.rs upstream/examples/c_vault_backup_json_oracle.rs
           cp tests/multisig/wallet_stage_oracle.rs upstream/examples/c_vault_wallet_stage_oracle.rs
           cp tests/multisig/wallet_save_oracle.rs upstream/examples/c_vault_wallet_save_oracle.rs
-          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle --example c_pool_oracle --example c_pool_json_oracle --example c_wallet_qr_oracle --example c_multisig_identity_oracle --example c_multisig_pool_oracle --example c_vault_base64_oracle --example c_vault_backup_check_oracle --example c_vault_backup_json_oracle --example c_vault_wallet_stage_oracle --example c_vault_wallet_save_oracle
+          cp tests/multisig/rotation_oracle.rs upstream/examples/c_vault_rotation_oracle.rs
+          cp tests/multisig/saved_vault_oracle.rs upstream/examples/c_saved_vault_oracle.rs
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle --example c_pool_oracle --example c_pool_json_oracle --example c_wallet_qr_oracle --example c_multisig_identity_oracle --example c_multisig_pool_oracle --example c_vault_base64_oracle --example c_vault_backup_check_oracle --example c_vault_backup_json_oracle --example c_vault_wallet_stage_oracle --example c_vault_wallet_save_oracle --example c_vault_rotation_oracle --example c_saved_vault_oracle
           cc -std=c99 -O2 nob.c -o nob
           ./nob pool-json-probe
           python3 tests/pool/compare_json.py build/pool-json-probe upstream/target/release/examples/c_pool_json_oracle
@@ -118,6 +120,12 @@ jobs:
           python3 tests/multisig/compare_backup_json.py build/vault-backup-json-probe upstream/target/release/examples/c_vault_backup_json_oracle upstream/target/release/scruple
           cc -std=c99 -pedantic -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc tests/multisig/wallet_stage_probe.c src/wallet_vault_stage.c src/wallet_update.c build/libscruple.a -o build/vault-wallet-stage-probe
           python3 tests/multisig/compare_wallet_stage.py build/vault-wallet-stage-probe upstream/target/release/examples/c_vault_wallet_stage_oracle upstream/target/release/examples/c_vault_backup_json_oracle upstream/target/release/scruple
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/rotation_probe.c build/libscruple.a -o build/vault-rotation-probe
+          build/vault-rotation-probe > build/vault-rotation-c.txt
+          upstream/target/release/examples/c_vault_rotation_oracle > build/vault-rotation-rust.txt
+          diff -u build/vault-rotation-rust.txt build/vault-rotation-c.txt
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/saved_vault_probe.c build/libscruple.a -o build/saved-vault-probe
+          python3 tests/multisig/compare_saved_vault.py build/saved-vault-probe upstream/target/release/examples/c_saved_vault_oracle upstream/target/release/scruple
           WALLET_LIBARGON2=1 ./nob wallet
           python3 tests/wallet_view/interop.py build/scruple-c-wallet upstream/target/release/scruple
           WALLET_LIBARGON2=1 ./nob wallet-write
