@@ -49,6 +49,7 @@ int main(void)
         }
         free(p);
     }
+    char *expected_invite = line(stdin);
     XslMultisigResponse *r[10];
     for (size_t i = 0; i < 10; ++i) {
         char *p = line(stdin);
@@ -63,7 +64,7 @@ int main(void)
     for (size_t i = 0; i < 3; ++i) expected[i] = line(stdin);
 
     XslMultisigInvite invite = {.network=XSL_DEVNET, .threshold=2, .total_keys=3,
-        .pool_size=3, .account=9, .name="Test vault"};
+        .pool_size=3, .account=9, .name="Test vault", .label="Test desktop"};
     memcpy(invite.public_key, keys[0], sizeof invite.public_key);
     memset(invite.session, 7, sizeof invite.session);
     XslMultisigPublicPool local = {keys[0], keys[3], 3, 1};
@@ -74,8 +75,10 @@ int main(void)
         XslMultisigFinal ignored;
         CHECK(!xsl_multisig_pair_final(s, 0, &ignored));
         XslMultisigInvite out;
-        const char hint[XSL_MS_INVITE_LABEL+1] = "  ";
-        CHECK(xsl_multisig_pair_invite(s, 1, hint, &out) && !strcmp(out.label,"Phone") && !out.callback[0]);
+        char code[XSL_MS_INVITE_TEXT];
+        size_t code_len;
+        CHECK(xsl_multisig_pair_invite(s, &out) && !out.callback[0]);
+        CHECK(xsl_multisig_invite_encode(&out, code, sizeof code, &code_len) && !strcmp(code, expected_invite));
         CHECK(add(s, 2, r[0], 0) == XSL_MS_PAIR_OK);
         CHECK(add(s, 2, r[3], 0) == XSL_MS_PAIR_COLLISION);
         CHECK(add(s, 2, r[4], 0) == XSL_MS_PAIR_COLLISION);
@@ -103,9 +106,10 @@ int main(void)
             check_final(s, 0, expected[2]);
             check_final(s, 1, expected[2]);
         }
-        CHECK(!xsl_multisig_pair_pending(s) && !xsl_multisig_pair_invite(s, 1, hint, &out));
+        CHECK(!xsl_multisig_pair_pending(s) && !xsl_multisig_pair_invite(s, &out));
         xsl_multisig_pair_free(s);
     }
+    free(expected_invite);
     for (size_t i = 0; i < 10; ++i) xsl_multisig_response_free(r[i]);
     for (size_t i = 0; i < 3; ++i) free(expected[i]);
     puts("Guided offline acceptance and unchanged failures passed; full/compact/downgraded vault wire matched Rust v0.0.7.");

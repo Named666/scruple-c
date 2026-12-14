@@ -49,9 +49,10 @@ XslMultisigPairSession *xsl_multisig_pair_new(const XslMultisigInvite *invite,
     const XslMultisigPublicPool *local, int (*cancel)(void *), void *context)
 {
     size_t length;
-    if (!invite || !local || invite->callback[0] || invite->total_keys < 2 ||
+    const uint16_t pool = invite && invite->pool_size ? invite->pool_size : 1;
+    if (!invite || !local || invite->callback[0] || invite->role != 0 || invite->total_keys < 2 ||
         !xsl_multisig_invite_encode(invite, NULL, 0, &length) ||
-        !local->active || !local->active_count || local->active_count != invite->pool_size ||
+        !local->active || !local->active_count || local->active_count != pool ||
         local->reserve_count > XSL_VAULT_MAX_POOL - local->active_count ||
         (local->active_count == 1 && local->reserve_count) ||
         memcmp(invite->public_key, local->active, XSL_SQISIGN_KEY_BYTES) ||
@@ -61,6 +62,7 @@ XslMultisigPairSession *xsl_multisig_pair_new(const XslMultisigInvite *invite,
     XslMultisigPairSession *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->invite = *invite;
+    s->invite.pool_size = pool;
     Slot *first = &s->slots[0];
     first->active_count = local->active_count;
     first->reserve_count = local->reserve_count;
@@ -71,7 +73,7 @@ XslMultisigPairSession *xsl_multisig_pair_new(const XslMultisigInvite *invite,
         return NULL;
     }
     first->role = 0;
-    label(first->label, "Desktop PC", 0);
+    label(first->label, invite->label, 0);
     return s;
 }
 
@@ -97,14 +99,10 @@ uint16_t xsl_multisig_pair_pool_size(const XslMultisigPairSession *s)
     return s ? s->invite.pool_size : 0;
 }
 
-int xsl_multisig_pair_invite(const XslMultisigPairSession *s, uint8_t role,
-    const char hint[static XSL_MS_INVITE_LABEL + 1], XslMultisigInvite *out)
+int xsl_multisig_pair_invite(const XslMultisigPairSession *s, XslMultisigInvite *out)
 {
-    if (!s || !out || role > 3 || !xsl_msqr_label(hint) || !xsl_multisig_pair_pending(s)) return 0;
-    XslMultisigInvite invite = s->invite;
-    invite.role = role;
-    label(invite.label, hint, role);
-    *out = invite;
+    if (!s || !out || !xsl_multisig_pair_pending(s)) return 0;
+    *out = s->invite;
     return 1;
 }
 

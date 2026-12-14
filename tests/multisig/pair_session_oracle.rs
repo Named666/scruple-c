@@ -1,6 +1,6 @@
 use scruple::crypto::generate_keypair_from_seed;
 use scruple::multisig_qr::{CosignerRole, FinalVaultPayload, KeySharePayload,
-    PairingResponse, VaultCosignerEntry};
+    PairingInvite, PairingResponse, VaultCosignerEntry};
 use scruple::params::Network;
 
 fn main() {
@@ -8,6 +8,10 @@ fn main() {
     let session = [7; 8];
     let net = Network::Devnet;
     for i in [0, 1, 2, 3] { println!("{}", hex::encode(keys[i].0)); }
+    println!("{}", PairingInvite { network: net, session_id: session, threshold: 2, total_keys: 3,
+        vault_name: "Test vault".into(), initiator_role: CosignerRole::Desktop,
+        initiator_label: "Test desktop".into(), initiator_pubkey: keys[0].0,
+        callback_url: None, account: 9, pool_size: 3 }.encode().unwrap());
     let make = |network, id, init, k: usize, indexes: &[usize], label: &str| {
         PairingResponse::create_signed_with_pool(network, id, init, CosignerRole::Phone,
             label.into(), keys[k].0, &keys[k].1, indexes.iter().map(|i| keys[*i].0).collect())
@@ -27,7 +31,7 @@ fn main() {
     ] { println!("{}", make(network, id, initiator, k, extras, label)); }
     println!("{}", KeySharePayload::create_signed(net, CosignerRole::Phone, "".into(),
         keys[7].0, &keys[7].1).unwrap().encode().unwrap());
-    let records = [(0, "Desktop PC", CosignerRole::Desktop, [1,2]),
+    let records = [(0, "Test desktop", CosignerRole::Desktop, [1,2]),
         (4, "é Phone", CosignerRole::Phone, [5,6]), (7, "Phone", CosignerRole::Phone, [8,9])];
     for (rotating, compact) in [(true,false), (true,true), (false,true)] {
         let cosigners = records.iter().map(|(i,name,role,extras)| {

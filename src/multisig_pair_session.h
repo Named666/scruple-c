@@ -15,8 +15,8 @@ XslMultisigPairSession *xsl_multisig_pair_new(const XslMultisigInvite *,
 void xsl_multisig_pair_free(XslMultisigPairSession *);
 size_t xsl_multisig_pair_pending(const XslMultisigPairSession *);
 uint16_t xsl_multisig_pair_pool_size(const XslMultisigPairSession *);
-int xsl_multisig_pair_invite(const XslMultisigPairSession *, uint8_t role,
-    const char label[static XSL_MS_INVITE_LABEL + 1], XslMultisigInvite *);
+/* Invite metadata identifies the local initiator, not the target device. */
+int xsl_multisig_pair_invite(const XslMultisigPairSession *, XslMultisigInvite *);
 
 typedef enum {
     XSL_MS_PAIR_OK, XSL_MS_PAIR_INVALID, XSL_MS_PAIR_PROOF, XSL_MS_PAIR_POOL,
