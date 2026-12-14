@@ -122,6 +122,8 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             tests/multisig/wallet_vault_catalog_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-vault-catalog-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \
             tests/multisig/wallet_vault_receive_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-vault-receive-test"
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \
+            tests/multisig/wallet_vault_match_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-vault-match-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
             gui/test/native-wallet-coin-label.c src/rpc_json.c src/rpc_client.c "$@" \
             -o "$stage/native-wallet-coin-label-test"
@@ -222,6 +224,6 @@ if [ -f "$stage/native-solo-dialog-test" ]; then
     mv "$stage/native-solo-dialog-test" "$out/"
 fi
 if [ -f "$stage/native-wallet-test" ]; then
-    mv "$stage/native-vault-cosign-gtk-test" "$stage/native-new-vault-save-test" "$stage/native-vault-pair-gtk-test" "$stage/native-wallet-hd-pool-test" "$stage/native-wallet-test" "$stage/native-vault-restore-gtk-test" "$stage/native-wallet-vault-save-test" "$stage/native-wallet-vault-catalog-test" "$stage/native-wallet-vault-receive-test" "$stage/native-vault-receive-gtk-test" "$stage/native-wallet-dialog-test" "$stage/native-wallet-reviewed-test" "$stage/native-wallet-qr-test" "$out/"
+    mv "$stage/native-wallet-vault-match-test" "$stage/native-vault-cosign-gtk-test" "$stage/native-new-vault-save-test" "$stage/native-vault-pair-gtk-test" "$stage/native-wallet-hd-pool-test" "$stage/native-wallet-test" "$stage/native-vault-restore-gtk-test" "$stage/native-wallet-vault-save-test" "$stage/native-wallet-vault-catalog-test" "$stage/native-wallet-vault-receive-test" "$stage/native-vault-receive-gtk-test" "$stage/native-wallet-dialog-test" "$stage/native-wallet-reviewed-test" "$stage/native-wallet-qr-test" "$out/"
 fi
 printf 'Built %s/%s\n' "$out" "$binary"

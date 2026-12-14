@@ -332,6 +332,57 @@ int xsl_multisig_saved_vault_receive(XslJsonView vault, XslNetwork network,
     return ok;
 }
 
+XslSavedVaultMatchStatus xsl_multisig_saved_vault_match_outputs(XslJsonView saved, XslNetwork network,
+    const XslCosignApproval *owners, size_t owner_count, const XslOutput *outputs, size_t output_count,
+    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *out)
+{
+    if (!owners || !owner_count || owner_count > XSL_MAX_TX_IO || !outputs ||
+        !output_count || output_count > XSL_COSIGN_OUTPUTS || !out) return XSL_VAULT_MATCH_INVALID;
+    if (cancelled && cancelled(context)) return XSL_VAULT_MATCH_CANCELLED;
+    DecodedVault d = {0};
+    XslBackupCheck decoded = decode_vault(saved,&d,cancelled,context);
+    XslSavedVaultMatchStatus status = decoded == XSL_BACKUP_CANCELLED ?
+        XSL_VAULT_MATCH_CANCELLED : XSL_VAULT_MATCH_INVALID;
+    XslHash validated;
+    if (decoded != XSL_BACKUP_OK || !xsl_multisig_pool_checksum(network,&d.vault,d.id,validated)) goto done;
+    XslSavedVaultOutputMatch result = {0};
+    int input_match = 0;
+    for (uint32_t index = 0; index < d.pools[0].active_count; ++index) {
+        if (cancelled && cancelled(context)) { status = XSL_VAULT_MATCH_CANCELLED; goto done; }
+        XslMultisigDescriptor desc;
+        XslHash hash;
+        if (!xsl_multisig_pool_descriptor(&d.vault,index,&desc) ||
+            !xsl_address_hash_multisig(desc.threshold,desc.key_count,(const uint8_t *)desc.keys,hash))
+            goto done;
+        int match = 0;
+        if (!input_match)
+            for (size_t i = 0; i < owner_count; ++i)
+                if (owners[i].version == 2 && !memcmp(owners[i].address,hash,sizeof hash)) {
+                    input_match = match = 1;
+                    break;
+                }
+        for (size_t i = 0; i < output_count; ++i)
+            if (outputs[i].version == 2 && !memcmp(outputs[i].address,hash,sizeof hash))
+                result.returns_to_vault[i] = match = 1;
+        if (match && !selected_curves(&d.vault,index)) goto done;
+    }
+    if (cancelled && cancelled(context)) { status = XSL_VAULT_MATCH_CANCELLED; goto done; }
+    if (!input_match) { status = XSL_VAULT_MATCH_UNRELATED; goto done; }
+    uint64_t sum = 0;
+    for (size_t i = 0; i < output_count; ++i) {
+        if (!outputs[i].amount || (outputs[i].version != 1 && outputs[i].version != 2) ||
+            UINT64_MAX - sum < outputs[i].amount) goto done;
+        sum += outputs[i].amount;
+        if (result.returns_to_vault[i]) result.vault_total += outputs[i].amount;
+    }
+    result.external_total = sum - result.vault_total;
+    *out = result;
+    status = XSL_VAULT_MATCH_OK;
+done:
+    release_pools(&d);
+    return status;
+}
+
 struct XslBackupRecord {
     XslBackupPreview preview;
     size_t len;

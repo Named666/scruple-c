@@ -4,6 +4,7 @@
 #include "multisig_final.h"
 #include "multisig_rotation.h"
 #include "json_view.h"
+#include "multisig_cosign_verify.h"
 
 /* Maximum backup file size in this preview. Covers normally serialized
  * v0.0.7 backups at the maximum active + reserve population. */
@@ -35,6 +36,24 @@ typedef struct {
  * stored-cursor address, not fresh or unused balance. Validates shape and
  * the public curves used by the displayed identities, without wallet writes. */
 int xsl_multisig_saved_vault_summary(XslJsonView, XslNetwork, XslSavedVault *);
+
+typedef struct {
+    uint8_t returns_to_vault[XSL_COSIGN_OUTPUTS]; /* exact output order */
+    uint64_t vault_total, external_total;
+} XslSavedVaultOutputMatch;
+
+typedef enum {
+    XSL_VAULT_MATCH_OK, XSL_VAULT_MATCH_INVALID, XSL_VAULT_MATCH_CANCELLED,
+    XSL_VAULT_MATCH_UNRELATED
+} XslSavedVaultMatchStatus;
+
+/* Compare approved input owner hashes and requested outputs to the selected
+ * saved vault's active pool. Do not source this record from the request.
+ * Membership requires an input from that vault. This proves neither wallet
+ * key possession nor that an address is fresh or spendable. */
+XslSavedVaultMatchStatus xsl_multisig_saved_vault_match_outputs(XslJsonView, XslNetwork,
+    const XslCosignApproval *, size_t, const XslOutput *, size_t,
+    int (*cancelled)(void *), void *, XslSavedVaultOutputMatch *);
 
 /* Select a receive address using a snapshot lookup supplied by the caller.
  * Validates canonical policy, stored ID and the selected public curves.

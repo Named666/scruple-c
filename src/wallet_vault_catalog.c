@@ -269,3 +269,40 @@ done:
     xsl_wallet_document_wipe(&doc);
     return result;
 }
+
+XslWalletVaultPageStatus xsl_wallet_cosign_vault_match_leased(const char *path,
+    XslWalletPassphrase passphrase, void *password_context, const XslWalletLock *lease,
+    const XslHash id, const struct stat *expected, const XslCosignInspection *review,
+    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *out)
+{
+    if (!path || !id || !expected || !review || !out) return XSL_VAULT_PAGE_INVALID;
+    if (!xsl_wallet_lock_matches(lease,path)) return XSL_VAULT_PAGE_LOST_LEASE;
+    if (cancelled && cancelled(context)) return XSL_VAULT_PAGE_CANCELLED;
+    XslWalletDocument doc;
+    XslWalletViewResult loaded = xsl_wallet_document_load(path,1,passphrase,password_context,&doc);
+    if (loaded != XSL_WALLET_VIEW_OK) return view_status(loaded);
+    XslWalletVaultPageStatus result = XSL_VAULT_PAGE_STALE;
+    if (!xsl_wallet_file_identity_equal(expected,&doc.identity)) goto done;
+    char hex[65];
+    hash_hex(id,hex);
+    XslJsonView saved;
+    result = selected_vault(doc.payload,hex,cancelled,context,&saved);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    XslSavedVaultOutputMatch checked;
+    XslSavedVaultMatchStatus match = xsl_multisig_saved_vault_match_outputs(saved,XSL_DEVNET,
+        review->transaction.approvals,review->transaction.authorizations,review->outputs,review->output_count,
+        cancelled,context,&checked);
+    if (match != XSL_VAULT_MATCH_OK) {
+        result = match == XSL_VAULT_MATCH_CANCELLED ? XSL_VAULT_PAGE_CANCELLED :
+                 match == XSL_VAULT_MATCH_UNRELATED ? XSL_VAULT_PAGE_UNRELATED : XSL_VAULT_PAGE_INVALID;
+        goto done;
+    }
+    result = XSL_VAULT_PAGE_INVALID;
+    if (checked.vault_total + checked.external_total != review->transaction.amounts.output_total) goto done;
+    result = check_current(path,lease,&doc.identity);
+    if (result == XSL_VAULT_PAGE_OK && cancelled && cancelled(context)) result = XSL_VAULT_PAGE_CANCELLED;
+    if (result == XSL_VAULT_PAGE_OK) *out = checked;
+done:
+    xsl_wallet_document_wipe(&doc);
+    return result;
+}
