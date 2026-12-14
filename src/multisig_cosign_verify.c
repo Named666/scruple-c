@@ -154,6 +154,9 @@ XslCosignReviewStatus xsl_cosign_review(const XslCosignRequest *q, XslNetwork ex
         approval->version = row->output->version;
         approval->valid = (uint8_t)row->count;
         approval->threshold = (uint8_t)row->threshold;
+        approval->key_count = (uint8_t)(row->descriptor ? row->descriptor->key_count : 1);
+        for (unsigned j = 0; j < approval->key_count; ++j)
+            if (row->valid[j]) approval->valid_key_mask |= (uint16_t)(1u << j);
     }
     if (cancel && cancel(ctx)) { result = XSL_COSIGN_REVIEW_CANCELLED; goto done; }
     if (bytes) {
