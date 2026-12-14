@@ -16,4 +16,6 @@ uint8_t *xsl_msqr_put_string(uint8_t *, const char *);
 /* Caller checks the input has at least XSL_MSQR_PREFIX bytes first. */
 int xsl_msqr_prefix(const char *, uint8_t type);
 
+void xsl_msqr_trim(const char **, size_t *);
+
 #endif
