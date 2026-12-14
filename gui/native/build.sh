@@ -111,7 +111,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             tests/multisig/wallet_save_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-vault-save-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \
             tests/multisig/hd_pool_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-hd-pool-test"
-        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native -Igui/vendor-src/qrcode \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
             gui/test/native-vault-pair-gtk.c gui/native/vault_pair_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
@@ -130,18 +130,18 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             -DENABLE_SIGN -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF \
             gui/test/native-wallet-reviewed.c src/rpc_json.c src/rpc_client.c "$@" \
             -o "$stage/native-wallet-reviewed-test"
-        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native -Igui/vendor-src/qrcode \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
             gui/test/native-wallet-dialogs.c gui/native/wallet_gtk.c gui/native/vault_pair_gtk.c gui/native/devnet.c src/rpc_client.c src/rpc_json.c \
             "$@" $(pkg-config --libs gtk+-3.0) -o "$stage/native-wallet-dialog-test"
-        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native -Igui/vendor-src/qrcode \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
             gui/test/native-vault-restore-gtk.c gui/native/wallet_gtk.c gui/native/vault_pair_gtk.c gui/native/vault_backup_file.c \
             gui/native/vault_backup_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
             $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-restore-gtk-test"
-        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native -Igui/vendor-src/qrcode \
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
             gui/test/native-vault-receive-gtk.c gui/native/wallet_gtk.c gui/native/vault_pair_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
@@ -198,7 +198,7 @@ if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
         -o "$stage/native-devnet-test"
 fi
 # pkg-config's argument list is intentionally word-split.
-"$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $smoke $wallet_define $solo_define -Isrc -I"$stage/crossweb" \
+"$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $smoke $wallet_define $solo_define -Isrc -Igui/vendor-src/qrcode -I"$stage/crossweb" \
     $(pkg-config --cflags-only-I gtk+-3.0 webkit2gtk-4.1 libsoup-3.0 | sed 's/-I/-isystem /g') \
     $(pkg-config --cflags-only-other gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) \
     gui/native/linux.c gui/native/plugin.c gui/native/devnet.c gui/native/vault_backup_file.c gui/native/vault_backup_gtk.c gui/native/vault_qr_gtk.c \

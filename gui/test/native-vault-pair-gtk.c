@@ -12,6 +12,8 @@ typedef struct {
     const char *oracle;
     char **answers;
     unsigned phase;
+    gboolean rotating;
+    char *seen_frame;
     gint64 deadline;
 } Driver;
 
@@ -44,7 +46,7 @@ static gboolean drive(gpointer data)
     if (d->phase == 0) {
         REQUIRE(!gtk_entry_get_visibility(GTK_ENTRY(pass)));
         gtk_entry_set_text(GTK_ENTRY(find(win, "pair-vault-name")), "Rust GUI fixture");
-        gtk_spin_button_set_value(GTK_SPIN_BUTTON(find(win, "pair-vault-pool")), 2);
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(find(win, "pair-vault-pool")), d->rotating ? 16 : 2);
         gtk_entry_set_text(GTK_ENTRY(pass), "wrong");
         ++d->phase;
         gtk_dialog_response(GTK_DIALOG(win), 1);
@@ -57,13 +59,13 @@ static gboolean drive(gpointer data)
         GtkWidget *invite = find(win, "pair-vault-invite");
         char *code = g_strdup(gtk_label_get_text(GTK_LABEL(invite)));
         REQUIRE(g_str_has_prefix(code, "xslms1:i:"));
-        char *args[] = {(char *)d->oracle, code, NULL};
+        char *args[] = {(char *)d->oracle, code, d->rotating ? "rotating" : "legacy", NULL};
         gchar *output = NULL;
         gint exit_status;
         REQUIRE(g_spawn_sync(NULL, args, NULL, 0, NULL, NULL, &output, NULL, &exit_status, NULL));
         REQUIRE(g_spawn_check_wait_status(exit_status, NULL));
         d->answers = g_strsplit(output, "\n", -1);
-        REQUIRE(g_strv_length(d->answers) == 5);
+        REQUIRE(g_strv_length(d->answers) >= 7);
         g_free(output);
         g_free(code);
         gtk_entry_set_text(GTK_ENTRY(input), d->answers[0]);
@@ -71,7 +73,7 @@ static gboolean drive(gpointer data)
         gtk_dialog_response(GTK_DIALOG(win), 2);
     } else if (d->phase == 3 && strstr(detail, "different pairing session")) {
         gtk_entry_set_text(GTK_ENTRY(input), d->answers[1]);
-        ++d->phase;
+        d->phase = d->rotating ? 6 : 4;
         gtk_dialog_response(GTK_DIALOG(win), 2);
     } else if (d->phase == 4 && strstr(detail, "verified response supplies only one address")) {
         REQUIRE(!strstr(detail, d->answers[2]));
@@ -88,6 +90,34 @@ static gboolean drive(gpointer data)
     } else if (d->phase == 6 && strstr(detail, "Verified devnet setup")) {
         REQUIRE(strstr(detail,d->answers[2]) && strstr(detail,d->answers[3]));
         REQUIRE(strstr(detail,"Nothing was saved"));
+        GtkWidget *qr = find(win, "pair-vault-qr");
+        if (!gtk_widget_get_mapped(qr)) return G_SOURCE_CONTINUE;
+        GtkWidget *label = find(win, "pair-vault-frame-status");
+        const char *frame_label = gtk_label_get_text(GTK_LABEL(label));
+        if (d->rotating) {
+            REQUIRE(strstr(frame_label, "Animated QR"));
+            if (!d->seen_frame) {
+                d->seen_frame = g_strdup(frame_label);
+                return G_SOURCE_CONTINUE;
+            }
+            if (!strcmp(d->seen_frame, frame_label)) return G_SOURCE_CONTINUE;
+        } else REQUIRE(!strcmp(frame_label, "Final vault QR"));
+        GtkWidget *frame = find(win, "pair-vault-copy-frame");
+        GtkWidget *full = find(win, "pair-vault-copy-final");
+        GtkClipboard *clipboard = gtk_widget_get_clipboard(full, GDK_SELECTION_CLIPBOARD);
+        REQUIRE(gtk_widget_get_sensitive(frame));
+        gtk_button_clicked(GTK_BUTTON(frame));
+        char *text = gtk_clipboard_wait_for_text(clipboard);
+        gboolean matched = FALSE;
+        for (size_t i = 5; d->answers[i] && *d->answers[i]; ++i)
+            if (!g_strcmp0(text, d->answers[i])) matched = TRUE;
+        REQUIRE(matched);
+        g_free(text);
+        gtk_button_clicked(GTK_BUTTON(full));
+        text = gtk_clipboard_wait_for_text(clipboard);
+        REQUIRE(!g_strcmp0(text, d->answers[4]));
+        g_free(text);
+        gtk_clipboard_clear(clipboard);
         ++d->phase;
         gtk_dialog_response(GTK_DIALOG(win), GTK_RESPONSE_CLOSE);
         return G_SOURCE_REMOVE;
@@ -97,7 +127,7 @@ static gboolean drive(gpointer data)
 
 int main(int argc, char **argv)
 {
-    REQUIRE(argc == 3 && gtk_init_check(NULL, NULL));
+    REQUIRE((argc == 3 || argc == 4) && gtk_init_check(NULL, NULL));
     char phrase[XSL_BIP39_PHRASE_MAX], address[XSL_ADDRESS_TEXT_MAX];
     const uint8_t entropy[16] = {0};
     REQUIRE(xsl_wallet_create(argv[1], entropy, sizeof entropy, 1, "fixture", phrase, address) == XSL_WALLET_CREATE_OK);
@@ -108,11 +138,12 @@ int main(int argc, char **argv)
     REQUIRE(xsl_wallet_lock_acquire(argv[1], &lock) == XSL_WALLET_LOCK_OK);
     GtkWidget *parent = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_show(parent);
-    Driver d = {.oracle=argv[2],.deadline=g_get_monotonic_time()+40*G_TIME_SPAN_SECOND};
+    Driver d = {.oracle=argv[2],.rotating=argc == 4,.deadline=g_get_monotonic_time()+40*G_TIME_SPAN_SECOND};
     g_timeout_add(40, drive, &d);
     scruple_gui_vault_pair_run(GTK_WINDOW(parent), argv[1], &lock, &revision);
     REQUIRE(d.phase == 7);
     g_strfreev(d.answers);
+    g_free(d.seen_frame);
     REQUIRE(!lstat(argv[1], &after) && xsl_wallet_file_identity_equal(&revision,&after));
     REQUIRE(xsl_wallet_lock_matches(&lock,argv[1]));
     gtk_widget_destroy(parent);

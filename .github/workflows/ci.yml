@@ -246,6 +246,8 @@ jobs:
             build/gui-native/native-wallet-hd-pool-test "$scratch/hd-pool-wallet.json"
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" build/gui-native/native-vault-pair-gtk-test \
             "$scratch/pair-wallet.json" "$PWD/upstream/target/release/examples/c_multisig_gui_pair_oracle"
+          xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" build/gui-native/native-vault-pair-gtk-test \
+            "$scratch/pair-rotating.json" "$PWD/upstream/target/release/examples/c_multisig_gui_pair_oracle" rotating
           TMPDIR="$scratch" build/gui-native/native-devnet-test build/scruple-c-node
           TMPDIR="$scratch" xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
             build/gui-native/native-wallet-dialog-test
