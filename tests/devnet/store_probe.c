@@ -141,6 +141,12 @@ static int retention(const char *path, int keep_tip)
         assert(xsl_store_pruned_below(store, &below) && below == (i > 2 ? i - 1 : 0));
     }
     assert(xsl_store_utxo_count(store, &coins) && coins == 4);
+    XslStoreMinerDominance dominance;
+    assert(xsl_store_miner_dominance(store, &dominance) && dominance.height == 4 &&
+           !memcmp(dominance.tip, blocks[4].id, XSL_HASH_SIZE));
+    assert(dominance.summary.window == 2 && dominance.summary.unique_miners == 1 &&
+           dominance.summary.top[0].version == 1 && dominance.summary.top[0].blocks_won == 2 &&
+           dominance.summary.top[0].hash[0] == 0x42);
     XslHash owner;
     memset(owner, 0x42, sizeof owner);
     assert(xsl_store_seen_address(store, owner) == 1);
@@ -191,6 +197,8 @@ static int retention(const char *path, int keep_tip)
     assert(xsl_store_disconnect(store, blocks[3].id) == XSL_STORE_OK);
     assert(xsl_store_disconnect(store, blocks[2].id) == XSL_STORE_PRUNED);
     assert(xsl_store_tip(store, &parent) && !memcmp(parent.id, blocks[2].id, 32));
+    assert(xsl_store_miner_dominance(store, &dominance) && dominance.height == 2 &&
+           !memcmp(dominance.tip, blocks[2].id, XSL_HASH_SIZE) && !dominance.summary.window);
     xsl_store_close(store);
     puts("Pruning keeps headers and UTXOs, persists across handles, and rejects deep reorgs.");
     return 0;

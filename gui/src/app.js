@@ -3,6 +3,7 @@ import { readNode, hasNativeBridge } from './transport.js';
 import { requestForSearch } from './contract.js';
 import { difficultySnapshot, historyLimit, spacingSeconds } from './difficulty.js';
 import { supplyView } from './supply.js';
+import { dominanceView, winnerShare } from './dominance.js';
 
 const PAGES = [
   ['/', 'Overview', '01'], ['/node', 'Node & peers', '02'], ['/explorer', 'Explorer', '03'],
@@ -345,58 +346,101 @@ function supplyResults(view, height) {
       ]), 'No UTXOs indexed yet.')));
 }
 
-function supplyPanel() {
+function dominanceResults(view, height) {
+  return h('div', { class: 'stack' },
+    h('p', { class: 'muted' }, 'Last ' + view.window + ' blocks · ' +
+      view.unique + ' unique addresses · validated height ' + displayNumber(height)),
+    table(['Rank', 'Miner address', 'Blocks won', 'Share'], view.shown.map((row, i) => [
+      textCell(i + 1), textCell(row.address, true), textCell(row.blocks_won),
+      h('td', {}, h('progress', { value: row.blocks_won, max: view.window,
+        'aria-label': 'Share of recent blocks for ' + row.address }), ' ' +
+        winnerShare(row.blocks_won, view.window)),
+    ]), 'No recent non-genesis block bodies are available.'));
+}
+
+function analyticsPanel({ method, derive, render, title, label, panelClass = '', messages }) {
   const [visible, setVisible] = signal(false);
   const [status, setStatus] = signal({ message: '' });
-  let generation = 0, timer;
+  let generation = 0, timer, shownTip = '';
   function clear() {
     ++generation;
+    shownTip = '';
     clearTimeout(timer);
   }
   async function read(id) {
     try {
-      const result = await readNode('utxo_analytics');
+      const result = await readNode(method);
       if (id !== generation) return;
       if (result?.state === 'ready') {
         const info = await readNode('info');
         if (id !== generation) return;
-        const view = supplyView(info, result);
-        setStatus(view ? { view, height: info.height } : { message: 'The snapshot no longer matches the active tip. Checking again…' });
+        const view = derive(info, result);
+        if (view) {
+          // Preserve focus and text selection when polling an unchanged tip.
+          if (shownTip !== info.tip_hash) setStatus({ view, height: info.height });
+          shownTip = info.tip_hash;
+        } else {
+          shownTip = '';
+          setStatus({ message: 'The snapshot no longer matches the active tip. Checking again…' });
+        }
       } else {
-        const messages = {
-          deferred: 'Syncing blocks. Supply and the rich list will appear after initial block download.',
-          pending: 'Waiting for an active-tip analytics snapshot…',
-          unavailable: 'The local node could not complete the supply scan. Checking again…',
-        };
-        if (!Object.hasOwn(messages, result?.state)) throw new Error('Invalid supply analytics response.');
+        if (!Object.hasOwn(messages, result?.state)) throw new Error('Invalid chain analytics response.');
+        shownTip = '';
         setStatus({ message: messages[result.state] });
       }
       timer = setTimeout(() => read(id), 3000);
     } catch (error) {
-      if (id === generation) setStatus({ error: true, message: 'Supply analytics unavailable: ' + error.message });
+      if (id === generation) {
+        shownTip = '';
+        setStatus({ error: true, message: label + ' unavailable: ' + error.message });
+      }
     }
   }
+  const lower = label.toLowerCase();
   function toggle() {
     clear();
     const open = !visible();
     setVisible(open);
     if (open) {
-      setStatus({ message: 'Requesting supply analytics…' });
+      setStatus({ message: 'Requesting ' + lower + '…' });
       read(generation);
     }
   }
   return createComponent('section', {
-    attrs: { class: 'panel supply-panel' },
+    attrs: { class: 'panel analytics-panel ' + panelClass },
     children: [
-      h('h2', {}, 'Supply and address distribution'),
-      h('button', { type: 'button', onclick: toggle }, () => visible() ? 'Hide supply analytics' : 'Show supply analytics'),
+      h('h2', {}, title),
+      h('button', { type: 'button', onclick: toggle }, () => (visible() ? 'Hide ' : 'Show ') + lower),
       () => {
         if (!visible()) return null;
         const state = status();
-        return state.view ? supplyResults(state.view, state.height) : notice(state.message, state.error ? 'alert' : 'status');
+        return state.view ? render(state.view, state.height) : notice(state.message, state.error ? 'alert' : 'status');
       },
     ],
     onUnmount: clear,
+  });
+}
+
+function supplyPanel() {
+  return analyticsPanel({
+    method: 'utxo_analytics', derive: supplyView, render: supplyResults,
+    title: 'Supply and address distribution', label: 'Supply analytics', panelClass: 'supply-panel',
+    messages: {
+      deferred: 'Syncing blocks. Supply and the rich list will appear after initial block download.',
+      pending: 'Waiting for an active-tip analytics snapshot…',
+      unavailable: 'The local node could not complete the supply scan. Checking again…',
+    },
+  });
+}
+
+function dominancePanel() {
+  return analyticsPanel({
+    method: 'miner_dominance', derive: dominanceView, render: dominanceResults,
+    title: 'Recent block winners', label: 'Miner rankings', panelClass: 'dominance-panel',
+    messages: {
+      pending: 'Waiting for an active-tip miner ranking…',
+      unavailable: 'The local node could not read recent block winners. Checking again…',
+    },
   });
 }
 
@@ -441,5 +485,5 @@ defineRoute({ path: '/mempool', component: () => layout('/mempool', 'Inspect pen
   readPanel(() => readNode('mempool'), mempoolPage)) });
 defineRoute({ path: '/wallet', component: () => layout('/wallet', 'Wallet operations require a native wallet backend.', wallet()) });
 defineRoute({ path: '/visualizer', component: () => layout('/visualizer', 'Read the node’s difficulty projection and recent active-chain history.',
-  h('div', { class: 'stack' }, readPanel(readDifficulty, visualizer), supplyPanel())) });
+  h('div', { class: 'stack' }, readPanel(readDifficulty, visualizer), supplyPanel(), dominancePanel())) });
 startApp('#app');

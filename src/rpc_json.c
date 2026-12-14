@@ -363,6 +363,8 @@ XslRpcJson xsl_rpc_json_request(const unsigned char *bytes, size_t size, XslRpcP
     if (!strcmp(method, "info")) return XSL_RPC_JSON_INFO;
     if (!strcmp(method, "utxo_analytics"))
         return nonempty ? XSL_RPC_JSON_PARAMS : XSL_RPC_JSON_UTXO_ANALYTICS;
+    if (!strcmp(method, "miner_dominance"))
+        return nonempty ? XSL_RPC_JSON_PARAMS : XSL_RPC_JSON_MINER_DOMINANCE;
     if (!strcmp(method, "get_block")) return XSL_RPC_JSON_GET_BLOCK;
     if (!strcmp(method, "get_tx")) return XSL_RPC_JSON_GET_TX;
     if (!strcmp(method, "submit_tx")) return XSL_RPC_JSON_SUBMIT_TX;

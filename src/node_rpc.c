@@ -40,17 +40,33 @@ typedef struct {
     XslHash payout;
 } RpcMineJob;
 
-enum { ANALYTICS_BUDGET_MS = 10000, ANALYTICS_INTERVAL_MS = 30000 };
+enum { ANALYTICS_BUDGET_MS = 10000, UTXO_INTERVAL_MS = 30000,
+       DOMINANCE_IBD_INTERVAL_MS = 2000 };
+typedef enum { ANALYTICS_UTXO, ANALYTICS_DOMINANCE, ANALYTICS_COUNT } AnalyticsKind;
+
+typedef struct {
+    XslHash tip;
+    uint64_t height;
+    union {
+        XslUtxoAnalytics utxo;
+        XslMinerDominance dominance;
+    } data;
+} RpcAnalyticsResult;
+
+typedef struct {
+    int requested, running, have_result, failed;
+    int64_t next_scan;
+    XslHash target;
+    RpcAnalyticsResult cached;
+} AnalyticsSlot;
 
 typedef struct {
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t ready;
     XslStore *reader;
-    int wakefd, stopping, requested, running, have_result, failed;
-    int64_t next_scan;
-    XslHash target;
-    XslStoreUtxoAnalytics cached;
+    int wakefd, stopping;
+    AnalyticsSlot slots[ANALYTICS_COUNT];
 } RpcAnalytics;
 
 struct XslRpc {
@@ -1895,28 +1911,55 @@ static int analytics_cancel(void *ctx)
     return now < 0 || now >= budget->deadline || poll(&wake, 1, 0) != 0;
 }
 
+static int read_analytics(RpcAnalytics *a, AnalyticsKind kind, const XslHash target,
+                          AnalyticsBudget *budget, RpcAnalyticsResult *result)
+{
+    if (kind == ANALYTICS_UTXO) {
+        XslStoreUtxoAnalytics snapshot;
+        if (!xsl_store_utxo_analytics_bounded(a->reader, target, analytics_cancel, budget, &snapshot))
+            return 0;
+        memcpy(result->tip, snapshot.tip, XSL_HASH_SIZE);
+        result->height = snapshot.height;
+        result->data.utxo = snapshot.summary;
+    } else {
+        XslStoreMinerDominance snapshot;
+        if (!xsl_store_miner_dominance_bounded(a->reader, target, analytics_cancel, budget, &snapshot))
+            return 0;
+        memcpy(result->tip, snapshot.tip, XSL_HASH_SIZE);
+        result->height = snapshot.height;
+        result->data.dominance = snapshot.summary;
+    }
+    return 1;
+}
+
 static void *serve_analytics(void *ctx)
 {
     RpcAnalytics *a = ctx;
+    AnalyticsKind next = ANALYTICS_UTXO;
     pthread_mutex_lock(&a->lock);
     while (!a->stopping) {
-        while (!a->requested && !a->stopping) pthread_cond_wait(&a->ready, &a->lock);
-        if (a->stopping) break;
+        if (!a->slots[next].requested) next = (next + 1) % ANALYTICS_COUNT;
+        if (!a->slots[next].requested) {
+            pthread_cond_wait(&a->ready, &a->lock);
+            continue;
+        }
+        AnalyticsKind kind = next;
+        next = (next + 1) % ANALYTICS_COUNT;
+        AnalyticsSlot *slot = &a->slots[kind];
         XslHash target;
-        memcpy(target, a->target, sizeof target);
-        a->requested = 0;
-        a->running = 1;
+        memcpy(target, slot->target, sizeof target);
+        slot->requested = 0;
+        slot->running = 1;
         pthread_mutex_unlock(&a->lock);
         int64_t now = millis();
         AnalyticsBudget budget = {a->wakefd, now + ANALYTICS_BUDGET_MS};
-        XslStoreUtxoAnalytics snapshot;
-        int ok = now >= 0 && xsl_store_utxo_analytics_bounded(
-            a->reader, target, analytics_cancel, &budget, &snapshot);
+        RpcAnalyticsResult result = {0};
+        int ok = now >= 0 && read_analytics(a, kind, target, &budget, &result);
         pthread_mutex_lock(&a->lock);
-        if (ok) a->cached = snapshot;
-        a->have_result = ok;
-        a->failed = !ok;
-        a->running = 0;
+        if (ok) slot->cached = result;
+        slot->have_result = ok;
+        slot->failed = !ok;
+        slot->running = 0;
     }
     pthread_mutex_unlock(&a->lock);
     return NULL;
@@ -1954,66 +1997,92 @@ static void stop_analytics(RpcAnalytics *a)
     free(a);
 }
 
-static void get_utxo_analytics(Exchange *x)
+static const char *request_analytics(RpcAnalytics *a, AnalyticsKind kind, int ibd,
+                                     const XslIndexedHeader *tip, RpcAnalyticsResult *result)
+{
+    if (kind == ANALYTICS_UTXO && ibd) return "deferred";
+    int64_t now = millis();
+    if (!a || now < 0) return "unavailable";
+    pthread_mutex_lock(&a->lock);
+    AnalyticsSlot *slot = &a->slots[kind];
+    int new_tip = memcmp(slot->target, tip->id, XSL_HASH_SIZE) != 0;
+    const char *state = "pending";
+    if (slot->have_result && slot->cached.height == tip->height &&
+        !memcmp(tip->id, slot->cached.tip, XSL_HASH_SIZE)) {
+        *result = slot->cached;
+        state = "ready";
+    } else if (!slot->requested && !slot->running) {
+        /* Rust allows fresh-tip block analytics immediately outside IBD.
+         * Back off briefly if this exact tip failed, to avoid retry loops. */
+        if (now >= slot->next_scan || (kind == ANALYTICS_DOMINANCE && !ibd && new_tip)) {
+            memcpy(slot->target, tip->id, XSL_HASH_SIZE);
+            slot->requested = 1;
+            slot->next_scan = now + (kind == ANALYTICS_UTXO ? UTXO_INTERVAL_MS : DOMINANCE_IBD_INTERVAL_MS);
+            pthread_cond_signal(&a->ready);
+        } else if (slot->failed && !new_tip) {
+            state = "unavailable";
+        }
+    }
+    pthread_mutex_unlock(&a->lock);
+    return state;
+}
+
+static void render_utxo_analytics(Output *out, const XslUtxoAnalytics *s)
+{
+    print(out, ",\"total_supply_grains\":\"%" PRIu64 "\",\"unique_funded_addresses\":\"%" PRIu64
+               "\",\"single_coin_addresses\":\"%" PRIu64 "\",\"non_top5_solo_addresses\":\"%" PRIu64
+               "\",\"non_top5_solo_grains\":\"%" PRIu64 "\",\"rich_list\":[",
+          s->total_supply_grains, s->unique_funded_addresses, s->single_coin_addresses,
+          s->non_top5_solo_addresses, s->non_top5_solo_grains);
+    for (size_t i = 0; i < s->rich_count; ++i) {
+        const XslFundedAddress *r = &s->rich[i];
+        char address[XSL_ADDRESS_TEXT_MAX];
+        if (!xsl_address_format_legacy(r->version, r->hash, address, sizeof address)) { out->ok = 0; return; }
+        print(out, "%s{\"address\":\"%s\",\"balance\":\"%" PRIu64
+                   "\",\"utxo_count\":\"%" PRIu64 "\",\"coinbase_utxo_count\":\"%" PRIu64 "\"}",
+              i ? "," : "", address, r->grains, r->utxos, r->coinbase_utxos);
+    }
+    print(out, "]");
+}
+
+static void render_miner_dominance(Output *out, const XslMinerDominance *s)
+{
+    print(out, ",\"dominance_window\":%zu,\"unique_recent_miners\":%zu,\"recent_dominance\":[",
+          s->window, s->unique_miners);
+    for (size_t i = 0; i < s->count; ++i) {
+        const XslMinerRank *r = &s->top[i];
+        char address[XSL_ADDRESS_TEXT_MAX] = "unknown";
+        if (r->version && !xsl_address_format_legacy(r->version, r->hash, address, sizeof address)) {
+            out->ok = 0;
+            return;
+        }
+        print(out, "%s{\"address\":\"%s\",\"blocks_won\":%zu}", i ? "," : "", address, r->blocks_won);
+    }
+    print(out, "]");
+}
+
+static void get_analytics(Exchange *x, AnalyticsKind kind)
 {
     XslStore *store = x->server->store;
     XslIndexedHeader tip, best;
     if (!xsl_store_read_begin(store)) goto unavailable;
     int ok = xsl_store_tip(store, &tip) && xsl_store_best_header(store, &best, NULL);
     if (!xsl_store_read_end(store) || !ok) goto unavailable;
-    RpcAnalytics *a = x->server->analytics;
-    XslStoreUtxoAnalytics result;
-    const char *state = "unavailable";
-    int have = 0;
-    int64_t now = millis();
-    if (tip.height < best.height) {
-        state = "deferred";
-    } else if (a && now >= 0) {
-        pthread_mutex_lock(&a->lock);
-        if (a->have_result && a->cached.height == tip.height &&
-            !memcmp(tip.id, a->cached.tip, sizeof tip.id)) {
-            have = 1;
-            result = a->cached;
-            state = "ready";
-        } else if (a->requested || a->running) {
-            state = "pending";
-        } else if (now >= a->next_scan) {
-            memcpy(a->target, tip.id, sizeof tip.id);
-            a->requested = 1;
-            a->next_scan = now + ANALYTICS_INTERVAL_MS;
-            pthread_cond_signal(&a->ready);
-            state = "pending";
-        } else if (!a->failed || memcmp(a->target, tip.id, sizeof tip.id)) {
-            state = "pending";
-        }
-        pthread_mutex_unlock(&a->lock);
-    }
+    RpcAnalyticsResult result;
+    const char *state = request_analytics(x->server->analytics, kind, tip.height < best.height, &tip, &result);
     char buffer[8192], tip_hex[65];
     Output out = {.p = buffer, .left = sizeof buffer, .ok = 1};
     hexstr(tip.id, XSL_HASH_SIZE, tip_hex);
     print(&out, "{\"ok\":true,\"result\":{\"state\":\"%s\",\"height\":%" PRIu64
                 ",\"tip_hash\":\"%s\"", state, tip.height, tip_hex);
-    if (have) {
-        const XslUtxoAnalytics *s = &result.summary;
-        print(&out, ",\"total_supply_grains\":\"%" PRIu64 "\",\"unique_funded_addresses\":\"%" PRIu64
-                    "\",\"single_coin_addresses\":\"%" PRIu64 "\",\"non_top5_solo_addresses\":\"%" PRIu64
-                    "\",\"non_top5_solo_grains\":\"%" PRIu64 "\",\"rich_list\":[",
-              s->total_supply_grains, s->unique_funded_addresses, s->single_coin_addresses,
-              s->non_top5_solo_addresses, s->non_top5_solo_grains);
-        for (size_t i = 0; i < s->rich_count; ++i) {
-            const XslFundedAddress *r = &s->rich[i];
-            char address[XSL_ADDRESS_TEXT_MAX];
-            if (!xsl_address_format_legacy(r->version, r->hash, address, sizeof address)) goto unavailable;
-            print(&out, "%s{\"address\":\"%s\",\"balance\":\"%" PRIu64
-                        "\",\"utxo_count\":\"%" PRIu64 "\",\"coinbase_utxo_count\":\"%" PRIu64 "\"}",
-                  i ? "," : "", address, r->grains, r->utxos, r->coinbase_utxos);
-        }
-        print(&out, "]");
+    if (!strcmp(state, "ready")) {
+        if (kind == ANALYTICS_UTXO) render_utxo_analytics(&out, &result.data.utxo);
+        else render_miner_dominance(&out, &result.data.dominance);
     }
     print(&out, "}}");
     if (out.ok) { reply(x, "200 OK", "", buffer); return; }
 unavailable:
-    error_reply(x, "200 OK", "", "Could not read UTXO analytics");
+    error_reply(x, "200 OK", "", "Could not read chain analytics");
 }
 
 static void handle(XslRpc *rpc, int fd)
@@ -2077,7 +2146,9 @@ static void handle(XslRpc *rpc, int fd)
     } else if (method == XSL_RPC_JSON_DSPROOFS) {
         get_dsproofs(&x);
     } else if (method == XSL_RPC_JSON_UTXO_ANALYTICS) {
-        get_utxo_analytics(&x);
+        get_analytics(&x, ANALYTICS_UTXO);
+    } else if (method == XSL_RPC_JSON_MINER_DOMINANCE) {
+        get_analytics(&x, ANALYTICS_DOMINANCE);
     } else if (method == XSL_RPC_JSON_INFO) {
         char *result = malloc(RESPONSE_MAX);
         if (result) {

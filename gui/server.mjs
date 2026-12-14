@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { validateCall } from './src/contract.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const STATIC = /^\/(?:index\.html|style\.css|src\/(?:app|contract|difficulty|supply|transport)\.js|vendor\/(?:basedom|crossweb)\/[a-z_-]+\.js)$/;
+const STATIC = /^\/(?:index\.html|style\.css|src\/(?:app|contract|difficulty|dominance|supply|transport)\.js|vendor\/(?:basedom|crossweb)\/[a-z_-]+\.js)$/;
 const MIME = { '.js': 'text/javascript; charset=utf-8', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const ROUTES = new Set(['/', '/overview', '/node', '/explorer', '/mempool', '/wallet', '/visualizer']);
 const RPC_LIMIT = 2_200_000;

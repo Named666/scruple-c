@@ -82,7 +82,7 @@ th { color: var(--muted); font-weight: 650; }
 .cadence-late { fill: var(--error); }
 .cadence-target { stroke: var(--text); stroke-dasharray: 6 5; vector-effect: non-scaling-stroke; }
 
-.supply-panel > .stack { margin-top: .9rem; }
+.analytics-panel > .stack { margin-top: .9rem; }
 .supply-chart { margin: .7rem 0 0; }
 .supply-chart svg { display: block; width: 100%; height: 1.25rem; border-radius: .25rem; }
 .supply-chart ul { padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1rem; list-style: none; font-size: .85rem; }
@@ -95,3 +95,5 @@ th { color: var(--muted); font-weight: 650; }
 .supply-5 { --seg: var(--caution); }
 .supply-other { --seg: var(--muted); }
 .supply-solo { --seg: #59a976; }
+
+.dominance-panel progress { width: 6rem; height: .7rem; accent-color: var(--accent); vertical-align: middle; }

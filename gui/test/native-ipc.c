@@ -80,12 +80,15 @@ int main(int argc, char **argv)
     const char *analytics = getenv("SCRUPLE_NATIVE_IPC_ANALYTICS");
     if (analytics) {
         int supported = !strcmp(analytics, "1");
-        body = read("utxo_analytics", "{}", supported);
-        if (supported) {
-            static const char *const state[] = {"state"};
-            REQUIRE(xsl_json_fields(body, state, &v, 1));
-            REQUIRE(xsl_json_utf8(v, value, sizeof value, &len));
-            REQUIRE(!strcmp(value, "pending") || !strcmp(value, "ready"));
+        const char *analytics_methods[] = {"utxo_analytics", "miner_dominance"};
+        for (size_t i = 0; i < sizeof analytics_methods / sizeof *analytics_methods; ++i) {
+            body = read(analytics_methods[i], "{}", supported);
+            if (supported) {
+                static const char *const state[] = {"state"};
+                REQUIRE(xsl_json_fields(body, state, &v, 1));
+                REQUIRE(xsl_json_utf8(v, value, sizeof value, &len));
+                REQUIRE(!strcmp(value, "pending") || !strcmp(value, "ready"));
+            }
         }
     }
 

@@ -4,6 +4,7 @@
 #include "block.h"
 #include "header_index.h"
 #include "utxo_analytics.h"
+#include "miner_dominance.h"
 
 typedef struct XslStore XslStore;
 /* Notification after a durable active-tip change, with the calling thread's
@@ -56,6 +57,18 @@ int xsl_store_utxo_analytics(XslStore *, XslStoreUtxoAnalytics *);
 int xsl_store_utxo_analytics_bounded(XslStore *, const uint8_t *expected_tip,
                                     int (*cancel)(void *), void *, XslStoreUtxoAnalytics *);
 int xsl_store_has_txindex(const XslStore *);
+typedef struct {
+    XslHash tip;
+    uint64_t height;
+    XslMinerDominance summary;
+} XslStoreMinerDominance;
+/* Recent available active bodies only; excludes genesis, side and pending
+ * blocks. Reads one snapshot and leaves output unchanged on failure. */
+int xsl_store_miner_dominance(XslStore *, XslStoreMinerDominance *);
+/* Exact requested tip; accepts available active bodies even during IBD.
+ * The optional cancellation callback must not reenter SQLite. */
+int xsl_store_miner_dominance_bounded(XslStore *, const uint8_t *expected_tip,
+                                     int (*cancel)(void *), void *, XslStoreMinerDominance *);
 /* The best header path is independent of the active, body-validated tip.
  * For lookup by height, 1 = found, 0 = absent, -1 = error. */
 int xsl_store_best_header(XslStore *, XslIndexedHeader *, int *has_body);

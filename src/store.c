@@ -906,6 +906,61 @@ int xsl_store_utxo_analytics(XslStore *s, XslStoreUtxoAnalytics *out)
     return xsl_store_utxo_analytics_bounded(s, NULL, NULL, NULL, out);
 }
 
+int xsl_store_miner_dominance_bounded(XslStore *s, const uint8_t *expected_tip,
+                                     int (*cancel)(void *), void *ctx, XslStoreMinerDominance *out)
+{
+    if (!s || !out || (cancel && cancel(ctx)) || !xsl_store_read_begin(s)) return 0;
+    if (cancel) sqlite3_progress_handler(s->db, 1024, cancel, ctx);
+    XslIndexedHeader tip;
+    uint64_t first;
+    int ok = xsl_store_tip(s, &tip) && (!expected_tip || !memcmp(tip.id, expected_tip, XSL_HASH_SIZE)) &&
+             xsl_store_pruned_below(s, &first);
+    uint8_t low[HEIGHT];
+    if (ok) encode_be(low, HEIGHT, first ? first : 1);
+    const Bytes bound = {low, HEIGHT};
+    /* Only a small prefix of each body's first coinbase reaches the caller.
+     * Descending primary-key range; no full body parsing or side lookups. */
+    sqlite3_stmt *q = ok ? query(s,
+        "SELECT h,substr(body,?2,?3) FROM active WHERE h>=?1 AND length(body)>0"
+        " ORDER BY h DESC LIMIT ?4", &bound, 1) : NULL;
+    ok = q && sqlite3_bind_int(q, 2, XSL_HEADER_SIZE + 1) == SQLITE_OK &&
+         sqlite3_bind_int(q, 3, XSL_COINBASE_PAYOUT_PREFIX_MAX) == SQLITE_OK &&
+         sqlite3_bind_int(q, 4, XSL_DOMINANCE_WINDOW) == SQLITE_OK;
+    XslBlockMiner blocks[XSL_DOMINANCE_WINDOW];
+    size_t n = 0;
+    int step = SQLITE_DONE;
+    while (ok && (step = sqlite3_step(q)) == SQLITE_ROW) {
+        uint8_t key[HEIGHT];
+        XslOutput payout;
+        if (n == XSL_DOMINANCE_WINDOW || !blob(q, 0, key, HEIGHT)) { ok = 0; break; }
+        uint64_t height = decode_be(key, HEIGHT);
+        const uint8_t *prefix = sqlite3_column_blob(q, 1);
+        size_t size = (size_t)sqlite3_column_bytes(q, 1);
+        if (height > tip.height || !prefix ||
+            xsl_coinbase_payout_prefix(prefix, size, height, &payout) != XSL_WIRE_OK) {
+            ok = 0;
+            break;
+        }
+        blocks[n].height = height;
+        blocks[n].version = payout.version;
+        memcpy(blocks[n++].hash, payout.address, XSL_HASH_SIZE);
+    }
+    XslStoreMinerDominance result;
+    if (ok) ok = step == SQLITE_DONE && xsl_miner_dominance(blocks, n, &result.summary);
+    sqlite3_finalize(q);
+    if (cancel) sqlite3_progress_handler(s->db, 0, NULL, NULL);
+    if (!xsl_store_read_end(s) || !ok || (cancel && cancel(ctx))) return 0;
+    result.height = tip.height;
+    memcpy(result.tip, tip.id, XSL_HASH_SIZE);
+    *out = result;
+    return 1;
+}
+
+int xsl_store_miner_dominance(XslStore *s, XslStoreMinerDominance *out)
+{
+    return xsl_store_miner_dominance_bounded(s, NULL, NULL, NULL, out);
+}
+
 int xsl_store_has_txindex(const XslStore *s)
 {
     return s->txindex_enabled;

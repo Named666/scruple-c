@@ -62,6 +62,7 @@ static int read_request(XslJsonView payload, Read *read)
     else if (!strcmp(method, "peers")) read->method = XSL_RPC_READ_PEERS;
     else if (!strcmp(method, "mempool")) read->method = XSL_RPC_READ_MEMPOOL;
     else if (!strcmp(method, "utxo_analytics")) read->method = XSL_RPC_READ_UTXO_ANALYTICS;
+    else if (!strcmp(method, "miner_dominance")) read->method = XSL_RPC_READ_MINER_DOMINANCE;
     else if (!strcmp(method, "get_headers")) {
         read->method = XSL_RPC_READ_HEADERS;
         return exact_fields(values[1], count, &param, 1) && xsl_json_uint(param, &read->number) &&

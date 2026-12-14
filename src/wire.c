@@ -331,6 +331,24 @@ XslWireStatus xsl_block_count_prefix(const uint8_t *bytes, size_t len, size_t *c
     return r.error;
 }
 
+XslWireStatus xsl_coinbase_payout_prefix(const uint8_t *bytes, size_t len,
+                                        uint64_t height, XslOutput *out)
+{
+    Reader r = {bytes, len, 0, XSL_WIRE_OK};
+    if (!read_varint(&r, XSL_MAX_BLOCK_TX) || read_le(&r, 1) != 1 ||
+        read_varint(&r, UINT64_MAX) != height || !read_varint(&r, XSL_MAX_TX_IO))
+        reject(&r, XSL_WIRE_BOUNDS);
+    const uint8_t *destination = take(&r, 33);
+    uint64_t value = read_varint(&r, UINT64_MAX);
+    if (r.error == XSL_WIRE_OK) {
+        if (destination[0] != 1 && destination[0] != 2) return XSL_WIRE_BOUNDS;
+        XslOutput first = {.version = destination[0], .amount = value};
+        memcpy(first.address, destination + 1, sizeof first.address);
+        *out = first;
+    }
+    return r.error;
+}
+
 XslWireStatus xsl_scan_block(const uint8_t *data, size_t len, XslBlockWire *out,
                              XslTxVisitor visit, void *context)
 {

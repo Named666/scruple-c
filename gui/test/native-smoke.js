@@ -80,6 +80,23 @@ const hideSupply = await wait('hide supply control', () =>
   [...document.querySelectorAll('button')].find(el => el.textContent === 'Hide supply analytics'));
 hideSupply.click();
 await wait('supply closes', () => !heading('On-chain address rich list (top 15)'));
+const rankings = await wait('miner rankings control', () =>
+  [...document.querySelectorAll('button')].find(el => el.textContent === 'Show miner rankings'));
+rankings.click();
+await wait('miner rankings via typed IPC', () => {
+  if (typeof expectSupply === 'undefined') return text('No recent non-genesis block bodies are available.') ||
+    document.querySelector('.dominance-panel progress') || text('Miner rankings unavailable:');
+  if (!expectSupply) return text('Miner rankings unavailable:') && !document.querySelector('.dominance-panel progress');
+  if (height.tip === 0) return text('No recent non-genesis block bodies are available.');
+  const rows = [...document.querySelectorAll('.dominance-panel tbody tr')];
+  return height.tip === 2 && text('Last 2 blocks · 2 unique addresses') && rows.length === 2 &&
+    rows.every(row => row.querySelector('progress')?.value === 1 &&
+      row.querySelector('progress')?.max === 2 && row.textContent.includes('50%'));
+});
+const hideRankings = await wait('hide miner rankings control', () =>
+  [...document.querySelectorAll('button')].find(el => el.textContent === 'Hide miner rankings'));
+hideRankings.click();
+await wait('miner rankings closes', () => !document.querySelector('.dominance-panel progress'));
 await click('/wallet', 'Wallet');
 await wait('wallet gate', () => heading('Wallet not available in this build'));
 const theme = await wait('theme', () =>

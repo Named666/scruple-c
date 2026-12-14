@@ -266,11 +266,16 @@ static char *request(XslRpcReadMethod method, uint64_t height, const char *const
     if (!body) return NULL;
     int n;
     if ((method == XSL_RPC_READ_INFO || method == XSL_RPC_READ_PEERS ||
-         method == XSL_RPC_READ_MEMPOOL || method == XSL_RPC_READ_UTXO_ANALYTICS) && !count) {
-        if (method == XSL_RPC_READ_UTXO_ANALYTICS && height) { free(body); return NULL; }
+         method == XSL_RPC_READ_MEMPOOL || method == XSL_RPC_READ_UTXO_ANALYTICS ||
+         method == XSL_RPC_READ_MINER_DOMINANCE) && !count) {
+        if ((method == XSL_RPC_READ_UTXO_ANALYTICS || method == XSL_RPC_READ_MINER_DOMINANCE) && height) {
+            free(body);
+            return NULL;
+        }
         const char *name = method == XSL_RPC_READ_INFO ? "info" :
                            method == XSL_RPC_READ_PEERS ? "peers" :
-                           method == XSL_RPC_READ_MEMPOOL ? "mempool" : "utxo_analytics";
+                           method == XSL_RPC_READ_MEMPOOL ? "mempool" :
+                           method == XSL_RPC_READ_UTXO_ANALYTICS ? "utxo_analytics" : "miner_dominance";
         n = snprintf(body, capacity, "{\"method\":\"%s\",\"params\":{}}", name);
     } else if (method == XSL_RPC_READ_HEADERS && !count && height >= 1 && height <= XSL_RPC_HEADER_READ_LIMIT)
         n = snprintf(body, capacity, "{\"method\":\"get_headers\",\"params\":{\"count\":%" PRIu64 "}}", height);
