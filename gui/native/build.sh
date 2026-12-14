@@ -178,6 +178,11 @@ if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
         $(pkg-config --cflags-only-other gtk+-3.0) \
         gui/test/native-vault-backup-gtk.c gui/native/vault_backup_file.c gui/native/vault_backup_gtk.c \
         build/libscruple.a $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-backup-gtk-test"
+    "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
+        $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
+        $(pkg-config --cflags-only-other gtk+-3.0) \
+        gui/test/native-vault-qr-gtk.c gui/native/vault_qr_gtk.c \
+        build/libscruple.a $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-qr-gtk-test"
     "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -I"$stage/crossweb" \
         gui/test/native-ipc.c gui/native/plugin.c src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
         build/libscruple.a -o "$stage/native-ipc-test"
@@ -189,7 +194,7 @@ fi
 "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror $smoke $wallet_define $solo_define -Isrc -I"$stage/crossweb" \
     $(pkg-config --cflags-only-I gtk+-3.0 webkit2gtk-4.1 libsoup-3.0 | sed 's/-I/-isystem /g') \
     $(pkg-config --cflags-only-other gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) \
-    gui/native/linux.c gui/native/plugin.c gui/native/devnet.c gui/native/vault_backup_file.c gui/native/vault_backup_gtk.c \
+    gui/native/linux.c gui/native/plugin.c gui/native/devnet.c gui/native/vault_backup_file.c gui/native/vault_backup_gtk.c gui/native/vault_qr_gtk.c \
     src/rpc_client.c src/rpc_json.c "$stage/plug.o" "$stage/ipc.o" \
     "$@" build/libscruple.a $(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 libsoup-3.0) -o "$stage/$binary"
 # Stage assets only after the native executable has linked successfully.
@@ -197,7 +202,7 @@ rm -rf "$out/assets"
 mv "$stage/assets" "$out/assets"
 mv "$stage/$binary" "$out/$binary"
 if [ -f "$stage/native-ipc-test" ]; then
-    mv "$stage/native-ipc-test" "$stage/native-devnet-test" "$stage/native-vault-backup-file-test" "$stage/native-vault-backup-gtk-test" "$out/"
+    mv "$stage/native-ipc-test" "$stage/native-devnet-test" "$stage/native-vault-backup-file-test" "$stage/native-vault-backup-gtk-test" "$stage/native-vault-qr-gtk-test" "$out/"
 fi
 if [ -f "$stage/native-solo-dialog-test" ]; then
     mv "$stage/native-solo-dialog-test" "$out/"
