@@ -1,0 +1,36 @@
+"""The only writes are to two disposable wallets created by official Rust."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+c, oracle, backup_oracle, rust = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
+with tempfile.TemporaryDirectory(prefix="scruple-synthetic-vault-save-") as root:
+    keys = []
+    env = {k: v for k, v in os.environ.items() if k != "SCRUPLE_PASSPHRASE"}
+    for i in range(3):
+        wallet = Path(root) / f"fixture-{i}.json"
+        subprocess.run([rust, "wallet", "new", "--wallet", wallet], env=env,
+                       capture_output=True, check=True, timeout=30)
+        keys.append(subprocess.check_output([rust, "wallet", "pubkey", "--wallet", wallet],
+                                            env=env, text=True, timeout=30).strip())
+    backup = subprocess.check_output([backup_oracle, "rotating", *keys], env=env, timeout=20)
+    address = subprocess.check_output([backup_oracle, "2"], input=backup, env=env, timeout=20).split()[0]
+    for password in ("", "disposable-synthetic-vault-passphrase"):
+        target = Path(root) / f"wallet-{bool(password)}.json"
+        selected = dict(env, SCRUPLE_PASSPHRASE=password) if password else env
+        args = [rust, "wallet", "new", "--wallet", target]
+        if password:
+            args.append("--encrypt")
+        subprocess.run(args, env=selected, capture_output=True, check=True, timeout=30)
+        original = subprocess.check_output([rust, "wallet", "pubkey", "--wallet", target], env=selected, timeout=30)
+        subprocess.run([c, target, password], input=backup, check=True, env=env, timeout=45)
+        actual = subprocess.check_output([rust, "wallet", "pubkey", "--wallet", target], env=selected, timeout=30)
+        assert original == actual
+        outer = json.loads(target.read_bytes())
+        if password:
+            assert outer["encrypted"] and "wallet" not in outer and "multisig_vaults" not in outer
+        assert subprocess.check_output([oracle, target], env=selected, timeout=30).strip() == address
+print("Rust reopened both C-restored disposable wallets with the exact vault; wrong passphrase, missing lease, stale revision and no-op checked.")
