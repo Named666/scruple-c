@@ -6,16 +6,24 @@
 #include "wallet_crypto.h"
 #include "wallet_file.h"
 #include "wallet_multisig_pool.h"
+#include "qrcodegen.h"
 
 #include <openssl/rand.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { PREPARE = 1, VERIFY, DOWNGRADE, ENTRY_LIMIT = 4096 };
+enum { PREPARE = 1, VERIFY, DOWNGRADE, ENTRY_LIMIT = 4096,
+       QR_SINGLE_MAX = 2953, QR_INTERVAL_MS = 360, QR_BORDER = 4 };
 
 typedef struct {
     GtkWidget *dialog, *config, *name, *account, *threshold, *total, *pool, *password;
-    GtkWidget *input, *invitation, *result;
+    GtkWidget *input, *invitation, *result, *transfer, *drawing, *frame_status, *copy_frame;
+    char *full, *compact, frame[QR_SINGLE_MAX+1];
+    size_t frame_index;
+    XslMsQrChunkPlan plan;
+    guint timer;
+    uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
+    gboolean qr_ok;
     const char *path;
     const XslWalletLock *lease;
     struct stat revision;
@@ -70,6 +78,31 @@ static int fresh(uint8_t session[static 8])
     return 0;
 }
 
+static char *encode_final(const XslMultisigFinal *f, size_t *length)
+{
+    size_t n;
+    if (!xsl_multisig_final_encode(f, NULL, 0, &n)) return NULL;
+    char *code = malloc(n+1);
+    if (code && !xsl_multisig_final_encode(f, code, n+1, length)) {
+        free(code);
+        return NULL;
+    }
+    return code;
+}
+
+static void prepare_transfer(Pair *p)
+{
+    XslMultisigFinal full;
+    size_t n;
+    if (!xsl_multisig_pair_final(p->session, 0, &full)) return;
+    p->full = encode_final(&full, &n);
+    if (!p->full) return;
+    p->compact = encode_final(&p->final, &n);
+    if (p->compact)
+        (void)xsl_msqr_chunk_plan(p->compact, n,
+            n <= QR_SINGLE_MAX ? QR_SINGLE_MAX : XSL_MSQR_CHUNK_DEFAULT, &p->plan);
+}
+
 static void work(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
     (void)source;
@@ -92,6 +125,7 @@ static void work(GTask *task, gpointer source, gpointer data, GCancellable *canc
             p->final_verified = xsl_multisig_pair_final(p->session, 1, &p->final) &&
                 xsl_multisig_final_inspect(&p->final, XSL_DEVNET, p->invite.session, p->invite.public_key,
                     cancelled, cancel, &p->view) == XSL_MS_FINAL_OK && p->view.known_key_index >= 0;
+        if (p->final_verified && !cancelled(cancel)) prepare_transfer(p);
     }
     g_task_return_boolean(task, TRUE);
 }
@@ -105,6 +139,67 @@ static const char *rejection(const Pair *p)
     if (p->accept_result == XSL_MS_PAIR_PROOF && p->proof == XSL_MS_POP_WRONG_SESSION)
         return "This response belongs to a different pairing session.";
     return "Could not verify the cosigner response. No slot was changed.";
+}
+
+static gboolean draw_qr(GtkWidget *widget, cairo_t *cr, gpointer data)
+{
+    Pair *p = data;
+    if (!p->qr_ok) return FALSE;
+    int side = qrcodegen_getSize(p->qr), extent = side + 2*QR_BORDER;
+    int width = gtk_widget_get_allocated_width(widget), height = gtk_widget_get_allocated_height(widget);
+    int scale = (width < height ? width : height) / extent;
+    if (scale < 1) return FALSE;
+    int x = (width-extent*scale)/2, y = (height-extent*scale)/2;
+    cairo_set_source_rgb(cr, 1, 1, 1);
+    cairo_rectangle(cr, x, y, extent*scale, extent*scale);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0, 0, 0);
+    for (int row = 0; row < side; ++row)
+        for (int col = 0; col < side; ++col)
+            if (qrcodegen_getModule(p->qr, col, row))
+                cairo_rectangle(cr, x+(col+QR_BORDER)*scale, y+(row+QR_BORDER)*scale, scale, scale);
+    cairo_fill(cr);
+    return FALSE;
+}
+
+static void render_frame(Pair *p)
+{
+    size_t n;
+    uint8_t work[qrcodegen_BUFFER_LEN_MAX];
+    p->qr_ok = xsl_msqr_chunk_frame(&p->plan, p->frame_index, p->frame, sizeof p->frame, &n) &&
+        qrcodegen_encodeText(p->frame, work, p->qr, n > 260 ? qrcodegen_Ecc_LOW : qrcodegen_Ecc_MEDIUM,
+                             1, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, false);
+    if (p->qr_ok) {
+        gchar *label = p->plan.count == 1 ? g_strdup("Final vault QR") :
+            g_strdup_printf("Animated QR · Frame %zu / %zu", p->frame_index+1, p->plan.count);
+        gtk_label_set_text(GTK_LABEL(p->frame_status), label);
+        g_free(label);
+    } else gtk_label_set_text(GTK_LABEL(p->frame_status), "QR unavailable. You can still copy the complete code.");
+    gtk_widget_set_visible(p->drawing, p->qr_ok);
+    gtk_widget_set_sensitive(p->copy_frame, p->qr_ok);
+    gtk_widget_queue_draw(p->drawing);
+}
+
+static gboolean advance_frame(gpointer data)
+{
+    Pair *p = data;
+    if (p->destroyed || !current(p)) {
+        p->timer = 0;
+        if (!p->destroyed) gtk_widget_hide(p->transfer);
+        return G_SOURCE_REMOVE;
+    }
+    p->frame_index = (p->frame_index+1) % p->plan.count;
+    render_frame(p);
+    return G_SOURCE_CONTINUE;
+}
+
+static void copy_code(GtkButton *button, gpointer data)
+{
+    Pair *p = data;
+    if (!p->full || !p->final_verified || !current(p)) return;
+    const char *content = GTK_WIDGET(button) == p->copy_frame ? (p->qr_ok ? p->frame : NULL) : p->full;
+    if (content) gtk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button), GDK_SELECTION_CLIPBOARD),
+                                        content, -1);
 }
 
 static void show_session(Pair *p)
@@ -138,6 +233,11 @@ static void show_session(Pair *p)
         p->view.identity.address, p->view.identity.security_code);
     status(p, detail);
     g_free(detail);
+    if (p->full) {
+        gtk_widget_show(p->transfer);
+        render_frame(p);
+        if (p->plan.count > 1) p->timer = g_timeout_add(QR_INTERVAL_MS, advance_frame, p);
+    }
 }
 
 static void complete(GObject *source, GAsyncResult *result, gpointer data)
@@ -256,6 +356,7 @@ static void destroyed(GtkWidget *widget, gpointer data)
     (void)widget;
     Pair *p = data;
     p->destroyed = TRUE;
+    if (p->timer) { g_source_remove(p->timer); p->timer = 0; }
     if (p->cancel) g_cancellable_cancel(p->cancel);
 }
 
@@ -334,7 +435,26 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     gtk_widget_set_sensitive(p.input, FALSE);
     set_action(&p, VERIFY, FALSE);
     set_action(&p, DOWNGRADE, FALSE);
+    p.transfer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_box_pack_start(GTK_BOX(box), p.transfer, FALSE, FALSE, 0);
+    p.drawing = gtk_drawing_area_new();
+    gtk_widget_set_name(p.drawing, "pair-vault-qr");
+    gtk_widget_set_size_request(p.drawing, 280, 280);
+    gtk_box_pack_start(GTK_BOX(p.transfer), p.drawing, FALSE, FALSE, 0);
+    g_signal_connect(p.drawing, "draw", G_CALLBACK(draw_qr), &p);
+    p.frame_status = gtk_label_new("");
+    gtk_widget_set_name(p.frame_status, "pair-vault-frame-status");
+    gtk_box_pack_start(GTK_BOX(p.transfer), p.frame_status, FALSE, FALSE, 0);
+    GtkWidget *copy_full = gtk_button_new_with_label("Copy complete public vault code");
+    gtk_widget_set_name(copy_full, "pair-vault-copy-final");
+    gtk_box_pack_start(GTK_BOX(p.transfer), copy_full, FALSE, FALSE, 0);
+    g_signal_connect(copy_full, "clicked", G_CALLBACK(copy_code), &p);
+    p.copy_frame = gtk_button_new_with_label("Copy current QR frame");
+    gtk_widget_set_name(p.copy_frame, "pair-vault-copy-frame");
+    gtk_box_pack_start(GTK_BOX(p.transfer), p.copy_frame, FALSE, FALSE, 0);
+    g_signal_connect(p.copy_frame, "clicked", G_CALLBACK(copy_code), &p);
     gtk_widget_show_all(p.dialog);
+    gtk_widget_hide(p.transfer);
     while (!p.destroyed) {
         const gint response = gtk_dialog_run(GTK_DIALOG(p.dialog));
         if (response != PREPARE && response != VERIFY && response != DOWNGRADE) break;
@@ -353,5 +473,7 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     xsl_multisig_response_free(p.pending);
     xsl_multisig_pair_free(p.session);
     xsl_msqr_assembler_free(p.frames);
+    free(p.compact);
+    free(p.full);
     g_object_unref(p.dialog);
 }

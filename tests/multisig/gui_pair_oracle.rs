@@ -1,4 +1,6 @@
-use scruple::crypto::generate_keypair_from_seed;
+use bip39::Mnemonic;
+use scruple::crypto::{derive_multisig_pubkey, generate_keypair_from_seed};
+use scruple::multisig_qr::{encode_chunked_qr, DEFAULT_QR_CHUNK_CHARS, MAX_SINGLE_QR_CHARS};
 use scruple::multisig_qr::{CosignerRole, FinalVaultPayload, MultisigQrMessage, PairingResponse, VaultCosignerEntry};
 
 fn main() {
@@ -7,6 +9,12 @@ fn main() {
         _ => panic!("expected invite"),
     };
     assert!(invite.callback_url.is_none());
+    let rotating = std::env::args().nth(2).as_deref() == Some("rotating");
+    let seed = Mnemonic::from_entropy(&[0; 16]).unwrap().to_seed("");
+    assert_eq!(invite.initiator_pubkey, derive_multisig_pubkey(&seed, invite.account, 0));
+    let remote_extra: Vec<_> = if rotating {
+        (1..invite.pool_size).map(|i| generate_keypair_from_seed([i as u8+101; 32]).0).collect()
+    } else { Vec::new() };
     let (key, secret) = generate_keypair_from_seed([101; 32]);
     let mut incorrect = invite.session_id;
     incorrect[0] ^= 1;
@@ -14,14 +22,27 @@ fn main() {
     for session in [incorrect, invite.session_id] {
         let response = PairingResponse::create_signed_with_pool(
             invite.network, session, &invite.initiator_pubkey, CosignerRole::Phone, "Fixture phone".into(),
-            key, &secret, Vec::new(),
+            key, &secret, remote_extra.clone(),
         ).unwrap();
         println!("{}", response.encode().unwrap());
     }
+    let mut local = VaultCosignerEntry::single(invite.initiator_role,
+        invite.initiator_label, invite.initiator_pubkey);
+    let mut remote = VaultCosignerEntry::single(CosignerRole::Phone, "Fixture phone".into(), key);
+    if rotating {
+        local.extra_pubkeys = (1..invite.pool_size)
+            .map(|i| derive_multisig_pubkey(&seed, invite.account, i as u32)).collect();
+        remote.extra_pubkeys = remote_extra;
+    }
     let final_vault = FinalVaultPayload::new_with_account(invite.network, invite.session_id,
-        invite.threshold, invite.vault_name, invite.account, vec![
-            VaultCosignerEntry::single(invite.initiator_role, invite.initiator_label, invite.initiator_pubkey),
-            VaultCosignerEntry::single(CosignerRole::Phone, "Fixture phone".into(), key),
-        ]).unwrap();
+        invite.threshold, invite.vault_name, invite.account, vec![local, remote]).unwrap();
     println!("{}\n{}", final_vault.bech32m_address().unwrap(), final_vault.security_code().unwrap());
+    let payload = final_vault.encode().unwrap();
+    println!("{payload}");
+    if payload.len() <= MAX_SINGLE_QR_CHARS { println!("{payload}"); }
+    else {
+        for frame in encode_chunked_qr(&payload, DEFAULT_QR_CHUNK_CHARS).unwrap() {
+            println!("{frame}");
+        }
+    }
 }
