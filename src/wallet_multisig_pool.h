@@ -25,6 +25,15 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_pool(const uint8_t *seed,
 XslWalletMultisigPoolStatus xsl_wallet_multisig_pool_document(const XslWalletDocument *,
     uint32_t account, size_t count, XslWalletPoolCancel, XslWalletPoolProgress, void *, uint8_t **);
 
+/* Check one exact saved public key against an authenticated encrypted
+ * document's HD account/index. No full-pool derivation, key export, signing
+ * or file access. Caller must own the document and protect its lease and
+ * revision. Result unchanged on cancellation or invalid/failed derivation. */
+XslWalletMultisigPoolStatus xsl_wallet_multisig_key_matches_document(
+    const XslWalletDocument *, uint32_t account, uint32_t index,
+    const uint8_t expected[static XSL_SQISIGN_KEY_BYTES], XslWalletPoolCancel,
+    void *context, int *matches);
+
 /* Read-only desktop adapter. Use only after explicit password entry for the
  * selected encrypted wallet. The caller holds and serializes the wallet
  * lease, and supplies the exact revision from before the prompt. A changed

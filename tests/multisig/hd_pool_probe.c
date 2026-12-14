@@ -36,17 +36,28 @@ static void progress(void *p, size_t done, size_t total)
     }
 }
 
+static void next_key(uint8_t expected[static XSL_SQISIGN_KEY_BYTES])
+{
+    char encoded[2*XSL_SQISIGN_KEY_BYTES+2];
+    CHECK(fgets(encoded,sizeof encoded,stdin));
+    CHECK(encoded[sizeof encoded-2] == '\n');
+    CHECK(xsl_wallet_unhex(encoded, sizeof encoded-2, expected));
+}
+
 static void match(const uint8_t *keys, size_t count)
 {
     for (size_t i = 0; i < count; ++i) {
-        char encoded[2*XSL_SQISIGN_KEY_BYTES+2];
-        CHECK(fgets(encoded,sizeof encoded,stdin));
-        CHECK(encoded[sizeof encoded-2] == '\n');
         uint8_t expected[XSL_SQISIGN_KEY_BYTES];
-        CHECK(xsl_wallet_unhex(encoded, sizeof encoded-2, expected));
+        next_key(expected);
         CHECK(!memcmp(keys+i*XSL_SQISIGN_KEY_BYTES,expected,sizeof expected));
     }
 }
+
+static int count_cancel_calls(void *context)
+{
+    return ++*(int *)context == 3;
+}
+
 
 int main(int argc, char **argv)
 {
@@ -85,6 +96,28 @@ int main(int argc, char **argv)
     free(keys);
     CHECK(xsl_wallet_multisig_pool(seed,0,0,0,NULL,NULL,NULL,&keys) == XSL_WALLET_MS_POOL_OK && !keys);
     xsl_wallet_crypto_wipe(seed, sizeof seed);
+    XslWalletDocument doc;
+    CHECK(xsl_wallet_document_load(file, 1, pass, "fixture", &doc) == XSL_WALLET_VIEW_OK);
+    const uint32_t accounts[] = {0, 41, UINT32_MAX}, slots[] = {0, 4, UINT32_MAX};
+    int found = 77;
+    for (size_t i = 0; i < sizeof accounts / sizeof *accounts; ++i) {
+        uint8_t key[XSL_SQISIGN_KEY_BYTES];
+        next_key(key);
+        CHECK(xsl_wallet_multisig_key_matches_document(&doc, accounts[i], slots[i], key,
+            NULL, NULL, &found) == XSL_WALLET_MS_POOL_OK && found == 1);
+        CHECK(xsl_wallet_multisig_key_matches_document(&doc, accounts[i], slots[i] ^ 1u, key,
+            NULL, NULL, &found) == XSL_WALLET_MS_POOL_OK && found == 0);
+        int calls = 0;
+        found = 77;
+        CHECK(xsl_wallet_multisig_key_matches_document(&doc, accounts[i], slots[i], key,
+            count_cancel_calls, &calls, &found) == XSL_WALLET_MS_POOL_CANCELLED && calls == 3 && found == 77);
+        CHECK(xsl_wallet_multisig_key_matches_document(NULL, accounts[i], slots[i], key,
+            NULL, NULL, &found) == XSL_WALLET_MS_POOL_INVALID && found == 77);
+    }
+    xsl_wallet_document_wipe(&doc);
+    CHECK(fgetc(stdin) == EOF && !lstat(file,&after) && xsl_wallet_file_identity_equal(&identity,&after));
+    puts("Three exact Rust HD slots matched; wrong slots and cancellation rejected.");
+
     t = (Tracker){.touch=file};
     keys = &sentinel;
     CHECK(xsl_wallet_multisig_pool_leased(file, pass, "fixture", &lease, &identity,
