@@ -165,6 +165,27 @@ fn main() {
         }
         return;
     }
+    if mode == "encode-json-max" {
+        let mut q = sample(0);
+        q.spent_inputs[0].outpoint = OutPoint { height: u64::MAX, tx_index: u32::MAX, out_index: u32::MAX };
+        q.spent_inputs[0].utxo.txid = [255;32];
+        q.spent_inputs[0].utxo.output.amount = u64::MAX;
+        q.outputs[0].amount = u64::MAX - 1;
+        println!("{}", CosignRequestPayload::new(Network::Devnet,q).unwrap().encode().unwrap());
+        return;
+    }
+    if mode == "export-json" {
+        for line in io::stdin().lock().lines() {
+            let line = line.unwrap();
+            if let Ok(MultisigQrMessage::CosignRequest(q)) = MultisigQrMessage::decode(&line) {
+                let json = serde_json::to_string(&q.partial_tx).unwrap();
+                let decoded: PartialTx = serde_json::from_str(&json).unwrap();
+                assert_eq!(decoded, q.partial_tx);
+                println!("{json}");
+            } else { println!("invalid"); }
+        }
+        return;
+    }
     if mode == "inspect" || mode == "tag" {
         for line in io::stdin().lock().lines() {
             let line = line.unwrap();
