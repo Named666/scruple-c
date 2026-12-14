@@ -1,0 +1,27 @@
+#ifndef XSL_MULTISIG_COSIGN_VERIFY_H
+#define XSL_MULTISIG_COSIGN_VERIFY_H
+
+#include "block.h"
+#include "multisig_cosign.h"
+
+typedef struct {
+    XslCosignMeasure amounts;
+    XslHash txid, digest;
+    size_t authorizations, complete_authorizations;
+} XslCosignReview;
+
+typedef enum { XSL_COSIGN_REVIEW_OK, XSL_COSIGN_REVIEW_INVALID, XSL_COSIGN_REVIEW_BACKEND,
+               XSL_COSIGN_REVIEW_CANCELLED, XSL_COSIGN_REVIEW_RESOURCE } XslCosignReviewStatus;
+
+/* Exact Rust v0.0.7 signature ownership and digest checks using the claimed
+ * input data, NOT a chain lookup. Even a complete result cannot establish
+ * that inputs exist, remain unspent, or are mature. Never signs or submits.
+ * Optional final bytes (both pointers supplied or neither) are caller-owned;
+ * if signatures are incomplete sets bytes=NULL and size=0 on success.
+ * Invalid, unbound or unrelated signatures do not count. A verifier backend
+ * error is not treated as an invalid signature. Outputs unchanged on error. */
+XslCosignReviewStatus xsl_cosign_review(const XslCosignRequest *, XslNetwork expected,
+    XslVerifySignature, void *verify_context, int (*cancelled)(void *), void *cancel_context,
+    XslCosignReview *, uint8_t **final_bytes, size_t *final_size);
+
+#endif

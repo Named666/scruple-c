@@ -154,13 +154,13 @@ int main(int argc, char **argv)
     }
     const char *sources[] = {
         "src/wire.c", "src/commitment.c", "src/difficulty.c", "src/header_index.c", "src/block.c", "src/mempool.c", "src/sqisign.c", "src/sqi_field.c", "src/sqi_curve.c", "src/sqi_pairing.c", "src/sqi_challenge.c", "src/p2p_wire.c", "src/wallet_hd.c", "src/address.c", "src/wallet_entropy.c", "src/wallet_file.c", "src/wallet_quote.c", "src/wallet_rbf_quote.c",
-        "src/pool_work.c", "src/utxo_analytics.c", "src/miner_dominance.c", "src/multisig_descriptor.c", "src/multisig_public_pool.c", "src/multisig_manual.c", "src/base64url.c", "src/multisig_invite.c", "src/multisig_pop.c", "src/multisig_qr_codec.c", "src/multisig_response.c", "src/multisig_final.c", "src/multisig_chunks.c", "src/multisig_key_share.c", "src/multisig_pair_session.c", "src/multisig_cosign.c",
+        "src/pool_work.c", "src/utxo_analytics.c", "src/miner_dominance.c", "src/multisig_descriptor.c", "src/multisig_public_pool.c", "src/multisig_manual.c", "src/base64url.c", "src/multisig_invite.c", "src/multisig_pop.c", "src/multisig_qr_codec.c", "src/multisig_response.c", "src/multisig_final.c", "src/multisig_chunks.c", "src/multisig_key_share.c", "src/multisig_pair_session.c", "src/multisig_cosign.c", "src/multisig_cosign_verify.c",
         "src/multisig_backup_check.c", "src/multisig_backup_json.c", "src/multisig_rotation.c", "src/rpc_json.c", "vendor/blake3/blake3.c",
         "vendor/blake3/blake3_dispatch.c", "vendor/blake3/blake3_portable.c"
     };
     const char *objects[] = {
         "build/wire.o", "build/commitment.o", "build/difficulty.o", "build/header_index.o", "build/block.o", "build/mempool.o", "build/sqisign.o", "build/sqi_field.o", "build/sqi_curve.o", "build/sqi_pairing.o", "build/sqi_challenge.o", "build/p2p_wire.o", "build/wallet_hd.o", "build/address.o", "build/wallet_entropy.o", "build/wallet_file.o", "build/wallet_quote.o", "build/wallet_rbf_quote.o",
-        "build/pool_work.o", "build/utxo_analytics.o", "build/miner_dominance.o", "build/multisig_descriptor.o", "build/multisig_public_pool.o", "build/multisig_manual.o", "build/base64url.o", "build/multisig_invite.o", "build/multisig_pop.o", "build/multisig_qr_codec.o", "build/multisig_response.o", "build/multisig_final.o", "build/multisig_chunks.o", "build/multisig_key_share.o", "build/multisig_pair_session.o", "build/multisig_cosign.o",
+        "build/pool_work.o", "build/utxo_analytics.o", "build/miner_dominance.o", "build/multisig_descriptor.o", "build/multisig_public_pool.o", "build/multisig_manual.o", "build/base64url.o", "build/multisig_invite.o", "build/multisig_pop.o", "build/multisig_qr_codec.o", "build/multisig_response.o", "build/multisig_final.o", "build/multisig_chunks.o", "build/multisig_key_share.o", "build/multisig_pair_session.o", "build/multisig_cosign.o", "build/multisig_cosign_verify.o",
         "build/multisig_backup_check.o", "build/multisig_backup_json.o", "build/multisig_rotation.o", "build/rpc_json.o", "build/blake3.o",
         "build/blake3_dispatch.o", "build/blake3_portable.o"
     };

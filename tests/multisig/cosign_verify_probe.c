@@ -1,0 +1,66 @@
+#define _POSIX_C_SOURCE 200809L
+#include "multisig_cosign_verify.h"
+#include "sqi_verify_ref.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(v) do { if (!(v)) { fprintf(stderr,"cosign verify:%d: %s\n",__LINE__,#v); exit(1); } } while (0)
+
+static int backend_failure(void *ctx, const uint8_t *key, const XslHash hash, const uint8_t *sig)
+{
+    (void)ctx; (void)key; (void)hash; (void)sig;
+    return -1;
+}
+
+static int stop(void *data) { return data != NULL; }
+
+static int matches(const uint8_t *bytes, size_t n, const char *hex)
+{
+    static const char digits[]="0123456789abcdef";
+    if (strlen(hex)!=n*2) return 0;
+    for (size_t i=0; i<n; ++i)
+        if (hex[2*i]!=digits[bytes[i]>>4] || hex[2*i+1]!=digits[bytes[i]&15]) return 0;
+    return 1;
+}
+
+int main(void)
+{
+    char *line = NULL;
+    size_t cap = 0;
+    unsigned count = 0, complete = 0;
+    while (getline(&line,&cap,stdin)>0) {
+        const char *network = strtok(line," \n"), *id = strtok(NULL," \n"), *digest = strtok(NULL," \n");
+        const char *wire = strtok(NULL," \n"), *code = strtok(NULL," \n");
+        CHECK(network && id && digest && wire && code && !strtok(NULL," \n"));
+        XslCosignRequest *request;
+        CHECK(xsl_cosign_decode(code,strlen(code),&request));
+        XslNetwork expected = (XslNetwork)strtoul(network,NULL,10);
+        uint8_t marker, *out = &marker;
+        size_t size = 19;
+        XslCosignReview result;
+        CHECK(xsl_cosign_review(request,(XslNetwork)((expected+1)%3), xsl_verify_signature_reference,NULL,
+            NULL,NULL,&result,&out,&size)==XSL_COSIGN_REVIEW_INVALID && out==&marker && size==19);
+        CHECK(xsl_cosign_review(request,expected,xsl_verify_signature_reference,NULL,stop,&marker,
+            &result,&out,&size)==XSL_COSIGN_REVIEW_CANCELLED && out==&marker && size==19);
+        if (request->signature_count)
+            CHECK(xsl_cosign_review(request,expected,backend_failure,NULL,NULL,NULL,&result,&out,&size)==
+                XSL_COSIGN_REVIEW_BACKEND && out==&marker && size==19);
+        CHECK(xsl_cosign_review(request,expected,xsl_verify_signature_reference,NULL,NULL,NULL,&result,&out,&size)==
+            XSL_COSIGN_REVIEW_OK);
+        CHECK(matches(result.txid,XSL_HASH_SIZE,id) && matches(result.digest,XSL_HASH_SIZE,digest));
+        CHECK(result.authorizations==2 && result.complete_authorizations<=2);
+        if (!strcmp(wire,"-")) CHECK(!out && !size && result.complete_authorizations<2);
+        else {
+            CHECK(out && matches(out,size,wire) && result.complete_authorizations==2);
+            ++complete;
+        }
+        free(out);
+        xsl_cosign_free(request);
+        ++count;
+    }
+    CHECK(count==27 && complete==9);
+    free(line);
+    puts("Matched 27 Rust txids/digests and nine complete witness encodings; corrupt/spent-data changes never counted.");
+    return 0;
+}
