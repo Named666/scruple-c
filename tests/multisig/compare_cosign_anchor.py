@@ -57,6 +57,7 @@ def main(probe, rust, daemon, oracle, gtk=None):
                                    f"0 of {coin['utxo']['output']['addr_version']} approvals",
                                    f"{amount} grains to {call(oracle, 'live-recipient')}",
                                    f"height {before['height']}", before["tip_hash"],
+                                   "Fee rate:", "High fee: over 0.01 XSL and over 5% even counting all outputs.",
                                    "Pending spends were not checked.")
                     else:
                         phrases = ({"invalid": "Invalid request or wrong network",

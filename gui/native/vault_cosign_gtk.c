@@ -1,5 +1,6 @@
 #include "vault_cosign_gtk.h"
 #include "address.h"
+#include "cosign_fee.h"
 #include "multisig_chunks.h"
 #include "sqi_verify_ref.h"
 #include "wallet_cosign_inspect.h"
@@ -55,9 +56,28 @@ static char *summary(const XslCosignInspection *r)
     g_string_append(text, "\nSigning digest: ");
     append_hash(text, r->transaction.digest);
     g_string_append_printf(text, "\nFee: %" PRIu64 " grains\nEstimated signed size: %zu bytes"
-        "\nComplete authorizations: %zu of %zu\n\nRequested outputs (no change inferred):",
+        "\nComplete authorizations: %zu of %zu",
         r->transaction.amounts.fee, r->transaction.amounts.final_bytes,
         r->transaction.complete_authorizations, r->transaction.authorizations);
+    const XslCosignMeasure *amounts = &r->transaction.amounts;
+    int fee_flags = xsl_cosign_fee_flags(amounts,amounts->output_total);
+    if (fee_flags < 0) {
+        g_string_free(text, TRUE);
+        return g_strdup("Could not verify the request's fee totals.");
+    }
+    char rate[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_formatd(rate,sizeof rate,"%.2f",(double)amounts->fee / (double)amounts->final_bytes);
+    g_string_append_printf(text,"\nFee rate: %s grains per byte",rate);
+    if (fee_flags) {
+        g_string_append(text,"\nHigh fee: ");
+        if (fee_flags & XSL_COSIGN_FEE_ABSOLUTE) g_string_append(text,"over 0.01 XSL");
+        if (fee_flags == (XSL_COSIGN_FEE_ABSOLUTE | XSL_COSIGN_FEE_RELATIVE))
+            g_string_append(text," and ");
+        if (fee_flags & XSL_COSIGN_FEE_RELATIVE)
+            g_string_append(text,"over 5% even counting all outputs");
+        g_string_append(text,". Verify every output before proceeding.");
+    }
+    g_string_append(text, "\n\nRequested outputs (no change inferred):");
     for (size_t i = 0; i < r->output_count; ++i) {
         char address[XSL_ADDRESS_TEXT_MAX];
         const XslOutput *out = &r->outputs[i];
