@@ -7,10 +7,22 @@
 #include "wallet_sqi.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 static int cancelled(XslWalletPoolCancel cancel, void *context)
 {
     return cancel && cancel(context);
+}
+
+static int derive_public(const uint8_t *seed, uint32_t account, uint32_t index,
+    uint8_t out[static XSL_SQISIGN_KEY_BYTES])
+{
+    uint8_t child[32], secret[XSL_SQISIGN_SECRET_KEY_BYTES];
+    xsl_wallet_multisig_child_seed(seed, account, index, child);
+    const int ok = xsl_sqi_keypair_from_seed(child, out, secret);
+    xsl_wallet_crypto_wipe(child, sizeof child);
+    xsl_sqi_secret_key_wipe(secret);
+    return ok;
 }
 
 XslWalletMultisigPoolStatus xsl_wallet_multisig_pool(const uint8_t *seed,
@@ -25,12 +37,10 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_pool(const uint8_t *seed,
     for (size_t offset = 0; offset < count; ++offset) {
         if (cancelled(cancel, context)) { result = XSL_WALLET_MS_POOL_CANCELLED; break; }
         const uint32_t index = offset > UINT32_MAX - start ? UINT32_MAX : start + (uint32_t)offset;
-        uint8_t child[32], secret[XSL_SQISIGN_SECRET_KEY_BYTES];
-        xsl_wallet_multisig_child_seed(seed, account, index, child);
-        const int ok = xsl_sqi_keypair_from_seed(child, public_keys + offset * XSL_SQISIGN_KEY_BYTES, secret);
-        xsl_wallet_crypto_wipe(child, sizeof child);
-        xsl_sqi_secret_key_wipe(secret);
-        if (!ok) { result = XSL_WALLET_MS_POOL_CRYPTO; break; }
+        if (!derive_public(seed, account, index, public_keys + offset * XSL_SQISIGN_KEY_BYTES)) {
+            result = XSL_WALLET_MS_POOL_CRYPTO;
+            break;
+        }
         if (progress) progress(context, offset + 1, count);
     }
     if (result == XSL_WALLET_MS_POOL_OK && cancelled(cancel, context))
@@ -57,6 +67,28 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_pool_document(const XslWalletDoc
     XslWalletMultisigPoolStatus result = document_seed(doc, seed) ?
         xsl_wallet_multisig_pool(seed, account, 0, count, cancel, progress, context, keys) :
         XSL_WALLET_MS_POOL_INVALID;
+    xsl_wallet_crypto_wipe(seed, sizeof seed);
+    return result;
+}
+
+XslWalletMultisigPoolStatus xsl_wallet_multisig_key_matches_document(
+    const XslWalletDocument *doc, uint32_t account, uint32_t index,
+    const uint8_t expected[static XSL_SQISIGN_KEY_BYTES], XslWalletPoolCancel cancel,
+    void *context, int *matches)
+{
+    if (!matches) return XSL_WALLET_MS_POOL_INVALID;
+    if (cancelled(cancel, context)) return XSL_WALLET_MS_POOL_CANCELLED;
+    uint8_t seed[64], derived[XSL_SQISIGN_KEY_BYTES];
+    XslWalletMultisigPoolStatus result = XSL_WALLET_MS_POOL_INVALID;
+    if (document_seed(doc, seed)) {
+        if (cancelled(cancel, context)) result = XSL_WALLET_MS_POOL_CANCELLED;
+        else if (!derive_public(seed, account, index, derived)) result = XSL_WALLET_MS_POOL_CRYPTO;
+        else if (cancelled(cancel, context)) result = XSL_WALLET_MS_POOL_CANCELLED;
+        else {
+            *matches = memcmp(expected, derived, sizeof derived) == 0;
+            result = XSL_WALLET_MS_POOL_OK;
+        }
+    }
     xsl_wallet_crypto_wipe(seed, sizeof seed);
     return result;
 }
