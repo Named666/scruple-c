@@ -14,10 +14,10 @@ static int unchanged(const struct stat *a, const struct stat *b)
            a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
 }
 
-ScrupleVaultFileResult scruple_vault_backup_file(const char *path, XslNetwork network,
-    int (*cancelled)(void *), void *context, XslBackupPreview *preview)
+static ScrupleVaultFileResult checked_file(const char *path, XslNetwork network,
+    int (*cancelled)(void *), void *context, XslBackupPreview *preview, XslBackupRecord **record)
 {
-    if (!path || !*path || !preview) return SCRUPLE_VAULT_FILE_UNREADABLE;
+    if (!path || !*path || (!preview && !record)) return SCRUPLE_VAULT_FILE_UNREADABLE;
     if (cancelled && cancelled(context)) return SCRUPLE_VAULT_FILE_CANCELLED;
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return SCRUPLE_VAULT_FILE_UNREADABLE;
@@ -41,7 +41,10 @@ ScrupleVaultFileResult scruple_vault_backup_file(const char *path, XslNetwork ne
     }
     if (fstat(fd, &after)) goto done;
     if (!unchanged(&before, &after)) { result = SCRUPLE_VAULT_FILE_CHANGED; goto done; }
-    switch (xsl_multisig_backup_preview(bytes, size, network, cancelled, context, preview)) {
+    XslBackupCheck checked = record ?
+        xsl_multisig_backup_record_prepare(bytes, size, network, cancelled, context, record) :
+        xsl_multisig_backup_preview(bytes, size, network, cancelled, context, preview);
+    switch (checked) {
     case XSL_BACKUP_OK: result = SCRUPLE_VAULT_FILE_OK; break;
     case XSL_BACKUP_CANCELLED: result = SCRUPLE_VAULT_FILE_CANCELLED; break;
     default: result = SCRUPLE_VAULT_FILE_INVALID; break;
@@ -50,4 +53,16 @@ done:
     free(bytes);
     (void)close(fd);
     return result;
+}
+
+ScrupleVaultFileResult scruple_vault_backup_file(const char *path, XslNetwork network,
+    int (*cancelled)(void *), void *context, XslBackupPreview *preview)
+{
+    return checked_file(path, network, cancelled, context, preview, NULL);
+}
+
+ScrupleVaultFileResult scruple_vault_backup_record_file(const char *path, XslNetwork network,
+    int (*cancelled)(void *), void *context, XslBackupRecord **record)
+{
+    return checked_file(path, network, cancelled, context, NULL, record);
 }

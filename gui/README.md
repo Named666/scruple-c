@@ -103,8 +103,10 @@ If Playwright was installed outside this project, supply its absolute ESM entry 
 
 In the Linux desktop, choose **Preview vault backup…**, select the expected network,
 and choose the local `.scruple-vault.json` file. **Verify** checks the backup and
-shows the vault policy, address and security code. It does not open a wallet,
-prove control of any key, or import the vault. Never select a seed backup or
+shows the vault policy, address and security code without changing the wallet.
+With the optional wallet toolbar and an open managed private devnet wallet,
+**Save restored vault…** presents a separate review before saving the public
+metadata. It does not prove control of any key or import private keys. Never select a seed backup or
 private wallet file for this public backup workflow.
 
 ### Native wallet files (Linux)

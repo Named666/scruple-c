@@ -1,22 +1,29 @@
 #include "vault_backup_gtk.h"
 #include "vault_backup_file.h"
 
+enum { RESTORE = 1 };
+
 typedef struct {
     GtkWidget *dialog, *network, *chooser, *status;
     GCancellable *cancel;
-    gboolean destroyed;
+    GtkWindow *host;
+    ScrupleVaultRestore restore;
+    XslBackupRecord *record;
+    gboolean destroyed, reviewing;
+    unsigned long generation;
 } PreviewDialog;
 
 typedef struct {
     gchar *path;
     XslNetwork network;
-    XslBackupPreview preview;
+    XslBackupRecord *record;
     ScrupleVaultFileResult result;
 } PreviewJob;
 
 typedef struct {
     GtkWindow *parent;
     gboolean managed_devnet;
+    ScrupleVaultRestore restore;
 } PreviewOwner;
 
 static unsigned active_workers;
@@ -25,7 +32,24 @@ static void destroy_job(gpointer opaque)
 {
     PreviewJob *job = opaque;
     g_free(job->path);
+    xsl_multisig_backup_record_free(job->record);
     g_free(job);
+}
+
+static void release_preview(PreviewDialog *ui)
+{
+    ++ui->generation;
+    xsl_multisig_backup_record_free(ui->record);
+    ui->record = NULL;
+    if (!ui->destroyed && ui->restore)
+        gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), RESTORE, FALSE);
+}
+
+static void destroy_preview(gpointer opaque)
+{
+    PreviewDialog *ui = opaque;
+    xsl_multisig_backup_record_free(ui->record);
+    g_free(ui);
 }
 
 static int cancelled(void *opaque)
@@ -37,7 +61,7 @@ static void work(GTask *task, gpointer source, gpointer opaque, GCancellable *ca
 {
     (void)source;
     PreviewJob *job = opaque;
-    job->result = scruple_vault_backup_file(job->path, job->network, cancelled, cancel, &job->preview);
+    job->result = scruple_vault_backup_record_file(job->path, job->network, cancelled, cancel, &job->record);
     g_task_return_boolean(task, TRUE);
 }
 
@@ -63,7 +87,12 @@ static void complete(GObject *source, GAsyncResult *result, gpointer opaque)
         if (finished && job->result == SCRUPLE_VAULT_FILE_OK) {
             const char *network = job->network == XSL_MAINNET ? "mainnet" :
                                   job->network == XSL_TESTNET ? "testnet" : "devnet";
-            const XslBackupPreview *v = &job->preview;
+            const XslBackupPreview *v = xsl_multisig_backup_record_preview(job->record);
+            if (ui->restore && job->network == XSL_DEVNET) {
+                ui->record = job->record;
+                job->record = NULL;
+                gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), RESTORE, TRUE);
+            }
             gchar *detail = g_strdup_printf(
                 "Verified public backup (%s)\n%u of %u cosigners · account %u · %u active addresses\n"
                 "%s\nSecurity code: %s\nNo wallet was opened or changed. Key ownership was not checked.",
@@ -86,21 +115,46 @@ static void on_destroy(GtkWidget *widget, gpointer opaque)
     PreviewDialog *ui = opaque;
     ui->destroyed = TRUE;
     if (ui->cancel) g_cancellable_cancel(ui->cancel);
+    release_preview(ui);
 }
 
 static void clear_previous(GtkWidget *widget, gpointer opaque)
 {
     (void)widget;
     PreviewDialog *ui = opaque;
-    if (!ui->destroyed && !ui->cancel)
+    if (!ui->destroyed && !ui->cancel) {
+        release_preview(ui);
         gtk_label_set_text(GTK_LABEL(ui->status), "Select a public backup file and choose Verify.");
+    }
 }
 
 static void respond(GtkDialog *dialog, gint response, gpointer opaque)
 {
     PreviewDialog *ui = opaque;
+    if (ui->reviewing) return;
+    if (response == RESTORE) {
+        if (ui->destroyed || ui->cancel || !ui->restore || !ui->record) return;
+        g_object_ref(dialog); /* Confirmation can re-enter GTK and close this dialog. */
+        ui->reviewing = TRUE;
+        const unsigned long generation = ui->generation;
+        XslBackupRecord *record = ui->record;
+        ui->record = NULL;
+        gtk_dialog_set_response_sensitive(dialog, RESTORE, FALSE);
+        gboolean queued = ui->restore(ui->host, GTK_WINDOW(dialog), record);
+        ui->reviewing = FALSE;
+        if (queued) {
+            if (!ui->destroyed) gtk_widget_destroy(GTK_WIDGET(dialog));
+        } else if (ui->destroyed || ui->generation != generation) xsl_multisig_backup_record_free(record);
+        else {
+            ui->record = record;
+            gtk_dialog_set_response_sensitive(dialog, RESTORE, TRUE);
+        }
+        g_object_unref(dialog);
+        return;
+    }
     if (response != GTK_RESPONSE_APPLY) { gtk_widget_destroy(GTK_WIDGET(dialog)); return; }
     if (ui->cancel || ui->destroyed) return;
+    release_preview(ui);
     const gint selected = gtk_combo_box_get_active(GTK_COMBO_BOX(ui->network));
     gchar *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(ui->chooser));
     if (selected < 1 || selected > 3 || !path) {
@@ -132,7 +186,13 @@ static void open_preview(GtkButton *button, gpointer opaque)
     ui->dialog = gtk_dialog_new_with_buttons("Preview public vault backup", owner->parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_Close", GTK_RESPONSE_CLOSE, "_Verify", GTK_RESPONSE_APPLY, NULL);
-    g_object_set_data_full(G_OBJECT(ui->dialog), "scruple-vault-preview", ui, g_free);
+    ui->host = owner->parent;
+    ui->restore = owner->managed_devnet ? owner->restore : NULL;
+    g_object_set_data_full(G_OBJECT(ui->dialog), "scruple-vault-preview", ui, destroy_preview);
+    if (ui->restore) {
+        gtk_dialog_add_button(GTK_DIALOG(ui->dialog), "_Save restored vault…", RESTORE);
+        gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog), RESTORE, FALSE);
+    }
     GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(ui->dialog));
     gtk_container_set_border_width(GTK_CONTAINER(content), 12);
     gtk_box_set_spacing(GTK_BOX(content), 8);
@@ -169,15 +229,22 @@ static void open_preview(GtkButton *button, gpointer opaque)
     gtk_widget_show_all(ui->dialog);
 }
 
-GtkWidget *scruple_gui_vault_backup_button(GtkWindow *parent, gboolean managed_devnet)
+GtkWidget *scruple_gui_vault_backup_button_with_restore(GtkWindow *parent,
+    gboolean managed_devnet, ScrupleVaultRestore restore)
 {
     GtkWidget *button = gtk_button_new_with_label("Preview vault backup…");
     PreviewOwner *owner = g_new(PreviewOwner, 1);
     owner->parent = parent;
     owner->managed_devnet = managed_devnet;
+    owner->restore = restore;
     g_object_set_data_full(G_OBJECT(button), "scruple-vault-owner", owner, g_free);
     g_signal_connect(button, "clicked", G_CALLBACK(open_preview), owner);
     return button;
+}
+
+GtkWidget *scruple_gui_vault_backup_button(GtkWindow *parent, gboolean managed_devnet)
+{
+    return scruple_gui_vault_backup_button_with_restore(parent, managed_devnet, NULL);
 }
 
 void scruple_gui_vault_backup_drain(void)

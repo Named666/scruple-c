@@ -6,6 +6,7 @@
 #include "wallet_catalog.h"
 #include "wallet_crypto.h"
 #include "wallet_encrypt.h"
+#include "wallet_vault_save.h"
 #include "wallet_document.h"
 
 #include <fcntl.h>
@@ -1707,6 +1708,139 @@ static void queue_wallet_action(GtkWindow *parent, WalletScan *op)
     g_task_set_task_data(task, op, NULL);
     g_task_run_in_thread(task, run_scan);
     g_object_unref(task);
+}
+
+typedef struct {
+    WalletSession *session;
+    struct stat revision;
+    XslBackupRecord *record;
+    char *pass;
+    XslVaultSave result;
+} VaultRestore;
+
+static const char *restore_passphrase(void *data)
+{
+    const VaultRestore *op = data;
+    return op->pass;
+}
+
+static void run_vault_restore(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    VaultRestore *op = data;
+    op->result = xsl_wallet_save_restored_vault_leased(op->session->path, restore_passphrase, op,
+        &op->session->lock, &op->revision, XSL_DEVNET, op->record);
+    forget_passphrase(op->pass);
+    op->pass = NULL;
+    g_task_return_boolean(task, TRUE);
+}
+
+static void release_restore(gpointer data)
+{
+    VaultRestore *op = data;
+    forget_passphrase(op->pass);
+    xsl_multisig_backup_record_free(op->record);
+    session_unref(op->session);
+    g_free(op);
+}
+
+static void finish_vault_restore(GObject *source, GAsyncResult *result, gpointer unused)
+{
+    (void)unused;
+    GtkWindow *parent = GTK_WINDOW(source);
+    VaultRestore *op = g_task_get_task_data(G_TASK(result));
+    (void)g_task_propagate_boolean(G_TASK(result), NULL);
+    GtkWidget *toolbar = g_object_get_data(source, wallet_bar_key);
+    if (toolbar && gtk_widget_get_visible(GTK_WIDGET(parent))) {
+        GtkMessageType type = GTK_MESSAGE_WARNING;
+        const char *title = "Vault was not saved", *detail = "Could not save the vault to this private wallet.";
+        switch (op->result) {
+        case XSL_VAULT_SAVE_OK:
+            type = GTK_MESSAGE_INFO; title = "Restored vault saved";
+            detail = "Public vault metadata was saved. No keys were imported, and no funds were moved."; break;
+        case XSL_VAULT_SAVE_UNCHANGED:
+            type = GTK_MESSAGE_INFO; title = "Vault already saved";
+            detail = "The wallet already contains this exact public vault. Nothing was written."; break;
+        case XSL_VAULT_SAVE_UNCERTAIN:
+            title = "Vault save could not be verified";
+            detail = "Reopen the wallet and check the saved vault before trying again."; break;
+        case XSL_VAULT_SAVE_STALE:
+        case XSL_VAULT_SAVE_LOCK:
+            detail = "The reviewed wallet changed or its lock was lost. Reopen it and review the backup again."; break;
+        case XSL_VAULT_SAVE_AUTH:
+            detail = "The passphrase did not unlock the reviewed wallet. Nothing was written."; break;
+        default: break;
+        }
+        notice(parent, type, title, detail);
+        if (gtk_widget_get_visible(GTK_WIDGET(parent))) gtk_widget_set_sensitive(toolbar, TRUE);
+    }
+    working = FALSE;
+}
+
+gboolean scruple_gui_wallet_restore_vault(GtkWindow *parent, GtkWindow *preview_window,
+                                         XslBackupRecord *record)
+{
+    const XslBackupPreview *preview = xsl_multisig_backup_record_preview(record);
+    WalletSession *session = selected_wallet(parent);
+    if (!devnet_wallet || !preview || preview->network != XSL_DEVNET || working) return FALSE;
+    if (!session || !xsl_wallet_lock_matches(&session->lock, session->path)) {
+        notice(preview_window, GTK_MESSAGE_WARNING, "Open a wallet first",
+               "The public backup was verified. Open a private devnet wallet before restoring it.");
+        return FALSE;
+    }
+    GtkWidget *toolbar = g_object_get_data(G_OBJECT(parent), wallet_bar_key);
+    struct stat revision;
+    if (!toolbar || g_lstat(session->path, &revision) || !S_ISREG(revision.st_mode)) return FALSE;
+    g_object_ref(parent);
+    session_ref(session);
+    working = TRUE;
+    gtk_widget_set_sensitive(toolbar, FALSE);
+
+    GtkWidget *review = dialog(preview_window, "Save restored vault", "_Save restored vault");
+    g_object_ref_sink(review);
+    gtk_dialog_set_default_response(GTK_DIALOG(review), GTK_RESPONSE_CANCEL);
+    gchar *summary = g_strdup_printf("Wallet: %s\n\nDevnet vault: %s\nSecurity code: %s\n"
+        "%u of %u cosigners · %u active addresses\n\nThis saves public metadata only. "
+        "It replaces an existing entry for the same vault, if present. No keys or funds move.",
+        session->path, preview->identity.address, preview->identity.security_code,
+        (unsigned)preview->threshold, (unsigned)preview->cosigner_count, (unsigned)preview->active_count);
+    GtkWidget *label = gtk_label_new(summary);
+    g_free(summary);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 78);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(review));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    gtk_box_pack_start(GTK_BOX(box), label, TRUE, TRUE, 0);
+    gtk_widget_show_all(review);
+    gboolean accepted = gtk_dialog_run(GTK_DIALOG(review)) == GTK_RESPONSE_ACCEPT;
+    gtk_widget_destroy(review);
+    g_object_unref(review);
+    char *pass = NULL;
+    if (accepted && gtk_widget_get_visible(GTK_WIDGET(parent)) &&
+        gtk_widget_get_visible(GTK_WIDGET(preview_window)) && selected_wallet(parent) == session)
+        pass = session->encrypted ? ask_passphrase(preview_window, "Unlock wallet for vault restore", FALSE, NULL)
+                                  : g_strdup("");
+    gboolean launch = pass && gtk_widget_get_visible(GTK_WIDGET(parent)) &&
+        gtk_widget_get_visible(GTK_WIDGET(preview_window)) && selected_wallet(parent) == session &&
+        xsl_wallet_lock_matches(&session->lock, session->path);
+    if (!launch) {
+        forget_passphrase(pass);
+        session_unref(session);
+        if (gtk_widget_get_visible(GTK_WIDGET(parent))) gtk_widget_set_sensitive(toolbar, TRUE);
+        working = FALSE;
+        g_object_unref(parent);
+        return FALSE;
+    }
+    VaultRestore *op = g_new0(VaultRestore, 1);
+    *op = (VaultRestore){session, revision, record, pass, XSL_VAULT_SAVE_IO};
+    GTask *task = g_task_new(parent, NULL, finish_vault_restore, NULL);
+    g_task_set_task_data(task, op, release_restore);
+    g_task_run_in_thread(task, run_vault_restore);
+    g_object_unref(task);
+    g_object_unref(parent);
+    return TRUE;
 }
 
 static void encrypt_wallet(GtkButton *button, GtkWindow *parent)
