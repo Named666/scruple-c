@@ -106,7 +106,9 @@ and choose the local `.scruple-vault.json` file. **Verify** checks the backup an
 shows the vault policy, address and security code without changing the wallet.
 With the optional wallet toolbar and an open managed private devnet wallet,
 **Save restored vault…** presents a separate review before saving the public
-metadata. It does not prove control of any key or import private keys. Never select a seed backup or
+metadata. It does not prove control of any key or import private keys.
+**Saved vaults** lists that wallet’s stored receive addresses. It does not check
+whether an address is already used or advance its index. Never select a seed backup or
 private wallet file for this public backup workflow.
 
 ### Native wallet files (Linux)
