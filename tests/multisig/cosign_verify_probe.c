@@ -25,8 +25,65 @@ static int matches(const uint8_t *bytes, size_t n, const char *hex)
     return 1;
 }
 
-int main(void)
+static int stop_after_first(void *data)
 {
+    unsigned *calls = data;
+    return ++*calls == 3;
+}
+
+static void merge(void)
+{
+    char *line = NULL;
+    size_t cap = 0, cases = 0;
+    while (getline(&line,&cap,stdin)>0) {
+        const char *lhs = strtok(line," \n"), *rhs = strtok(NULL," \n"), *num = strtok(NULL," \n");
+        CHECK(lhs && rhs && num);
+        XslCosignRequest *base, *other;
+        CHECK(xsl_cosign_decode(lhs,strlen(lhs),&base) && xsl_cosign_decode(rhs,strlen(rhs),&other));
+        char marker, *out = &marker;
+        size_t len = 99, added = 99;
+        CHECK(xsl_cosign_merge(base,other,XSL_TESTNET,xsl_verify_signature_reference,NULL,
+            NULL,NULL,&out,&len,&added)==XSL_COSIGN_REVIEW_INVALID);
+        CHECK(xsl_cosign_merge(base,other,XSL_DEVNET,xsl_verify_signature_reference,NULL,
+            stop,&marker,&out,&len,&added)==XSL_COSIGN_REVIEW_CANCELLED);
+        CHECK(out == &marker && len == 99 && added == 99);
+        if (!strcmp(num,"-")) {
+            CHECK(xsl_cosign_merge(base,other,XSL_DEVNET,xsl_verify_signature_reference,NULL,
+                NULL,NULL,&out,&len,&added)==XSL_COSIGN_REVIEW_INVALID);
+            CHECK(out == &marker && len == 99 && added == 99);
+        } else {
+            if (!cases) {
+                unsigned calls = 0;
+                CHECK(xsl_cosign_merge(base,other,XSL_DEVNET,xsl_verify_signature_reference,NULL,
+                    stop_after_first,&calls,&out,&len,&added)==XSL_COSIGN_REVIEW_CANCELLED);
+                CHECK(calls == 3 && out == &marker && len == 99 && added == 99);
+                CHECK(xsl_cosign_merge(base,other,XSL_DEVNET,backend_failure,NULL,
+                    NULL,NULL,&out,&len,&added)==XSL_COSIGN_REVIEW_BACKEND);
+                CHECK(out == &marker && len == 99 && added == 99);
+            }
+            const char *expected = strtok(NULL," \n");
+            CHECK(expected && xsl_cosign_merge(base,other,XSL_DEVNET,xsl_verify_signature_reference,NULL,
+                NULL,NULL,&out,&len,&added)==XSL_COSIGN_REVIEW_OK);
+            CHECK(added == (size_t)strtoul(num,NULL,10) && len == strlen(expected) && !strcmp(out,expected));
+            free(out);
+        }
+        char *original;
+        CHECK(xsl_cosign_encode(base,&original,&len) && !strcmp(original,lhs));
+        free(original);
+        CHECK(xsl_cosign_encode(other,&original,&len) && !strcmp(original,rhs));
+        free(original);
+        xsl_cosign_free(other);
+        xsl_cosign_free(base);
+        ++cases;
+    }
+    free(line);
+    CHECK(cases == 10);
+    puts("Matched ten Rust partial merges: duplicates, stale signatures, unrelated signers and exact spend identity.");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1],"merge")) { merge(); return 0; }
     char *line = NULL;
     size_t cap = 0;
     unsigned count = 0, complete = 0, owners = 0;

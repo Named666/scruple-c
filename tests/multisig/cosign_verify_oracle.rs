@@ -18,6 +18,59 @@ fn main() {
     let second = MultisigDescriptor::new(2, [0,1,4].iter().map(|&i| keys[i].0).collect()).unwrap();
     let other = second.addr_hash().unwrap();
 
+    if std::env::args().nth(1).as_deref() == Some("merge") {
+        let net = Network::Devnet;
+        let template = PartialTx { spent_inputs: vec![spent(2,Output::new_v2(multi,50000)),
+            spent(3,Output::new_v1(single,20000))], outputs: vec![Output::new_v1([44;32],5870)],
+            multisig_descriptors: vec![d.clone()], signatures: vec![] };
+        let digest = template.sighash().unwrap();
+        let sign = |index: usize, hash: [u8;32], corrupt: bool| {
+            let (key, secret) = &keys[index];
+            let mut signature = sign_message(secret,&digest).unwrap();
+            if corrupt { signature[23] ^= 1; }
+            PartialSig { addr_hash_hex: hex::encode(hash), pubkey_hex: hex::encode(key),
+                sig_hex: hex::encode(signature) }
+        };
+        let a = sign(0,multi,false);
+        let a_bad = sign(0,multi,true);
+        let b = sign(1,multi,false);
+        let direct = sign(3,single,false);
+        let unrelated = sign(4,multi,false);
+        let wrong_owner = sign(1,single,false);
+        let cases = [
+            (vec![], vec![a.clone(),b.clone(),direct.clone()], 0, Some(3)),
+            (vec![a_bad,unrelated.clone(),direct.clone()], vec![a.clone(),b.clone()], 0, Some(2)),
+            (vec![a.clone(),unrelated.clone()], vec![a.clone(),wrong_owner], 0, Some(0)),
+            (vec![b.clone()], vec![a.clone(),direct.clone(),unrelated], 0, Some(2)),
+            (vec![], vec![sign(2,multi,true)], 0, Some(0)),
+            (vec![a.clone()], vec![b.clone()], 1, None), // Same txid, different digest.
+            (vec![a.clone()], vec![b.clone()], 2, None), // Different output.
+            (vec![a], vec![b.clone()], 3, Some(1)),      // Keep base coinbase flag.
+            (vec![], vec![b.clone()], 4, None),          // Different outpoint.
+            (vec![], vec![b], 5, None),                  // Different spent amount.
+        ];
+        for (left,right,change,expected) in cases {
+            let mut base = template.clone();
+            let mut other = template.clone();
+            base.signatures = left;
+            other.signatures = right;
+            match change {
+                1 => other.spent_inputs[0].utxo.txid[9] ^= 1,
+                2 => other.outputs[0].amount += 1,
+                3 => other.spent_inputs[0].utxo.is_coinbase ^= true,
+                4 => other.spent_inputs[0].outpoint.out_index += 1,
+                5 => other.spent_inputs[0].utxo.output.amount += 1,
+                _ => (),
+            }
+            let encode = |tx| CosignRequestPayload::new(net,tx).unwrap().encode().unwrap();
+            let lhs = encode(base.clone());
+            let rhs = encode(other.clone());
+            assert_eq!(base.merge_signatures(&other).ok(),expected);
+            if let Some(count) = expected { println!("{lhs} {rhs} {count} {}",encode(base)); }
+            else { println!("{lhs} {rhs} -"); }
+        }
+        return;
+    }
     for net in [Network::Mainnet, Network::Testnet, Network::Devnet] {
         for variant in 0..10 {
             let mut p = PartialTx { spent_inputs: vec![spent(2,Output::new_v2(multi,50000)),
