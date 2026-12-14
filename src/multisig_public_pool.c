@@ -41,6 +41,22 @@ static void le32(blake3_hasher *hasher, uint32_t n)
     blake3_hasher_update(hasher, bytes, sizeof bytes);
 }
 
+static int unique_rotations(const XslMultisigPublicVault *vault)
+{
+    uint32_t active = vault->cosigners[0].active_count;
+    for (uint32_t index = 1; index < active; ++index)
+        for (size_t i = 0; i < vault->count; ++i)
+            for (size_t j = i + 1; j < vault->count; ++j)
+                if (!memcmp(at(&vault->cosigners[i], index), at(&vault->cosigners[j], index),
+                            XSL_SQISIGN_KEY_BYTES)) return 0;
+    return 1;
+}
+
+int xsl_multisig_pool_validate(const XslMultisigPublicVault *vault)
+{
+    return valid_shape(vault) && unique_rotations(vault);
+}
+
 int xsl_multisig_pool_checksum(XslNetwork net, const XslMultisigPublicVault *vault,
                               const XslHash expected_id, XslHash checksum)
 {
@@ -57,15 +73,9 @@ int xsl_multisig_pool_checksum(XslNetwork net, const XslMultisigPublicVault *vau
         memcpy(keys + i * XSL_SQISIGN_KEY_BYTES, vault->cosigners[i].active, XSL_SQISIGN_KEY_BYTES);
     XslHash id;
     if (!xsl_address_hash_multisig(vault->threshold, vault->count, keys, id) ||
-        memcmp(id, expected_id, sizeof id)) return 0;
+        memcmp(id, expected_id, sizeof id) || !unique_rotations(vault)) return 0;
 
     uint32_t active = vault->cosigners[0].active_count;
-    for (uint32_t index = 1; index < active; ++index)
-        for (size_t i = 0; i < vault->count; ++i)
-            for (size_t j = i + 1; j < vault->count; ++j)
-                if (!memcmp(at(&vault->cosigners[i], index), at(&vault->cosigners[j], index),
-                            XSL_SQISIGN_KEY_BYTES)) return 0;
-
     static const char domain[] = "scruple-vault-backup-v1";
     uint8_t tags[] = {network, vault->threshold};
     blake3_hasher h;

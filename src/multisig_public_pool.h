@@ -22,6 +22,10 @@ typedef struct {
  * This checks the supplied shape/index and the queried keys, not every index. */
 int xsl_multisig_pool_descriptor(const XslMultisigPublicVault *, uint32_t index,
                                 XslMultisigDescriptor *);
+/* Structural validation only, including canonical order and uniqueness at
+ * all active indices. Does not authenticate possession or check the curves. */
+int xsl_multisig_pool_validate(const XslMultisigPublicVault *);
+
 /* Compare the canonical index-0 hash, check all rotated index duplicates,
  * and commit the network, policy, pools and reserves exactly as v0.0.7.
  * Public bytes are borrowed for the duration of the call, outputs are
