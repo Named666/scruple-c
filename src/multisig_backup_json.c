@@ -1,5 +1,9 @@
 #include "multisig_backup_json.h"
 #include "base64url.h"
+#include "multisig_qr_internal.h"
+
+#include <inttypes.h>
+#include <stdio.h>
 #include "json_view.h"
 #include "sqisign.h"
 
@@ -388,15 +392,15 @@ static int emit_vault(Writer *w, XslJsonView vault)
     return literal(w, "}");
 }
 
-static int emit_checksum(Writer *w, const XslHash checksum)
+static int hex_bytes(Writer *w, const uint8_t *bytes, size_t n)
 {
     static const char digits[] = "0123456789abcdef";
-    char encoded[2 * sizeof(XslHash)];
-    for (size_t i = 0; i < sizeof(XslHash); ++i) {
-        encoded[2*i] = digits[checksum[i] >> 4];
-        encoded[2*i+1] = digits[checksum[i] & 15u];
+    if (n > (size_t)(w->end - w->p) / 2) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        *w->p++ = (uint8_t)digits[bytes[i] >> 4];
+        *w->p++ = (uint8_t)digits[bytes[i] & 15u];
     }
-    return write_bytes(w, encoded, sizeof encoded);
+    return 1;
 }
 
 XslBackupCheck xsl_multisig_backup_export(const unsigned char *json, size_t n,
@@ -435,7 +439,7 @@ XslBackupCheck xsl_multisig_backup_export(const unsigned char *json, size_t n,
         !literal(&w, net) || !literal(&w, "\",\"vault\":") ||
         !emit_vault(&w, vault) || !literal(&w, ",\"security_code\":\"") ||
         !literal(&w, identity.security_code) || !literal(&w, "\",\"checksum_hex\":\"") ||
-        !emit_checksum(&w, checksum) || !literal(&w, "\"}")) {
+        !hex_bytes(&w, checksum, sizeof checksum) || !literal(&w, "\"}")) {
         free(buffer);
         return XSL_BACKUP_INVALID;
     }
@@ -466,6 +470,95 @@ XslBackupCheck xsl_multisig_backup_record_prepare(const unsigned char *json, siz
     record->preview = preview;
     record->len = (size_t)(w.p - record->json);
     record->json[record->len] = 0;
+    *out = record;
+    return XSL_BACKUP_OK;
+}
+
+/* The typed format already validated the name and labels (no ASCII control
+ * characters); escape JSON delimiters while preserving the validated UTF-8. */
+static int quoted_label(Writer *w, const char *name, const char *fallback)
+{
+    size_t n = strlen(name);
+    xsl_msqr_trim(&name, &n);
+    if (!n) { name = fallback; n = strlen(name); }
+    if (!literal(w, "\"")) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        if ((name[i] == '"' || name[i] == '\\') && !literal(w, "\\")) return 0;
+        if (!write_bytes(w, name+i, 1)) return 0;
+    }
+    return literal(w, "\"");
+}
+
+static int packed(Writer *w, const char *field_name, const uint8_t *keys, uint32_t count)
+{
+    size_t n;
+    if (!field(w, 1, field_name) || !literal(w, "\"") ||
+        !xsl_base64url_encode(keys, (size_t)count * XSL_SQISIGN_KEY_BYTES, (char *)w->p,
+                              (size_t)(w->end-w->p), &n)) return 0;
+    w->p += n;
+    return literal(w, "\"");
+}
+
+static int write_final_record(Writer *w, const XslMultisigFinal *f,
+                              const XslHash id, uint64_t created_at,
+                              int (*cancelled)(void *), void *context, int *stopped)
+{
+    static const char *const roles[] = {"desktop", "phone", "offline_backup", "other"};
+    static const char *const fallback[] = {"Desktop PC", "Phone", "Paper Backup", "Cosigner"};
+    char name[32], number[144];
+    int n = snprintf(name, sizeof name, "%u-of-%u Vault", (unsigned)f->threshold, (unsigned)f->count);
+    if (n < 0 || (size_t)n >= sizeof name || !literal(w, "{\"id\":\"") ||
+        !hex_bytes(w,id,XSL_HASH_SIZE) || !literal(w, "\",\"name\":") || !quoted_label(w,f->name,name)) return 0;
+    n = snprintf(number, sizeof number, ",\"threshold\":%u,\"cosigners\":[", (unsigned)f->threshold);
+    if (n < 0 || (size_t)n >= sizeof number || !write_bytes(w, number, (size_t)n)) return 0;
+    for (size_t i = 0; i < f->count; ++i) {
+        if (cancelled && cancelled(context)) { *stopped = 1; return 0; }
+        const XslMultisigPublicPool *pool = &f->pools[i];
+        if ((i && !literal(w, ",")) || !literal(w, "{\"label\":") ||
+            !quoted_label(w,f->labels[i],fallback[f->roles[i]]) || !literal(w, ",\"role\":\"") ||
+            !literal(w,roles[f->roles[i]]) || !literal(w, "\",\"pubkey_hex\":\"") ||
+            !hex_bytes(w,pool->active,XSL_SQISIGN_KEY_BYTES) || !literal(w, "\"") ||
+            (pool->active_count > 1 && !packed(w,"pubkey_pool_b64",pool->active,pool->active_count)) ||
+            (pool->reserve_count && !packed(w,"backup_reserve_b64",pool->reserve,pool->reserve_count)) ||
+            !literal(w, "}")) return 0;
+    }
+    n = snprintf(number, sizeof number, "],\"created_at\":%" PRIu64 ",\"account\":%" PRIu32
+        ",\"next_receive_index\":0,\"next_change_index\":1}", created_at, f->account);
+    return n > 0 && (size_t)n < sizeof number && write_bytes(w, number, (size_t)n);
+}
+
+XslBackupCheck xsl_multisig_backup_record_from_final(const XslMultisigFinal *f,
+    XslNetwork network, const uint8_t session[8], const uint8_t key[XSL_SQISIGN_KEY_BYTES],
+    uint64_t created_at, int (*cancelled)(void *), void *context, XslBackupRecord **out)
+{
+    static const uint8_t zero[8] = {0};
+    if (!out || !session || !key || !memcmp(session,zero,sizeof zero)) return XSL_BACKUP_INVALID;
+    XslMultisigFinalView view;
+    XslMultisigFinalStatus status = xsl_multisig_final_inspect(f, network, session, key, cancelled, context, &view);
+    if (status == XSL_MS_FINAL_CANCELLED) return XSL_BACKUP_CANCELLED;
+    if (status == XSL_MS_FINAL_BAD_CURVE) return XSL_BACKUP_CURVE;
+    if (status != XSL_MS_FINAL_OK || view.known_key_index < 0) return XSL_BACKUP_INVALID;
+    size_t cap = 1024 + 512 * (size_t)f->count;
+    for (size_t i = 0; i < f->count; ++i) {
+        const XslMultisigPublicPool *pool = &f->pools[i];
+        size_t active = (size_t)pool->active_count * XSL_SQISIGN_KEY_BYTES;
+        size_t reserve = (size_t)pool->reserve_count * XSL_SQISIGN_KEY_BYTES;
+        cap += (active*4+2)/3 + (reserve*4+2)/3;
+    }
+    if (cap > XSL_BACKUP_JSON_MAX) return XSL_BACKUP_INVALID;
+    XslBackupRecord *record = malloc(sizeof *record + cap + 1);
+    if (!record) return XSL_BACKUP_INVALID;
+    Writer writer = {record->json,record->json+cap};
+    int stopped = 0;
+    const int wrote = write_final_record(&writer,f,view.identity.hash,created_at,cancelled,context,&stopped);
+    if (!stopped && cancelled) stopped = cancelled(context);
+    if (!wrote || stopped) {
+        free(record);
+        return stopped ? XSL_BACKUP_CANCELLED : XSL_BACKUP_INVALID;
+    }
+    record->preview = (XslBackupPreview){view.identity,network,f->account,f->pools[0].active_count,f->threshold,f->count};
+    record->len = (size_t)(writer.p - record->json);
+    *writer.p = 0;
     *out = record;
     return XSL_BACKUP_OK;
 }
