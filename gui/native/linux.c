@@ -5,6 +5,7 @@
 #endif
 #include "ipc.h"
 #include "plugin.h"
+#include "vault_backup_gtk.h"
 #ifdef SCRUPLE_GUI_WALLET
 #include "wallet_gtk.h"
 #endif
@@ -357,7 +358,6 @@ int main(int argc, char **argv)
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), managed ? "Scruple · managed devnet" : "Scruple");
     gtk_window_set_default_size(GTK_WINDOW(window), 1050, 750);
-#if defined(SCRUPLE_GUI_WALLET) || defined(SCRUPLE_GUI_SOLO)
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 #ifdef SCRUPLE_GUI_WALLET
     gtk_box_pack_start(GTK_BOX(content), scruple_gui_wallet_toolbar(GTK_WINDOW(window), managed), FALSE, FALSE, 0);
@@ -369,11 +369,11 @@ int main(int argc, char **argv)
         gtk_box_pack_start(GTK_BOX(content), mine, FALSE, FALSE, 6);
     }
 #endif
+    GtkWidget *backup = scruple_gui_vault_backup_button(GTK_WINDOW(window), managed);
+    gtk_widget_set_halign(backup, GTK_ALIGN_START);
+    gtk_box_pack_start(GTK_BOX(content), backup, FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(content), GTK_WIDGET(app.view), TRUE, TRUE, 0);
     gtk_container_add(GTK_CONTAINER(window), content);
-#else
-    gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(app.view));
-#endif
     guint on_term = g_unix_signal_add(SIGTERM, close_on_signal, window);
     guint on_int = g_unix_signal_add(SIGINT, close_on_signal, window);
 
@@ -433,6 +433,7 @@ int main(int argc, char **argv)
     gtk_main();
     remove_signal(on_term);
     remove_signal(on_int);
+    scruple_gui_vault_backup_drain();
 #ifdef SCRUPLE_GUI_WALLET
     scruple_gui_wallet_drain();
 #endif

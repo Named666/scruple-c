@@ -99,6 +99,14 @@ node test/browser-smoke.mjs ../build/scruple-c-node c     # build with ./nob nod
 
 If Playwright was installed outside this project, supply its absolute ESM entry path as `PLAYWRIGHT_MODULE`. Set `CHROMIUM_BIN` to select an installed Chromium executable. The test launches a temporary loopback-only devnet without seeding or listening for P2P, and checks live node/peer data, genesis block lookup, its indexed coinbase transaction, a missing transaction, the wallet gate, theme switching, and a phone-width layout. This checks the browser-to-node RPC path, not the native CrossWeb host or public testnet.
 
+### Preview a public multisig backup
+
+In the Linux desktop, choose **Preview vault backup…**, select the expected network,
+and choose the local `.scruple-vault.json` file. **Verify** checks the backup and
+shows the vault policy, address and security code. It does not open a wallet,
+prove control of any key, or import the vault. Never select a seed backup or
+private wallet file for this public backup workflow.
+
 ### Native wallet files (Linux)
 
 Enable the native wallet toolbar with `SCRUPLE_GUI_WALLET=1`. First run
