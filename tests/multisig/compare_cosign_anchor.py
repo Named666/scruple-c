@@ -11,7 +11,7 @@ from named_node_roundtrip import launched
 from sync_roundtrip import node, rpc, wallet
 
 
-def main(probe, rust, daemon, oracle):
+def main(probe, rust, daemon, oracle, gtk=None):
     with tempfile.TemporaryDirectory(prefix="scruple-cosign-anchor-") as tmp:
         root = Path(tmp)
 
@@ -42,12 +42,26 @@ def main(probe, rust, daemon, oracle):
             def utxos(address):
                 return rpc(port, token, "utxos", addr_hashes=[address.split(":")[1]])
 
-            def check(coin, expected, variant="exact"):
+            def check(coin, expected, variant="exact", render=False):
                 before = info()
                 code, rust_summary = call(oracle, "live", data=json.dumps(dict(coin, variant=variant))).splitlines()
                 if expected == "bad-code":
                     code, expected = code + "=", "invalid"
                 got = call(probe, endpoint, cookie, code)
+                if gtk and render:
+                    txid, digest, fee, size, amount, _, _ = rust_summary.split()
+                    if expected == "ok":
+                        phrases = (f"Transaction ID: {txid}", f"Signing digest: {digest}",
+                                   f"Fee: {fee} grains", f"Estimated signed size: {size} bytes",
+                                   "Complete authorizations: 0 of 1",
+                                   f"{amount} grains to {call(oracle, 'live-recipient')}",
+                                   f"height {before['height']}", before["tip_hash"],
+                                   "Pending spends were not checked.")
+                    else:
+                        phrases = ({"invalid": "Invalid request or wrong network",
+                                    "missing": "An input is absent or spent",
+                                    "immature": "A coinbase input is not yet mature"}[expected],)
+                    call(gtk, endpoint, cookie, code, *phrases)
                 if expected == "ok":
                     expected = f"ok {before['height']} {before['tip_hash']} {rust_summary}"
                 assert got == expected, (got, expected)
@@ -65,11 +79,11 @@ def main(probe, rust, daemon, oracle):
             mine(vault)
             vault_reward, = utxos(vault)
             assert vault_reward["utxo"]["output"]["addr_version"] == 2
-            check(vault_reward, "immature")
+            check(vault_reward, "immature", render=True)
             assert info()["height"] == 2
             check(reward, "ok")
             check(reward, "bad-code")
-            check(reward, "invalid", "mainnet")
+            check(reward, "invalid", "mainnet", render=True)
             check(reward, "mismatch", "amount")
             check(reward, "mismatch", "txid")
             cli("send", "--wallet", alice, "--to", recipient, "--amount", "0.25", "--coin", "1:0:0")
@@ -77,12 +91,12 @@ def main(probe, rust, daemon, oracle):
             check(reward, "ok")  # An active-chain anchor is not a mempool check.
             mine()
             assert info()["height"] == 3 and info()["mempool_len"] == 0
-            check(reward, "missing")
+            check(reward, "missing", render=True)
             payment, = utxos(recipient)
             assert not payment["utxo"]["is_coinbase"] and payment["mature"]
             assert payment["outpoint"]["height"] == 3
             check(payment, "ok")
-            check(vault_reward, "ok")
+            check(vault_reward, "ok", render=True)
             assert not rpc(port, token, "peers")
 
         cdir, rdir = root / "c", root / "rust"

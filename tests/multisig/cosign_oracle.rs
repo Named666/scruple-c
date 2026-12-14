@@ -1,4 +1,4 @@
-use scruple::crypto::{format_address, generate_keypair_from_seed};
+use scruple::crypto::{format_address, format_address_bech32m, generate_keypair_from_seed};
 use scruple::multisig_qr::{base64url_encode, compute_integrity_tag, network_to_wire, CosignRequestPayload, MultisigQrMessage};
 use scruple::params::Network;
 use scruple::types::{OutPoint, Output, Utxo};
@@ -42,6 +42,10 @@ fn live_descriptor() -> MultisigDescriptor {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "live-recipient" {
+        println!("{}", format_address_bech32m(Network::Devnet, 1, &[44;32]));
+        return;
+    }
     if mode == "live-vault-address" {
         println!("{}", format_address(2, &live_descriptor().addr_hash().unwrap()));
         return;

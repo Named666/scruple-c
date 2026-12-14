@@ -7,6 +7,7 @@
 #include "plugin.h"
 #include "vault_backup_gtk.h"
 #include "vault_qr_gtk.h"
+#include "vault_cosign_gtk.h"
 #ifdef SCRUPLE_GUI_WALLET
 #include "wallet_gtk.h"
 #endif
@@ -381,6 +382,10 @@ int main(int argc, char **argv)
     gtk_box_pack_start(GTK_BOX(vault_controls), backup, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(vault_controls),
         scruple_gui_vault_qr_button(GTK_WINDOW(window), managed), FALSE, FALSE, 0);
+#ifdef SCRUPLE_GUI_WALLET
+    if (managed) gtk_box_pack_start(GTK_BOX(vault_controls),
+        scruple_gui_vault_cosign_button(&node), FALSE, FALSE, 0);
+#endif
     gtk_box_pack_start(GTK_BOX(content), vault_controls, FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(content), GTK_WIDGET(app.view), TRUE, TRUE, 0);
     gtk_container_add(GTK_CONTAINER(window), content);
