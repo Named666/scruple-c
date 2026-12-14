@@ -67,20 +67,30 @@ int xsl_msqr_chunk_frame(const XslMsQrChunkPlan *plan, size_t index, char *out, 
 typedef struct { char *p; size_t n; } Slot;
 struct XslMsQrAssembler {
     uint8_t id[2];
-    size_t total, received, bytes;
+    size_t total, received, bytes, limit;
     Slot pieces[XSL_MSQR_CHUNKS_MAX];
 };
 
 XslMsQrAssembler *xsl_msqr_assembler_new(void)
 {
-    return calloc(1, sizeof(XslMsQrAssembler));
+    return xsl_msqr_assembler_new_limited(XSL_MSQR_CHUNK_PAYLOAD_MAX);
+}
+
+XslMsQrAssembler *xsl_msqr_assembler_new_limited(size_t max_payload)
+{
+    if (!max_payload || max_payload > XSL_MSQR_CHUNK_PAYLOAD_MAX) return NULL;
+    XslMsQrAssembler *q = calloc(1, sizeof *q);
+    if (q) q->limit = max_payload;
+    return q;
 }
 
 void xsl_msqr_assembler_reset(XslMsQrAssembler *q)
 {
     if (!q) return;
     for (size_t i = 0; i < q->total; ++i) free(q->pieces[i].p);
+    size_t limit = q->limit;
     memset(q, 0, sizeof *q);
+    q->limit = limit;
 }
 
 void xsl_msqr_assembler_free(XslMsQrAssembler *q)
@@ -131,7 +141,7 @@ XslMsQrChunkStatus xsl_msqr_assembler_feed(XslMsQrAssembler *q, const char *p, s
     const size_t len=(size_t)(end-p);
     int same=total==q->total && !memcmp(id,q->id,sizeof id);
     size_t prior=same ? q->bytes-q->pieces[seq-1].n : 0;
-    if (len > XSL_MSQR_CHUNK_PAYLOAD_MAX-prior) return XSL_MSQR_CHUNK_RESOURCE;
+    if (len > q->limit-prior) return XSL_MSQR_CHUNK_RESOURCE;
     char *bytes=malloc(len);
     if (!bytes) return XSL_MSQR_CHUNK_RESOURCE;
     memcpy(bytes,p,len);

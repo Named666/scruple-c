@@ -62,6 +62,10 @@ def main(probe, rust, daemon, oracle, gtk=None):
                                     "missing": "An input is absent or spent",
                                     "immature": "A coinbase input is not yet mature"}[expected],)
                     call(gtk, endpoint, cookie, code, *phrases)
+                    if expected == "ok":
+                        frames = call(oracle, "live-frames", data=code).splitlines()[::-1]
+                        assert len(frames) > 2 and all(f.startswith("xslms1:c:") for f in frames)
+                        call(gtk, endpoint, cookie, "\n".join([frames[0], *frames]), *phrases)
                 if expected == "ok":
                     expected = f"ok {before['height']} {before['tip_hash']} {rust_summary}"
                 assert got == expected, (got, expected)

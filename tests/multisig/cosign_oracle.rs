@@ -1,5 +1,5 @@
 use scruple::crypto::{format_address, format_address_bech32m, generate_keypair_from_seed};
-use scruple::multisig_qr::{base64url_encode, compute_integrity_tag, network_to_wire, CosignRequestPayload, MultisigQrMessage};
+use scruple::multisig_qr::{base64url_encode, compute_integrity_tag, encode_chunked_qr, network_to_wire, CosignRequestPayload, MultisigQrMessage};
 use scruple::params::Network;
 use scruple::types::{OutPoint, Output, Utxo};
 use scruple::wallet::{MultisigDescriptor, PartialInput, PartialSig, PartialTx};
@@ -42,6 +42,12 @@ fn live_descriptor() -> MultisigDescriptor {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "live-frames" {
+        for line in io::stdin().lock().lines() {
+            for frame in encode_chunked_qr(&line.unwrap(), 64).unwrap() { println!("{frame}"); }
+        }
+        return;
+    }
     if mode == "live-recipient" {
         println!("{}", format_address_bech32m(Network::Devnet, 1, &[44;32]));
         return;
