@@ -49,11 +49,14 @@ jobs:
           cp tests/pool/oracle.rs upstream/examples/c_pool_oracle.rs
           cp tests/pool/json_oracle.rs upstream/examples/c_pool_json_oracle.rs
           cp gui/test/native-wallet-qr-oracle.rs upstream/examples/c_wallet_qr_oracle.rs
-          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle --example c_pool_oracle --example c_pool_json_oracle --example c_wallet_qr_oracle
+          cp tests/multisig/oracle.rs upstream/examples/c_multisig_identity_oracle.rs
+          cargo build --manifest-path upstream/Cargo.toml --release --locked -p scruple --example c_parity_oracle --example c_wallet_quote_oracle --example c_pool_oracle --example c_pool_json_oracle --example c_wallet_qr_oracle --example c_multisig_identity_oracle
           cc -std=c99 -O2 nob.c -o nob
           ./nob pool-json-probe
           python3 tests/pool/compare_json.py build/pool-json-probe upstream/target/release/examples/c_pool_json_oracle
           ./nob parity-probe
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -Isrc tests/multisig/identity.c build/libscruple.a -o build/multisig-identity-probe
+          python3 tests/multisig/compare_identity.py build/multisig-identity-probe upstream/target/release/examples/c_multisig_identity_oracle
           ./nob wallet-quote-probe
           python3 tests/wallet_quote/compare.py build/wallet-quote-probe upstream/target/release/examples/c_wallet_quote_oracle
           ./nob address-probe
