@@ -68,6 +68,14 @@ typedef struct {
 XslSavedVaultMatchStatus xsl_multisig_saved_vault_owner_slot(XslJsonView, XslNetwork,
     const XslCosignApproval *, int (*cancelled)(void *), void *, XslSavedVaultOwnerSlot *);
 
+/* The same verified scan can also visit matched owner slots. The visitor
+ * borrows data only during the call, in slot order, with original row index. */
+typedef void (*XslSavedVaultVisitOwner)(void *, size_t, const XslSavedVaultOwnerSlot *);
+XslSavedVaultMatchStatus xsl_multisig_saved_vault_review(XslJsonView, XslNetwork,
+    const XslCosignApproval *, size_t, const XslOutput *, size_t,
+    int (*cancelled)(void *), void *, XslSavedVaultVisitOwner, void *,
+    XslSavedVaultOutputMatch *);
+
 /* Select a receive address using a snapshot lookup supplied by the caller.
  * Validates canonical policy, stored ID and the selected public curves.
  * A legacy or exhausted result is not evidence of unused status. */

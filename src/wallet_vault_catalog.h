@@ -73,4 +73,17 @@ XslWalletVaultPageStatus xsl_wallet_cosign_hd_owner_leased(const char *path,
     const struct stat *expected, const XslCosignInspection *, size_t owner,
     int (*cancelled)(void *), void *context, XslWalletHdOwnerApproval *);
 
+enum { XSL_HD_OWNER_REVIEW_LIMIT = 16 };
+typedef struct {
+    XslSavedVaultOutputMatch outputs;
+    XslWalletHdOwnerApproval owners[XSL_MAX_TX_IO]; /* original review order */
+} XslWalletSavedVaultReview;
+
+/* One document load and selected-vault scan. Optional HD checks are bounded;
+ * untouched/unavailable rows have hd_checked == 0, not "no local key". */
+XslWalletVaultPageStatus xsl_wallet_cosign_vault_review_leased(const char *path,
+    XslWalletPassphrase, void *password_context, const XslWalletLock *, const XslHash id,
+    const struct stat *expected, const XslCosignInspection *,
+    int (*cancelled)(void *), void *context, XslWalletSavedVaultReview *);
+
 #endif
