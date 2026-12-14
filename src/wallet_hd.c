@@ -24,6 +24,8 @@ static void derive(const uint8_t master_seed[static 64], const char *domain,
     le32(index_le, index);
     blake3_hasher_update(&hasher, index_le, sizeof index_le);
     blake3_hasher_finalize(&hasher, child_seed, 32);
+    volatile uint8_t *bytes = (volatile uint8_t *)&hasher;
+    for (size_t i = 0; i < sizeof hasher; ++i) bytes[i] = 0;
 }
 
 void xsl_wallet_child_seed(const uint8_t master_seed[static 64], uint32_t index,
