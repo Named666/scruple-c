@@ -1,6 +1,6 @@
 export const headerReadLimit = 61; // 60 chart points plus their preceding timestamp.
 
-const EMPTY = new Set(['info', 'peers', 'mempool', 'utxo_analytics']);
+const EMPTY = new Set(['info', 'peers', 'mempool', 'utxo_analytics', 'miner_dominance']);
 const HASH = /^[0-9a-f]{64}$/i;
 
 export function validateCall(method, params) {

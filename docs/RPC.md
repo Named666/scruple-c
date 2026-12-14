@@ -96,6 +96,22 @@ one bounded, cancellable worker with its own read-only SQLite connection,
 reuses the result only for its exact tip, and starts at most one scan per
 30 seconds. No wallet or chain state is modified.
 
+### Read recent miner dominance
+
+Send `{"method":"miner_dominance"}` on the authenticated loopback RPC.
+The C node counts the first coinbase output in up to the 100 most recent
+available active blocks, excluding genesis. The result has the same
+`state`, `height` and `tip_hash` fields as `utxo_analytics`; when ready, it
+adds `dominance_window`, `unique_recent_miners`, and `recent_dominance` (up
+to eight address/count pairs). Compare the exact tip before displaying
+it. Pruned bodies do not count, so the window can be smaller than 100.
+
+Counts match Rust v0.0.7's descending count and ascending address order.
+Unlike UTXO scans, this bounded read can run during initial download, at
+most once every two seconds while headers are ahead. It shares a
+cancellable read-only worker with UTXO analytics and does not change the
+wallet or chain. Stock Rust does not expose this C-only endpoint.
+
 ### Inspect connected peers
 
 Send `{"method":"peers"}` to list current inbound and outbound TCP sessions

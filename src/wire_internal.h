@@ -3,10 +3,14 @@
 
 #include "commitment.h"
 
-enum { XSL_HEADER_TIMESTAMP_OFFSET = 65, XSL_MAX_BLOCK_TX = 10000 };
+enum { XSL_HEADER_TIMESTAMP_OFFSET = 65, XSL_MAX_BLOCK_TX = 10000,
+       XSL_COINBASE_PAYOUT_PREFIX_MAX = 4 * XSL_VARINT_MAX + 34 };
 
 /* Decode only the transaction count immediately after the header. */
 XslWireStatus xsl_block_count_prefix(const uint8_t *, size_t, size_t *);
+/* From bytes directly after a validated non-genesis header. This reads only
+ * the first coinbase output, not the rest of the coinbase or block. */
+XslWireStatus xsl_coinbase_payout_prefix(const uint8_t *, size_t, uint64_t height, XslOutput *);
 
 /* Visitor receives a transaction only after its syntax has been checked.
  * It can receive valid prefixes of an invalid block. Keep effects local. */

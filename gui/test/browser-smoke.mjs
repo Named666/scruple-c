@@ -119,6 +119,16 @@ try {
   }
   await page.getByRole('button', { name: 'Hide supply analytics' }).click();
   assert.equal(await page.locator('.supply-chart').count(), 0);
+  await page.getByRole('button', { name: 'Show miner rankings' }).click();
+  if (backend === 'c') {
+    const winners = page.locator('.dominance-panel');
+    await winners.getByText('Last 1 blocks · 1 unique addresses · validated height 1').waitFor();
+    await winners.getByRole('cell', { name: 'xsl1:' + '1'.repeat(64) }).waitFor();
+    await winners.getByRole('cell', { name: '100%', exact: false }).waitFor();
+  } else {
+    await page.getByRole('alert').filter({ hasText: 'Miner rankings unavailable' }).waitFor();
+  }
+  await page.getByRole('button', { name: 'Hide miner rankings' }).click();
   await page.getByRole('link', { name: 'Wallet' }).click();
   await page.getByRole('heading', { name: 'Wallet not available in this build' }).waitFor();
   await page.getByRole('button', { name: 'Light appearance' }).click();
@@ -135,7 +145,7 @@ try {
     text: 'Failed to load resource: the server responded with a status of 404 (Not Found)',
     url: address + '/api/node',
   };
-  assert.deepEqual(errors, backend === 'rust' ? [expected404, expected404] : [expected404]);
+  assert.deepEqual(errors, backend === 'rust' ? [expected404, expected404, expected404] : [expected404]);
   console.log(`Headless Chromium + isolated ${label} devnet: Overview, Peers, headers, block 0, indexed transaction drill-down, unknown transaction, Mempool, Visualizer, Wallet gate, theme, and 390px layout passed.`);
 } finally {
   await browser?.close();
