@@ -5,7 +5,7 @@ use std::io::{self, Read};
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() == 1 || (args.len() == 2 && args[1] == "export") {
+    if args.len() == 1 || (args.len() == 2 && ["export", "addresses"].contains(&args[1].as_str())) {
         let mut json = String::new();
         io::stdin().read_to_string(&mut json).unwrap();
         let network = match args[0].as_str() {
@@ -14,6 +14,14 @@ fn main() {
             "2" => Network::Devnet,
             _ => panic!("unexpected network"),
         };
+        if args.len() == 2 && args[1] == "addresses" {
+            let vault: MultisigVault = serde_json::from_str(&json).unwrap();
+            for idx in 0..vault.pool_size() {
+                println!("{} {}", hex::encode(vault.addr_hash_at(idx).unwrap()),
+                         vault.address_bech32m_at(network, idx).unwrap());
+            }
+            return;
+        }
         if args.len() == 2 {
             let result = serde_json::from_str::<MultisigVault>(&json).ok()
                 .and_then(|vault| VaultBackupConfig::from_vault(network, &vault).ok())
@@ -34,6 +42,8 @@ fn main() {
         .map(|key| hex::decode(key).unwrap().try_into().unwrap()).collect();
     let (account, active, reserve) = if args[0] == "legacy" {
         (0, keys[..1].to_vec(), None)
+    } else if args[0] == "rotate_three" {
+        (23, keys.clone(), None)
     } else {
         (23, keys[..2].to_vec(), Some(keys[2..].to_vec()))
     };

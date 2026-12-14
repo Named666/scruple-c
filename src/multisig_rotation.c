@@ -34,9 +34,9 @@ int xsl_multisig_saved_receive(XslNetwork network, const XslMultisigPublicVault 
     return at(network, vault, index < pool ? index : 0, 0, out);
 }
 
-int xsl_multisig_next_unused(XslNetwork network, const XslMultisigPublicVault *vault,
-    XslMultisigCursors cursors, int change, int (*used)(void *, const XslHash), void *ctx,
-    XslMultisigReceive *out)
+static int next_unused(XslNetwork network, const XslMultisigPublicVault *vault,
+    XslMultisigCursors cursors, int change, size_t batch_limit,
+    XslMultisigSeenQuery used, void *ctx, XslMultisigReceive *out)
 {
     if (!out || !vault || !vault->count || !vault->cosigners || !used ||
         (change != 0 && change != 1) ||
@@ -46,22 +46,52 @@ int xsl_multisig_next_unused(XslNetwork network, const XslMultisigPublicVault *v
     const uint32_t last_even = (pool - 1) & ~UINT32_C(1);
     uint32_t idx = change ? (cursors.change | UINT32_C(1)) :
                             min32(cursors.receive & ~UINT32_C(1), last_even);
-    for (; idx < pool; idx += 2) {
-        XslMultisigDescriptor descriptor;
-        XslHash hash;
-        if (!xsl_multisig_pool_descriptor(vault, idx, &descriptor) ||
-            !xsl_address_hash_multisig(descriptor.threshold, descriptor.key_count,
-                (const uint8_t *)&descriptor.keys, hash)) return 0;
-        int found = used(ctx, hash);
-        if (found < 0) return 0;
-        if (found == 0) {
-            XslMultisigReceive candidate = {.index = idx};
-            if (!xsl_multisig_identity(network, &descriptor, &candidate.identity)) return 0;
-            *out = candidate;
-            return 1;
+    while (idx < pool) {
+        XslHash hashes[XSL_VAULT_SEEN_BATCH];
+        unsigned char flags[XSL_VAULT_SEEN_BATCH];
+        size_t count = 0;
+        uint32_t offset = idx;
+        for (; idx < pool && count < batch_limit; idx += 2, ++count) {
+            XslMultisigDescriptor d;
+            if (!xsl_multisig_pool_descriptor(vault, idx, &d) ||
+                !xsl_address_hash_multisig(d.threshold, d.key_count,
+                    (const uint8_t *)&d.keys, hashes[count])) return 0;
+            flags[count] = 255;
         }
+        if (!used(ctx, (const XslHash *)hashes, count, flags)) return 0;
+        for (size_t i = 0; i < count; ++i) if (flags[i] > 1) return 0;
+        for (size_t i = 0; i < count; ++i)
+            if (!flags[i]) return at(network, vault, offset + (uint32_t)i * 2, 0, out);
     }
     /* Keep Rust's exact odd-pool fallback (which can be even). Expose
      * exhaustion so a spend flow never mistakes it for fresh change. */
     return at(network, vault, change ? pool - 1 : last_even, 1, out);
+}
+
+int xsl_multisig_next_unused_batch(XslNetwork network, const XslMultisigPublicVault *vault,
+    XslMultisigCursors cursors, int change, XslMultisigSeenQuery used, void *ctx,
+    XslMultisigReceive *out)
+{
+    return next_unused(network, vault, cursors, change, XSL_VAULT_SEEN_BATCH, used, ctx, out);
+}
+
+typedef struct { int (*query)(void *, const XslHash); void *context; } One;
+
+static int one_seen(void *opaque, const XslHash *hashes, size_t count, unsigned char *out)
+{
+    One *one = opaque;
+    if (count != 1) return 0;
+    int found = one->query(one->context, hashes[0]);
+    if (found < 0) return 0;
+    *out = (unsigned char)(found != 0);
+    return 1;
+}
+
+int xsl_multisig_next_unused(XslNetwork network, const XslMultisigPublicVault *vault,
+    XslMultisigCursors cursors, int change, int (*used)(void *, const XslHash), void *ctx,
+    XslMultisigReceive *out)
+{
+    if (!used) return 0;
+    One one = {used, ctx};
+    return next_unused(network, vault, cursors, change, 1, one_seen, &one, out);
 }

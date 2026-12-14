@@ -309,6 +309,25 @@ int xsl_multisig_saved_vault_summary(XslJsonView vault, XslNetwork network, XslS
     return ok;
 }
 
+int xsl_multisig_saved_vault_receive(XslJsonView vault, XslNetwork network,
+    XslMultisigSeenQuery query, void *context, XslMultisigReceive *out, int *legacy)
+{
+    if (!out || !legacy) return 0;
+    DecodedVault d = {0};
+    XslHash validated;
+    XslMultisigReceive address;
+    const int ok = decode_vault(vault, &d, NULL, NULL) == XSL_BACKUP_OK &&
+        xsl_multisig_pool_checksum(network, &d.vault, d.id, validated) &&
+        xsl_multisig_next_unused_batch(network, &d.vault, d.cursors, 0, query, context, &address) &&
+        selected_curves(&d.vault, address.index);
+    if (ok) {
+        *out = address;
+        *legacy = d.pools[0].active_count == 1;
+    }
+    release_pools(&d);
+    return ok;
+}
+
 struct XslBackupRecord {
     XslBackupPreview preview;
     size_t len;

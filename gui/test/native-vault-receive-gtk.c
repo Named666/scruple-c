@@ -1,0 +1,79 @@
+#include "wallet_gtk.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define REQUIRE(v) do { if (!(v)) { fprintf(stderr, "vault-receive-gtk:%d: %s\n", __LINE__, #v); return 1; } } while (0)
+
+static GtkWidget *find(GtkWidget *root, const char *name)
+{
+    if (!strcmp(gtk_widget_get_name(root), name)) return root;
+    if (!GTK_IS_CONTAINER(root)) return NULL;
+    GList *children = gtk_container_get_children(GTK_CONTAINER(root));
+    GtkWidget *child = NULL;
+    for (GList *entry = children; entry && !child; entry = entry->next) child = find(entry->data, name);
+    g_list_free(children);
+    return child;
+}
+
+static GtkWidget *saved_dialog(void)
+{
+    GList *windows = gtk_window_list_toplevels();
+    GtkWidget *found = NULL;
+    for (GList *entry = windows; entry; entry = entry->next) {
+        GtkWidget *window = entry->data;
+        if (GTK_IS_DIALOG(window) && gtk_widget_get_visible(window) &&
+            !g_strcmp0(gtk_window_get_title(GTK_WINDOW(window)), "Saved multisig vaults")) {
+            found = window;
+            break;
+        }
+    }
+    g_list_free(windows);
+    return found;
+}
+
+static void pump(void)
+{
+    while (g_main_context_iteration(NULL, FALSE)) {}
+    g_usleep(5000);
+}
+
+int main(int argc, char **argv)
+{
+    REQUIRE(argc == 8 && gtk_init_check(NULL, NULL));
+    const char *wallet = argv[1], *endpoint = argv[2], *cookie = argv[3], *directory = argv[4];
+    const char *caption = argv[5], *expected = argv[6], *saved_address = argv[7];
+    scruple_gui_wallet_rpc(endpoint, cookie, directory);
+    GtkWidget *parent = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *toolbar = scruple_gui_wallet_toolbar(GTK_WINDOW(parent), TRUE);
+    gtk_container_add(GTK_CONTAINER(parent), toolbar);
+    gtk_widget_show_all(parent);
+    scruple_gui_wallet_startup(GTK_WINDOW(parent), wallet, NULL);
+    GtkWidget *button = find(toolbar, "wallet-saved-vaults");
+    REQUIRE(button);
+    gint64 end = g_get_monotonic_time() + 6 * G_TIME_SPAN_SECOND;
+    do { pump(); } while (!gtk_widget_is_sensitive(button) && g_get_monotonic_time() < end);
+    REQUIRE(gtk_widget_is_sensitive(button));
+    gtk_button_clicked(GTK_BUTTON(button));
+    GtkWidget *saved = saved_dialog();
+    REQUIRE(saved);
+    GtkWidget *status = find(saved, "saved-vault-status"), *check = NULL;
+    REQUIRE(status && GTK_IS_LABEL(status));
+    end = g_get_monotonic_time() + 6 * G_TIME_SPAN_SECOND;
+    do { pump(); check = find(saved, "saved-vault-check"); }
+    while (!check && g_get_monotonic_time() < end);
+    REQUIRE(check && gtk_widget_is_sensitive(check));
+    REQUIRE(strstr(gtk_label_get_text(GTK_LABEL(status)), "not checked for use"));
+    gtk_button_clicked(GTK_BUTTON(check));
+    end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    do { pump(); } while (!strstr(gtk_label_get_text(GTK_LABEL(status)), caption) &&
+                          g_get_monotonic_time() < end);
+    const gchar *text = gtk_label_get_text(GTK_LABEL(status));
+    REQUIRE(strstr(text, caption));
+    if (*expected) REQUIRE(strstr(text, expected) && strstr(text, "No wallet index changed."));
+    else REQUIRE(!strstr(text, saved_address));
+    gtk_dialog_response(GTK_DIALOG(saved), GTK_RESPONSE_CLOSE);
+    gtk_widget_destroy(parent);
+    scruple_gui_wallet_drain();
+    return 0;
+}

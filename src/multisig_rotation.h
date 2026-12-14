@@ -25,4 +25,12 @@ int xsl_multisig_next_unused(XslNetwork, const XslMultisigPublicVault *,
     XslMultisigCursors, int change, int (*used)(void *, const XslHash), void *,
     XslMultisigReceive *);
 
+enum { XSL_VAULT_SEEN_BATCH = 64 };
+/* Write one flag (0 unseen, 1 seen) per hash, or return 0 on any uncertainty.
+ * Legacy single-address vaults preserve index zero without a membership
+ * request; it must not be advertised as unused. */
+typedef int (*XslMultisigSeenQuery)(void *, const XslHash *, size_t, unsigned char *);
+int xsl_multisig_next_unused_batch(XslNetwork, const XslMultisigPublicVault *,
+    XslMultisigCursors, int change, XslMultisigSeenQuery, void *, XslMultisigReceive *);
+
 #endif
