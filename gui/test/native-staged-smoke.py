@@ -95,12 +95,12 @@ def startup_wallet_check(bins, share, state, env):
     print("Staged desktop startup selects the explicit or named wallet and releases its lease.")
 
 
-def installed_check(bins, share, state, env):
+def installed_check(bins, state, env):
     log = state / "production.log"
     node = bins / "scruple-c-node"
     child = None
     with log.open("w") as out:
-        host = subprocess.Popen([bins / "scruple-c-gui", share / "assets", "--devnet", node],
+        host = subprocess.Popen([bins / "scruple-c-desktop", "--devnet"],
                                 cwd=state, env=env, stdout=out, stderr=subprocess.STDOUT)
     try:
         child = wait_for(lambda: children(host.pid, node), host)
@@ -167,24 +167,38 @@ def main():
     root = Path(__file__).resolve().parents[2]
     build = root / "build"
     with tempfile.TemporaryDirectory(prefix="scruple-installed-") as tmp:
-        prefix = Path(tmp) / "test prefix"
-        bins = prefix / "bin"
-        share = prefix / "share" / "scruple"
-        state = prefix / "state"
-        for path in (bins, share, state):
-            path.mkdir(parents=True)
-        for name, folder in [("scruple-c-node", build), ("scruple-c-rpc", build),
-                             ("scruple-c-gui", build / "gui-native"),
-                             ("scruple-c-gui-smoke", build / "gui-native")]:
-            shutil.copy2(folder / name, bins / name)
-        shutil.copytree(build / "gui-native" / "assets", share / "assets")
-        shutil.copy2(root / "gui" / "test" / "native-smoke.js", share / "native-smoke.js")
-        for name in ("scruple-c-gui", "scruple-c-node", "scruple-c-rpc"):
-            print(f"{name} direct ELF GLIBC requirement: {requirement(bins / name)}", flush=True)
+        scratch = Path(tmp)
+        prefix = scratch / "test prefix"
+        staging = root / "tools" / "stage-linux-desktop.sh"
+        subprocess.run(["sh", staging, prefix], cwd=scratch, check=True)
+        marker = prefix / "keep"
+        marker.write_text("staging must not replace this directory")
+        conflict = subprocess.run(["sh", staging, prefix], cwd=scratch, capture_output=True, text=True)
+        assert conflict.returncode == 2 and "Refusing to replace" in conflict.stderr
+        assert marker.read_text() == "staging must not replace this directory"
+        marker.unlink()
+        relocated = scratch / "relocated copy"
+        prefix.rename(relocated)
+        bins = relocated / "bin"
+        share = relocated / "share" / "scruple"
+        state = scratch / "state"
+        state.mkdir()
+        preflight = subprocess.check_output([bins / "scruple-c-desktop", "--help"], cwd=state, text=True)
+        assert "private devnet" in preflight
+        refusal = subprocess.run([bins / "scruple-c-desktop", "--mainnet"], cwd=state,
+                                 capture_output=True, text=True)
+        assert refusal.returncode == 2 and "Only private devnet" in refusal.stderr
+        assert not list(state.iterdir())
+        for binary in (relocated / "libexec" / "scruple-c-gui", bins / "scruple-c-node", bins / "scruple-c-rpc"):
+            print(f"{binary.name} direct ELF GLIBC requirement: {requirement(binary)}", flush=True)
+        print("Source-built Linux layout staged and relocated; refused to overwrite an existing destination.", flush=True)
         if options.stage_only:
             return
         env = {**os.environ, "TMPDIR": str(state)}
-        installed_check(bins, share, state, env)
+        installed_check(bins, state, env)
+        # Test-only host and scripts are not part of the staged product.
+        shutil.copy2(build / "gui-native" / "scruple-c-gui-smoke", bins / "scruple-c-gui-smoke")
+        shutil.copy2(root / "gui" / "test" / "native-smoke.js", share / "native-smoke.js")
         startup_wallet_check(bins, share, state, env)
         rendered_check(bins, share, state, env)
         print("Staged desktop renders genesis; production host stops its owned devnet on close.")
