@@ -47,6 +47,34 @@ static gboolean wait_review(GtkWidget *review)
     return gtk_widget_is_sensitive(review);
 }
 
+typedef struct { const char *path; gint64 deadline; gboolean selected; } Picker;
+
+static gboolean pick_file(gpointer data)
+{
+    Picker *picker = data;
+    GtkWidget *chooser = NULL;
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *i = windows; i && !chooser; i = i->next)
+        if (GTK_IS_FILE_CHOOSER_DIALOG(i->data) &&
+            !strcmp(gtk_widget_get_name(i->data),"cosign-file-picker"))
+            chooser = i->data;
+    g_list_free(windows);
+    if (g_get_monotonic_time() > picker->deadline) {
+        if (chooser) gtk_dialog_response(GTK_DIALOG(chooser),GTK_RESPONSE_CANCEL);
+        return G_SOURCE_REMOVE;
+    }
+    if (!chooser) return G_SOURCE_CONTINUE;
+    if (!picker->selected) {
+        picker->selected = gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(chooser),picker->path);
+        return G_SOURCE_CONTINUE;
+    }
+    char *loaded = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
+    if (g_strcmp0(loaded,picker->path) == 0)
+        gtk_dialog_response(GTK_DIALOG(chooser),GTK_RESPONSE_ACCEPT);
+    g_free(loaded);
+    return G_SOURCE_CONTINUE;
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && gtk_init_check(NULL,NULL));
@@ -77,8 +105,17 @@ int main(int argc, char **argv)
     CHECK(input && review && summary && copy_code && copy_json);
     CHECK(!gtk_widget_is_sensitive(copy_code) && !gtk_widget_is_sensitive(copy_json));
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(input));
+    const gboolean file_review = g_getenv("SCRUPLE_TEST_COSIGN_FILE") != NULL;
     gboolean chunked = !json && strchr(argv[3],'\n') != NULL;
-    if (chunked) {
+    if (file_review) {
+        GtkWidget *open_file = find(dialog,"cosign-open-json");
+        CHECK(open_file);
+        Picker picker = {argv[3],g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND,FALSE};
+        guint id = g_timeout_add(50,pick_file,&picker);
+        gtk_button_clicked(GTK_BUTTON(open_file));
+        if (g_main_context_find_source_by_id(NULL,id)) g_source_remove(id);
+        CHECK(picker.selected && !gtk_widget_is_sensitive(review));
+    } else if (chunked) {
         GtkWidget *clear = find(dialog,"cosign-clear");
         CHECK(clear);
         gchar **frames = g_strsplit(argv[3],"\n",-1);
