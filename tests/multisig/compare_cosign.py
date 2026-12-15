@@ -1,5 +1,7 @@
 """Rust v0.0.7 binary QR fixtures and malformed, independently re-tagged bodies."""
 import base64
+import copy
+import json
 import subprocess
 import sys
 
@@ -60,3 +62,54 @@ json_valid = canonical + run(oracle, "encode-json-max")
 json_cases = json_valid + retag
 assert run(probe, "--json", lines=json_cases) == run(oracle, "export-json", lines=json_cases)
 print(f"{len(json_valid)} byte-exact Rust PartialTx JSON exports matched; malformed requests rejected.")
+
+json_records = run(oracle, "export-json", lines=json_valid)
+cases_json = json_records[:]
+base = json.loads(json_records[2])
+simple = json.loads(json_records[0])
+assert len(base["signatures"]) == 2 and not simple["signatures"]
+
+def mutate(record, edit, valid):
+    row = copy.deepcopy(record)
+    edit(row)
+    json_records_mod.append((json.dumps(row, ensure_ascii=False), valid))
+
+json_records_mod = [
+    ("\u2003" + json_records[0] + "\u00a0", True),
+    (json_records[0].replace('"spent_inputs":', '"outputs":[],"spent_inputs":'), False),
+    (json_records[0].replace('"tx_index":', '"tx_index":0,"tx_index":'), False),
+    (json_records[0].replace('"outputs":', '"\\u006futputs":'), True),
+    ("null", False),
+    (json_records[0] + "{}", False),
+]
+mutate(simple, lambda r: r.pop("signatures"), True)
+mutate(simple, lambda r: r.update(signatures=None), False)
+mutate(simple, lambda r: r.update(network="devnet"), False)
+mutate(simple, lambda r: r["spent_inputs"][0].update(annotation="x"), False)
+mutate(simple, lambda r: r["spent_inputs"][0]["outpoint"].update(annotation="x"), True)
+mutate(simple, lambda r: r["spent_inputs"][0]["outpoint"].update(tx_index=2**32), False)
+mutate(simple, lambda r: r["spent_inputs"][0]["utxo"].update(is_coinbase=1), False)
+mutate(simple, lambda r: r["outputs"][0]["addr_hash"].append(0), False)
+mutate(simple, lambda r: r["outputs"][0]["addr_hash"].__setitem__(0, 256), False)
+mutate(simple, lambda r: r["outputs"][0].update(amount=-1), False)
+mutate(simple, lambda r: r["outputs"][0].update(amount=2**64), False)
+mutate(base, lambda r: r["multisig_descriptors"][0]["pubkeys"].reverse(), False)
+mutate(base, lambda r: r["multisig_descriptors"][0]["pubkeys"].__setitem__(
+    0,r["multisig_descriptors"][0]["pubkeys"][0].upper()), True)
+mutate(base, lambda r: r["signatures"][0].update(sig_hex="not hex"), True)
+mutate(base, lambda r: r["signatures"][0].update(sig_hex=17), False)
+mutate(base, lambda r: r["signatures"][0].update(
+    pubkey_hex="\u2002"+r["signatures"][0]["pubkey_hex"].upper()+"\u0085"), True)
+mutate(base, lambda r: r["signatures"].append(dict(r["signatures"][0], sig_hex="bad")), False)
+mutate(simple, lambda r: r.update(signatures=[
+    {"addr_hash_hex": "bad", "pubkey_hex":"bad", "sig_hex":"malformed"}]), True)
+mutate(simple, lambda r: r.update(signatures=[
+    {"addr_hash_hex":"bad","pubkey_hex":"a","sig_hex":"malformed"},
+    {"addr_hash_hex":"bad","pubkey_hex":"b","sig_hex":"malformed"}]), False)
+
+cases_json += [row for row,_ in json_records_mod]
+rust_imports = run(oracle, "import-json", lines=cases_json)
+assert [row != "invalid" for row in rust_imports] == [True] * len(json_records) + [
+    valid for _,valid in json_records_mod]
+assert run(probe, "--import-json", lines=cases_json) == rust_imports
+print(f"{len(cases_json)} Rust PartialTx JSON import cases matched, including raw signature limits before dropping malformed hex.")
