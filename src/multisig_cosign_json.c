@@ -3,14 +3,44 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { char *out; size_t length; } Writer;
+typedef struct {
+    char *out;
+    size_t length, depth;
+    int pretty, quoted;
+    char last;
+} Writer;
 
-/* The same deterministic traversal counts before allocation and writes once.
- * Shape limits bound each loop independently of untrusted amounts. */
-static void emit(Writer *w, const char *bytes, size_t length)
+static void raw(Writer *w, const char *bytes, size_t length)
 {
     if (w->out) memcpy(w->out + w->length, bytes, length);
     w->length += length;
+}
+
+static void indent(Writer *w)
+{
+    raw(w,"\n",1);
+    for (size_t i = 0; i < w->depth; ++i) raw(w,"  ",2);
+}
+
+/* The typed traversal below emits only numbers, booleans, field names and
+ * hex strings; it never emits an escaped character or raw user text. */
+static void emit(Writer *w, const char *bytes, size_t length)
+{
+    if (!w->pretty) { raw(w,bytes,length); return; }
+    for (size_t i = 0; i < length; ++i) {
+        char c = bytes[i];
+        if (!w->quoted) {
+            if (c == '}' || c == ']') {
+                --w->depth;
+                if (w->last != '{' && w->last != '[') indent(w);
+            } else if (w->last == '{' || w->last == '[' || w->last == ',') indent(w);
+            else if (w->last == ':') raw(w," ",1);
+            if (c == '{' || c == '[') ++w->depth;
+        }
+        if (c == '"') w->quoted = !w->quoted;
+        raw(w,&c,1);
+        w->last = c;
+    }
 }
 
 #define literal(w, s) emit((w), (s), sizeof(s)-1)
@@ -109,19 +139,29 @@ static void encode(Writer *w, const XslCosignRequest *q)
     literal(w,"]}");
 }
 
-int xsl_cosign_json_encode(const XslCosignRequest *q, char **out, size_t *length)
+static int encode_json(const XslCosignRequest *q, char **out, size_t *length, int pretty)
 {
     XslCosignMeasure measure;
     if (!out || !length || !xsl_cosign_measure(q,&measure)) return 0;
-    Writer bytes = {0};
+    Writer bytes = {.pretty=pretty};
     encode(&bytes,q);
     if (bytes.length > XSL_COSIGN_JSON_MAX) return 0;
     char *json = malloc(bytes.length + 1);
     if (!json) return 0;
-    Writer fill = {json,0};
+    Writer fill = {.out=json,.pretty=pretty};
     encode(&fill,q);
     json[fill.length] = 0;
     *out = json;
     *length = fill.length;
     return 1;
+}
+
+int xsl_cosign_json_encode(const XslCosignRequest *q, char **out, size_t *length)
+{
+    return encode_json(q,out,length,0);
+}
+
+int xsl_cosign_json_encode_pretty(const XslCosignRequest *q, char **out, size_t *length)
+{
+    return encode_json(q,out,length,1);
 }

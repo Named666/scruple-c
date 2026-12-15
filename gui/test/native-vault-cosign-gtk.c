@@ -47,7 +47,7 @@ static gboolean wait_review(GtkWidget *review)
     return gtk_widget_is_sensitive(review);
 }
 
-typedef struct { const char *path; gint64 deadline; gboolean selected; } Picker;
+typedef struct { const char *path; gint64 deadline; gboolean selected, save; } Picker;
 
 static gboolean pick_file(gpointer data)
 {
@@ -56,7 +56,7 @@ static gboolean pick_file(gpointer data)
     GList *windows = gtk_window_list_toplevels();
     for (GList *i = windows; i && !chooser; i = i->next)
         if (GTK_IS_FILE_CHOOSER_DIALOG(i->data) &&
-            !strcmp(gtk_widget_get_name(i->data),"cosign-file-picker"))
+            !strcmp(gtk_widget_get_name(i->data),picker->save ? "cosign-save-picker" : "cosign-file-picker"))
             chooser = i->data;
     g_list_free(windows);
     if (g_get_monotonic_time() > picker->deadline) {
@@ -65,7 +65,14 @@ static gboolean pick_file(gpointer data)
     }
     if (!chooser) return G_SOURCE_CONTINUE;
     if (!picker->selected) {
-        picker->selected = gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(chooser),picker->path);
+        if (picker->save) {
+            char *dir = g_path_get_dirname(picker->path);
+            char *name = g_path_get_basename(picker->path);
+            picker->selected = gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(chooser),dir);
+            gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(chooser),name);
+            g_free(dir);
+            g_free(name);
+        } else picker->selected = gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(chooser),picker->path);
         return G_SOURCE_CONTINUE;
     }
     char *loaded = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
@@ -110,7 +117,7 @@ int main(int argc, char **argv)
     if (file_review) {
         GtkWidget *open_file = find(dialog,"cosign-open-json");
         CHECK(open_file);
-        Picker picker = {argv[3],g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND,FALSE};
+        Picker picker = {argv[3],g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND,FALSE,FALSE};
         guint id = g_timeout_add(50,pick_file,&picker);
         gtk_button_clicked(GTK_BUTTON(open_file));
         if (g_main_context_find_source_by_id(NULL,id)) g_source_remove(id);
@@ -146,6 +153,21 @@ int main(int argc, char **argv)
         CHECK(!strstr(text,"returns to selected saved vault"));
     const gboolean valid = strstr(text,"Checked private devnet tip:") != NULL;
     CHECK(gtk_widget_is_sensitive(copy_code) == valid && gtk_widget_is_sensitive(copy_json) == valid);
+    GtkWidget *save = find(dialog,"cosign-save-json"), *notice = find(dialog,"cosign-copy-notice");
+    CHECK(save && notice && gtk_widget_is_sensitive(save) == valid);
+    const char *save_path = g_getenv("SCRUPLE_TEST_COSIGN_SAVE_FILE");
+    if (save_path) {
+        CHECK(valid);
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+            Picker picker = {save_path,g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND,FALSE,TRUE};
+            guint id = g_timeout_add(50,pick_file,&picker);
+            gtk_button_clicked(GTK_BUTTON(save));
+            if (g_main_context_find_source_by_id(NULL,id)) g_source_remove(id);
+            CHECK(picker.selected && !gtk_widget_is_sensitive(save) && wait_review(save));
+            CHECK(strstr(gtk_label_get_text(GTK_LABEL(notice)),
+                attempt ? "Choose an unused filename." : "Saved reviewed PartialTx JSON"));
+        }
+    }
     const char *response = g_getenv("SCRUPLE_TEST_COSIGN_MERGE");
     if (response) {
         const char *wanted = g_getenv("SCRUPLE_TEST_COSIGN_MERGED_CODE");
