@@ -1,4 +1,4 @@
-use scruple::crypto::{derive_multisig_pubkey, format_address, format_address_bech32m, generate_keypair_from_seed};
+use scruple::crypto::{derive_multisig_pubkey, format_address, format_address_bech32m, generate_keypair_from_seed, sign_message};
 use scruple::multisig_qr::CosignerRole;
 use scruple::multisig_qr::{base64url_encode, compute_integrity_tag, encode_chunked_qr, network_to_wire, CosignRequestPayload, MultisigQrMessage};
 use scruple::params::Network;
@@ -147,7 +147,7 @@ fn main() {
         println!("verified");
         return;
     }
-    if mode == "live-return" || mode == "live-return-approved" {
+    if mode == "live-return" || mode == "live-return-approved" || mode == "live-return-complete" {
         let vault = live_vault(0);
         let line = io::stdin().lock().lines().next().unwrap().unwrap();
         let value: serde_json::Value = serde_json::from_str(&line).unwrap();
@@ -162,7 +162,7 @@ fn main() {
         let mut tx = PartialTx { spent_inputs: vec![PartialInput { outpoint, utxo }],
             outputs: vec![Output::new_v1([44;32], external), Output::new_v2(returned, change)],
             signatures: vec![], multisig_descriptors: vec![vault.descriptor_at(2).unwrap()] };
-        if mode == "live-return-approved" {
+        if mode != "live-return" {
             // Only an in-memory, deterministic devnet fixture. Never load an actual
             // wallet or submit a spend. Leave the 2-of-3 request incomplete.
             let mut wallet = Wallet::default();
@@ -173,6 +173,16 @@ fn main() {
             assert_eq!((progress[0].1, progress[0].2), (1, 2));
             assert!(verified.contains(&hex::encode(derive_multisig_pubkey(&[7;64], 0, 2))));
             assert!(tx.finalize().is_err());
+        }
+        if mode == "live-return-complete" {
+            let (key, secret) = generate_keypair_from_seed([22;32]);
+            let signature = sign_message(&secret,&tx.sighash().unwrap()).unwrap();
+            tx.signatures.push(PartialSig { addr_hash_hex: hex::encode(vault.addr_hash_at(2).unwrap()),
+                pubkey_hex: hex::encode(key), sig_hex: hex::encode(signature) });
+            let final_tx = tx.finalize().unwrap();
+            println!("{}",CosignRequestPayload::new(Network::Devnet,tx).unwrap().encode().unwrap());
+            println!("{}",hex::encode(final_tx.to_bytes()));
+            return;
         }
         let vault_hashes = (0..vault.pool_size()).map(|i| vault.addr_hash_at(i).unwrap()).collect();
         let inspect = tx.format_inspection_summary(Network::Devnet, Some(&vault_hashes)).unwrap();

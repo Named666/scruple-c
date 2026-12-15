@@ -24,7 +24,9 @@ typedef struct {
     XslCosignInspection *inspect;
     size_t owner;
     uint32_t slot;
-    gboolean merged, signed_now;
+    XslCosignAnchor tip;
+    XslHash digest;
+    gboolean ready, merged, signed_now;
 } ReviewResult;
 
 typedef struct {
@@ -36,7 +38,8 @@ typedef struct {
     void *match_context;
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
-    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd;
+    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *finalize, *copy_final;
+    char *final_hex;
     GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
     XslMsQrAssembler *frames;
@@ -82,6 +85,8 @@ static void set_copy_state(Dialog *ui)
 {
     gtk_widget_set_sensitive(ui->copy_code,ui->result && ui->result->tagged);
     gtk_widget_set_sensitive(ui->copy_json,ui->result && ui->result->json);
+    gtk_widget_set_sensitive(ui->finalize,ui->result && ui->result->ready && !ui->cancel && !ui->saving);
+    gtk_widget_set_sensitive(ui->copy_final,ui->final_hex && !ui->cancel);
     gtk_widget_set_sensitive(ui->sign_hd,ui->sign && ui->result && ui->result->inspect && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->save_json,ui->result && ui->result->tagged && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->merge_panel,ui->result && ui->result->tagged && !ui->cancel);
@@ -90,6 +95,7 @@ static void set_copy_state(Dialog *ui)
 static void invalidate_copy(Dialog *ui)
 {
     g_clear_pointer(&ui->result,release_result);
+    g_clear_pointer(&ui->final_hex,g_free);
     set_copy_state(ui);
     gtk_label_set_text(GTK_LABEL(ui->copy_notice),"");
 }
@@ -110,6 +116,7 @@ static void release_dialog(gpointer data)
 {
     Dialog *ui = data;
     release_result(ui->result);
+    g_free(ui->final_hex);
     xsl_msqr_assembler_free(ui->frames);
     g_free((char *)ui->selected_rpc.loopback);
     g_free((char *)ui->selected_rpc.cookie_path);
@@ -372,6 +379,12 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
                 size_t n;
                 (void)xsl_cosign_encode(parsed,&reviewed->tagged,&n);
                 (void)xsl_cosign_json_encode(parsed,&reviewed->json,&n);
+                if (reviewed->tagged && result.transaction.authorizations &&
+                    result.transaction.authorizations == result.transaction.complete_authorizations) {
+                    reviewed->ready = TRUE;
+                    reviewed->tip = result.checked_tip;
+                    memcpy(reviewed->digest,result.transaction.digest,XSL_HASH_SIZE);
+                }
                 xsl_cosign_free(parsed);
             }
         }
@@ -405,6 +418,7 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         g_clear_pointer(&reviewed->tagged,free);
         g_clear_pointer(&reviewed->json,free);
         g_clear_pointer(&reviewed->inspect,g_free);
+        reviewed->ready = FALSE;
     }
     if (r->base) {
         reviewed->merged = reviewed->tagged != NULL;
@@ -740,6 +754,115 @@ static void approve_hd(GtkButton *button, Dialog *ui)
     g_object_unref(parent);
 }
 
+typedef struct {
+    char *code, *endpoint, *cookie;
+    int timeout_ms;
+    XslCosignAnchor tip;
+    XslHash digest;
+} FinalizeRequest;
+
+static void release_finalize(gpointer data)
+{
+    FinalizeRequest *r = data;
+    g_free(r->code);
+    g_free(r->endpoint);
+    g_free(r->cookie);
+    g_free(r);
+}
+
+static void finalize_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    const FinalizeRequest *r = data;
+    const XslRpcClient rpc = {r->endpoint,r->cookie,r->timeout_ms};
+    XslCosignRequest *q = NULL;
+    XslRpcPin *pin = NULL;
+    uint8_t *wire = NULL;
+    size_t size = 0;
+    char *hex = NULL;
+    XslCosignReview *review = g_new(XslCosignReview,1);
+    if (!xsl_cosign_decode(r->code,strlen(r->code),&q) || xsl_rpc_pin(&rpc,&pin) != XSL_RPC_CALL_OK)
+        goto done;
+    if (xsl_cosign_review(q,XSL_DEVNET,xsl_verify_signature_reference,NULL,is_cancelled,cancel,
+        review,&wire,&size) != XSL_COSIGN_REVIEW_OK || !wire || !size ||
+        memcmp(review->digest,r->digest,XSL_HASH_SIZE) ||
+        xsl_wallet_cosign_sign_guard(pin,q,&r->tip,is_cancelled,cancel) != XSL_COSIGN_SIGN_GUARD_OK)
+        goto done;
+    if (!g_cancellable_is_cancelled(cancel)) {
+        static const char digits[] = "0123456789abcdef";
+        hex = g_malloc(2*size + 1);
+        for (size_t i = 0; i < size; ++i) {
+            hex[2*i] = digits[wire[i] >> 4];
+            hex[2*i+1] = digits[wire[i] & 15];
+        }
+        hex[2*size] = 0;
+    }
+done:
+    xsl_rpc_unpin(pin);
+    xsl_cosign_free(q);
+    g_free(review);
+    free(wire);
+    g_task_return_pointer(task,hex,g_free);
+}
+
+static void finalized_wire(GObject *source, GAsyncResult *result, gpointer unused)
+{
+    (void)unused;
+    Dialog *ui = g_object_get_data(source,"scruple-cosign");
+    char *hex = g_task_propagate_pointer(G_TASK(result),NULL);
+    g_clear_object(&ui->cancel);
+    if (ui->destroyed) { g_free(hex); return; }
+    gtk_widget_set_sensitive(ui->review,TRUE);
+    gtk_widget_set_sensitive(ui->review_json,TRUE);
+    gtk_widget_set_sensitive(ui->open_json,TRUE);
+    gtk_widget_set_sensitive(ui->reset,TRUE);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input),TRUE);
+    if (!hex) invalidate_copy(ui);
+    ui->final_hex = hex;
+    set_copy_state(ui);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),hex ?
+        "Finalized private devnet transaction. Nothing broadcast. Hex does not carry a network tag." :
+        "Could not finalize at the reviewed tip. Check input availability and review again.");
+}
+
+static void finalize_review(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (ui->destroyed || ui->cancel || ui->saving || !ui->result || !ui->result->ready) return;
+    const XslRpcClient rpc = ui->node ?
+        (XslRpcClient){ui->node->endpoint,ui->node->cookie,3000} : ui->selected_rpc;
+    if ((ui->node && ui->node->pid <= 0) || !rpc.loopback || !rpc.cookie_path) return;
+    FinalizeRequest *r = g_new0(FinalizeRequest,1);
+    r->code = g_strdup(ui->result->tagged);
+    r->endpoint = g_strdup(rpc.loopback);
+    r->cookie = g_strdup(rpc.cookie_path);
+    r->timeout_ms = rpc.timeout_ms;
+    r->tip = ui->result->tip;
+    memcpy(r->digest,ui->result->digest,XSL_HASH_SIZE);
+    g_clear_pointer(&ui->final_hex,g_free);
+    ui->cancel = g_cancellable_new();
+    set_copy_state(ui);
+    gtk_widget_set_sensitive(ui->review,FALSE);
+    gtk_widget_set_sensitive(ui->review_json,FALSE);
+    gtk_widget_set_sensitive(ui->open_json,FALSE);
+    gtk_widget_set_sensitive(ui->reset,FALSE);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input),FALSE);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),"Rechecking all approvals and inputs before finalization…");
+    GTask *task = g_task_new(ui->dialog,ui->cancel,finalized_wire,NULL);
+    g_task_set_task_data(task,r,release_finalize);
+    g_task_run_in_thread(task,finalize_worker);
+    g_object_unref(task);
+}
+
+static void copy_final_wire(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (ui->destroyed || ui->cancel || !ui->final_hex) return;
+    GtkClipboard *clipboard = gtk_widget_get_clipboard(ui->dialog,GDK_SELECTION_CLIPBOARD);
+    gtk_clipboard_set_text(clipboard,ui->final_hex,-1);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),"Copied finalized private devnet hex. It has no network tag. Nothing broadcast.");
+}
+
 static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match, ScrupleGuiVaultSign sign,
     void *context, GDestroyNotify release_context)
@@ -832,6 +955,16 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->sign_hd,"clicked",G_CALLBACK(approve_hd),ui);
     gtk_box_pack_start(GTK_BOX(copies),ui->sign_hd,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),copies,FALSE,FALSE,0);
+    GtkWidget *final_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    ui->finalize = gtk_button_new_with_label("Finalize without broadcasting");
+    gtk_widget_set_name(ui->finalize,"cosign-finalize");
+    ui->copy_final = gtk_button_new_with_label("Copy finalized hex");
+    gtk_widget_set_name(ui->copy_final,"cosign-copy-final");
+    g_signal_connect(ui->finalize,"clicked",G_CALLBACK(finalize_review),ui);
+    g_signal_connect(ui->copy_final,"clicked",G_CALLBACK(copy_final_wire),ui);
+    gtk_box_pack_start(GTK_BOX(final_actions),ui->finalize,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(final_actions),ui->copy_final,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(box),final_actions,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),ui->copy_notice,FALSE,FALSE,0);
 
     ui->merge_panel = gtk_expander_new("Merge a cosigner response");
