@@ -2546,7 +2546,7 @@ static void review_selected_vault(GtkButton *button, SavedVaultList *ui)
     working = TRUE;
     scruple_gui_vault_cosign_open_selected(GTK_WINDOW(ui->dialog), &wallet_rpc,
         row->policy.identity.security_code, match_selected_vault, sign_selected_vault, selected,
-        release_selected_cosign_vault);
+        release_selected_cosign_vault, devnet_wallet != NULL);
 }
 
 static void show_vault_page(SavedVaultList *ui)

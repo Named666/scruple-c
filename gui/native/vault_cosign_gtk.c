@@ -6,6 +6,7 @@
 #include "multisig_cosign_json.h"
 #include "sqi_verify_ref.h"
 #include "wallet_cosign_inspect.h"
+#include "wallet_cosign_submit.h"
 #include "wallet_file.h"
 #include "wallet_crypto.h"
 
@@ -25,7 +26,8 @@ typedef struct {
     size_t owner;
     uint32_t slot;
     XslCosignAnchor tip;
-    XslHash digest;
+    XslHash digest, txid;
+    uint64_t fee;
     gboolean ready, merged, signed_now;
 } ReviewResult;
 
@@ -38,13 +40,13 @@ typedef struct {
     void *match_context;
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
-    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *finalize, *copy_final;
+    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *finalize, *copy_final, *submit;
     char *final_hex;
     GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
     XslMsQrAssembler *frames;
     GCancellable *cancel;
-    gboolean destroyed, saving;
+    gboolean destroyed, saving, managed, submitting, attempted;
 } Dialog;
 
 typedef struct {
@@ -87,6 +89,7 @@ static void set_copy_state(Dialog *ui)
     gtk_widget_set_sensitive(ui->copy_json,ui->result && ui->result->json);
     gtk_widget_set_sensitive(ui->finalize,ui->result && ui->result->ready && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->copy_final,ui->final_hex && !ui->cancel);
+    gtk_widget_set_sensitive(ui->submit,ui->managed && ui->final_hex && !ui->cancel && !ui->saving && !ui->attempted);
     gtk_widget_set_sensitive(ui->sign_hd,ui->sign && ui->result && ui->result->inspect && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->save_json,ui->result && ui->result->tagged && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->merge_panel,ui->result && ui->result->tagged && !ui->cancel);
@@ -384,6 +387,8 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
                     reviewed->ready = TRUE;
                     reviewed->tip = result.checked_tip;
                     memcpy(reviewed->digest,result.transaction.digest,XSL_HASH_SIZE);
+                    memcpy(reviewed->txid,result.transaction.txid,XSL_HASH_SIZE);
+                    reviewed->fee = result.transaction.amounts.fee;
                 }
                 xsl_cosign_free(parsed);
             }
@@ -863,9 +868,156 @@ static void copy_final_wire(GtkButton *button, Dialog *ui)
     gtk_label_set_text(GTK_LABEL(ui->copy_notice),"Copied finalized private devnet hex. It has no network tag. Nothing broadcast.");
 }
 
+typedef struct {
+    FinalizeRequest checked;
+    char *hex;
+} SubmitRequest;
+
+typedef struct {
+    XslCosignSubmitStatus status;
+    XslCosignSubmitReceipt receipt;
+} SubmitResult;
+
+static void release_submit(gpointer data)
+{
+    SubmitRequest *r = data;
+    g_free(r->checked.code);
+    g_free(r->checked.endpoint);
+    g_free(r->checked.cookie);
+    g_free(r->hex);
+    g_free(r);
+}
+
+static void submit_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    const SubmitRequest *r = data;
+    const FinalizeRequest *checked = &r->checked;
+    const XslRpcClient rpc = {checked->endpoint,checked->cookie,checked->timeout_ms};
+    XslCosignRequest *request = NULL;
+    XslRpcPin *pin = NULL;
+    SubmitResult *result = g_new0(SubmitResult,1);
+    result->status = XSL_COSIGN_SUBMIT_BLOCKED;
+    if (xsl_cosign_decode(checked->code,strlen(checked->code),&request) &&
+        xsl_rpc_pin(&rpc,&pin) == XSL_RPC_CALL_OK)
+        result->status = xsl_wallet_cosign_submit_devnet(pin,request,&checked->tip,checked->digest,
+            r->hex,xsl_verify_signature_reference,NULL,is_cancelled,cancel,&result->receipt);
+    xsl_rpc_unpin(pin);
+    xsl_cosign_free(request);
+    g_task_return_pointer(task,result,g_free);
+}
+
+static void submitted_wire(GObject *source, GAsyncResult *result, gpointer unused)
+{
+    (void)unused;
+    Dialog *ui = g_object_get_data(source,"scruple-cosign");
+    SubmitResult *r = g_task_propagate_pointer(G_TASK(result),NULL);
+    g_clear_object(&ui->cancel);
+    ui->submitting = FALSE;
+    if (ui->destroyed) { g_free(r); return; }
+    gtk_widget_set_sensitive(ui->review,TRUE);
+    gtk_widget_set_sensitive(ui->review_json,TRUE);
+    gtk_widget_set_sensitive(ui->open_json,TRUE);
+    gtk_widget_set_sensitive(ui->reset,TRUE);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(ui->dialog),GTK_RESPONSE_CLOSE,TRUE);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input),TRUE);
+    ui->attempted = !r || r->status != XSL_COSIGN_SUBMIT_BLOCKED;
+    invalidate_copy(ui);
+    const char *message = "Stopped before submission. Review the current private devnet state again.";
+    if (!r || r->status == XSL_COSIGN_SUBMIT_UNCERTAIN)
+        message = "Acceptance unknown. Check this transaction ID on the private devnet before considering another send. Not retried.";
+    else if (r->status == XSL_COSIGN_SUBMIT_MEMPOOL)
+        message = "Exact transaction observed in the private devnet mempool. Not yet confirmed.";
+    else if (r->status == XSL_COSIGN_SUBMIT_CONFIRMED)
+        message = "Exact transaction observed in an active private devnet block.";
+    else if (r->status == XSL_COSIGN_SUBMIT_REJECTED)
+        message = "The private devnet node rejected the transaction. Not retried.";
+    char *caption = r && r->receipt.txid[0] ?
+        g_strdup_printf("%s\nTransaction ID: %s",message,r->receipt.txid) : g_strdup(message);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),caption);
+    g_free(caption);
+    g_free(r);
+}
+
+static void submit_review(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (!ui->managed || ui->destroyed || ui->cancel || ui->saving || ui->attempted ||
+        !ui->result || !ui->result->ready || !ui->final_hex) return;
+    const XslRpcClient rpc = ui->node ?
+        (XslRpcClient){ui->node->endpoint,ui->node->cookie,3000} : ui->selected_rpc;
+    if ((ui->node && ui->node->pid <= 0) || !rpc.loopback || !rpc.cookie_path) return;
+
+    GtkWidget *parent = g_object_ref(ui->dialog);
+    const ReviewResult *displayed = ui->result;
+    SubmitRequest *r = g_new0(SubmitRequest,1);
+    r->checked.code = g_strdup(displayed->tagged);
+    r->checked.endpoint = g_strdup(rpc.loopback);
+    r->checked.cookie = g_strdup(rpc.cookie_path);
+    r->checked.timeout_ms = rpc.timeout_ms;
+    r->checked.tip = displayed->tip;
+    memcpy(r->checked.digest,displayed->digest,XSL_HASH_SIZE);
+    r->hex = g_strdup(ui->final_hex);
+
+    GString *detail = g_string_new("Send the exact finalized transaction to this isolated private devnet?\n"
+                                   "The outputs are as reviewed. This does not sign again.\nTransaction ID: ");
+    append_hash(detail,displayed->txid);
+    g_string_append_printf(detail,"\nFee: %" PRIu64 " grains",displayed->fee);
+    GtkWidget *confirm = gtk_message_dialog_new(GTK_WINDOW(parent),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+        "%s",detail->str);
+    gtk_window_set_title(GTK_WINDOW(confirm),"Confirm private devnet vault submission");
+    gtk_widget_set_name(confirm,"cosign-submit-prompt");
+    gtk_dialog_add_buttons(GTK_DIALOG(confirm),"Cancel",GTK_RESPONSE_CANCEL,
+        "Submit to private devnet",GTK_RESPONSE_ACCEPT,NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
+    g_object_ref_sink(confirm);
+    g_string_free(detail,TRUE);
+    int decision = gtk_dialog_run(GTK_DIALOG(confirm));
+    gtk_widget_destroy(confirm);
+    g_object_unref(confirm);
+    if (decision != GTK_RESPONSE_ACCEPT || ui->destroyed || ui->cancel || ui->saving ||
+        ui->attempted || ui->result != displayed || g_strcmp0(ui->final_hex,r->hex)) {
+        release_submit(r);
+        g_object_unref(parent);
+        return;
+    }
+
+    ui->submitting = TRUE;
+    ui->cancel = g_cancellable_new();
+    set_copy_state(ui);
+    gtk_widget_set_sensitive(ui->review,FALSE);
+    gtk_widget_set_sensitive(ui->review_json,FALSE);
+    gtk_widget_set_sensitive(ui->open_json,FALSE);
+    gtk_widget_set_sensitive(ui->reset,FALSE);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(parent),GTK_RESPONSE_CLOSE,FALSE);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input),FALSE);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),"Checking and submitting once on the isolated private devnet…");
+    GTask *task = g_task_new(parent,ui->cancel,submitted_wire,NULL);
+    /* An accepted send cannot be retroactively marked cancelled. */
+    g_task_set_check_cancellable(task,FALSE);
+    g_task_set_task_data(task,r,release_submit);
+    g_task_run_in_thread(task,submit_worker);
+    g_object_unref(task);
+    g_object_unref(parent);
+}
+
+static void close_review(GtkDialog *dialog, gint response, Dialog *ui)
+{
+    (void)response;
+    if (!ui->submitting) gtk_widget_destroy(GTK_WIDGET(dialog));
+}
+
+static gboolean delete_review(GtkWidget *dialog, GdkEvent *event, Dialog *ui)
+{
+    (void)dialog;
+    (void)event;
+    return ui->submitting;
+}
+
 static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match, ScrupleGuiVaultSign sign,
-    void *context, GDestroyNotify release_context)
+    void *context, GDestroyNotify release_context, gboolean selected_managed)
 {
     GtkWidget *dialog = gtk_dialog_new_with_buttons(match ?
         "Review spend against selected vault" : "Review vault spend", parent,
@@ -873,6 +1025,7 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     gtk_window_set_default_size(GTK_WINDOW(dialog), 710, 560);
     Dialog *ui = g_new0(Dialog, 1);
     ui->node = node;
+    ui->managed = node || selected_managed;
     if (match) {
         ui->owner = g_object_ref(parent);
         ui->selected_rpc = (XslRpcClient){g_strdup(rpc->loopback),
@@ -886,7 +1039,8 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     ui->frames = xsl_msqr_assembler_new_limited(CODE_CAP);
     g_object_set_data_full(G_OBJECT(dialog), "scruple-cosign", ui, release_dialog);
     g_signal_connect(dialog, "destroy", G_CALLBACK(destroyed), ui);
-    g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
+    g_signal_connect(dialog, "response", G_CALLBACK(close_review), ui);
+    g_signal_connect(dialog, "delete-event", G_CALLBACK(delete_review), ui);
 
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
@@ -938,6 +1092,7 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->save_json,"clicked",G_CALLBACK(save_json),ui);
     ui->copy_notice = gtk_label_new("");
     gtk_label_set_line_wrap(GTK_LABEL(ui->copy_notice),TRUE);
+    gtk_label_set_selectable(GTK_LABEL(ui->copy_notice),TRUE);
     gtk_label_set_xalign(GTK_LABEL(ui->copy_notice),0);
     gtk_widget_set_name(ui->copy_code,"cosign-copy-code");
     gtk_widget_set_name(ui->copy_json,"cosign-copy-json");
@@ -964,6 +1119,11 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->copy_final,"clicked",G_CALLBACK(copy_final_wire),ui);
     gtk_box_pack_start(GTK_BOX(final_actions),ui->finalize,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(final_actions),ui->copy_final,FALSE,FALSE,0);
+    ui->submit = gtk_button_new_with_label("Submit finalized spend…");
+    gtk_widget_set_name(ui->submit,"cosign-submit");
+    gtk_widget_set_no_show_all(ui->submit,!ui->managed);
+    g_signal_connect(ui->submit,"clicked",G_CALLBACK(submit_review),ui);
+    gtk_box_pack_start(GTK_BOX(final_actions),ui->submit,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),final_actions,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),ui->copy_notice,FALSE,FALSE,0);
 
@@ -1013,15 +1173,15 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
 
 void scruple_gui_vault_cosign_open_selected(GtkWindow *parent,
     const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match, ScrupleGuiVaultSign sign,
-    void *context, GDestroyNotify release_context)
+    void *context, GDestroyNotify release_context, gboolean managed)
 {
     g_return_if_fail(rpc && match);
-    open_review(parent, NULL, rpc, vault_code, match, sign, context, release_context);
+    open_review(parent, NULL, rpc, vault_code, match, sign, context, release_context, managed);
 }
 
 static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
 {
-    open_review(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(button))), node, NULL, NULL, NULL, NULL, NULL, NULL);
+    open_review(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(button))), node, NULL, NULL, NULL, NULL, NULL, NULL, FALSE);
 }
 
 GtkWidget *scruple_gui_vault_cosign_button(const ScrupleDevnet *node)
