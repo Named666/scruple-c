@@ -285,6 +285,17 @@ jobs:
           python3 gui/test/native-wallet-qr.py build/gui-native/native-wallet-qr-test upstream/target/release/examples/c_wallet_qr_oracle \
             upstream/target/release/examples/c_multisig_cosign_oracle
           sh gui/test/native-camera-v4l2.sh
+          scratch_camera=$(mktemp -d)
+          trap 'rm -rf "$scratch_camera"' EXIT
+          cc -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Igui/native \
+            $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
+            $(pkg-config --cflags-only-other gtk+-3.0) \
+            gui/native/camera_scan_gtk.c gui/test/native-camera-gtk.c \
+            -Wl,--wrap=lstat $(pkg-config --libs gtk+-3.0) -o "$scratch_camera/probe"
+          camera_request=$(upstream/target/release/examples/c_multisig_cosign_oracle | awk 'NR == 1 {print}')
+          timeout 25s xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" "$scratch_camera/probe" "$camera_request"
+          rm -rf "$scratch_camera"
+          trap - EXIT
           sh gui/test/native-cosign-scan.sh upstream/target/release/examples/c_multisig_cosign_oracle \
             upstream/target/release/examples/c_multisig_chunks_oracle upstream/gui/src/webcam_qr.rs
           scratch=$(mktemp -d)
