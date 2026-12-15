@@ -53,20 +53,21 @@ def lost_submit_receipt(upstream):
 
 
 def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, submit=None):
+    assert not (gtk and submit), "backend and GTK submit fixtures each require fresh devnets"
     with tempfile.TemporaryDirectory(prefix="scruple-cosign-anchor-") as tmp:
         root = Path(tmp)
 
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
             env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT", "SCRUPLE_TEST_COSIGN_JSON",
-                "SCRUPLE_TEST_COSIGN_FINAL_HEX", "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_SAVE_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
+                "SCRUPLE_TEST_COSIGN_FINAL_HEX", "SCRUPLE_TEST_COSIGN_SUBMIT_ID", "SCRUPLE_TEST_COSIGN_SUBMIT_CANCEL_ONLY", "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_SAVE_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
                 "SCRUPLE_TEST_COSIGN_MERGE", "SCRUPLE_TEST_COSIGN_MERGED_CODE", "SCRUPLE_TEST_COSIGN_WRONG_CODE")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None, save=None, finalize=None):
+            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None, save=None, finalize=None, desktop_submit=None, cancel_only=False):
                 call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env.copy()
                 if json_review:
                     call_env["SCRUPLE_TEST_COSIGN_JSON"] = "1"
@@ -74,6 +75,10 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                     call_env["SCRUPLE_TEST_COSIGN_FILE"] = "1"
                 if finalize is not None:
                     call_env["SCRUPLE_TEST_COSIGN_FINAL_HEX"] = finalize
+                if desktop_submit is not None:
+                    call_env["SCRUPLE_TEST_COSIGN_SUBMIT_ID"] = desktop_submit
+                    if cancel_only:
+                        call_env["SCRUPLE_TEST_COSIGN_SUBMIT_CANCEL_ONLY"] = "1"
                 if save is not None:
                     call_env["SCRUPLE_TEST_COSIGN_SAVE_FILE"] = str(save)
                 if copies is not None:
@@ -263,6 +268,21 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                 assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
                 print("Saved-vault review matched a Rust-generated rotated return; unrelated wallet stayed unclassified.")
                 print("Rendered vault review distinguished matching, different, and unchecked Rust wallet HD keys.")
+            if gtk:
+                txid = signed_summary.split()[0]
+                call(gtk, endpoint, cookie, complete, "2 of 2 approvals", "Checked private devnet tip:",
+                     finalize=wire, selected="fixture-selected")
+                call(gtk, endpoint, cookie, complete, "2 of 2 approvals", "Checked private devnet tip:",
+                     finalize=wire, desktop_submit=txid, cancel_only=True)
+                assert info()["mempool_len"] == 0
+                call(gtk, endpoint, cookie, complete, "2 of 2 approvals", "Checked private devnet tip:",
+                     finalize=wire, desktop_submit=txid)
+                entry = rpc(port, token, "get_tx", txid=txid)
+                assert entry["status"] == "mempool" and entry["raw_hex"] == wire and info()["mempool_len"] == 1
+                mine()
+                entry = rpc(port, token, "get_tx", txid=txid)
+                assert entry["status"] == "confirmed" and entry["raw_hex"] == wire
+                print("Rendered native private-devnet confirmation canceled inertly, then submitted and mined the exact Rust vault bytes.")
             if submit:
                 for mode in ("digest", "stale", "bytes", "cancel"):
                     assert call(submit, endpoint, cookie, complete, wire, mode, "blocked") == "blocked"

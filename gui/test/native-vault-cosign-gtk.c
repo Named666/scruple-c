@@ -82,6 +82,35 @@ static gboolean pick_file(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
+typedef struct {
+    const char *txid;
+    int response;
+    gboolean seen, exact;
+} Confirm;
+
+static gboolean answer_submit(gpointer data)
+{
+    Confirm *confirm = data;
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *i = windows; i; i = i->next) {
+        GtkWidget *dialog = i->data;
+        if (GTK_IS_MESSAGE_DIALOG(dialog) && gtk_widget_get_visible(dialog) &&
+            !strcmp(gtk_widget_get_name(dialog),"cosign-submit-prompt")) {
+            char *text = NULL;
+            g_object_get(dialog,"text",&text,NULL);
+            confirm->seen = TRUE;
+            confirm->exact = text && strstr(text,confirm->txid) && strstr(text,"isolated private devnet");
+            g_free(text);
+            gtk_dialog_response(GTK_DIALOG(dialog),confirm->response);
+            break;
+        }
+    }
+    g_list_free(windows);
+    /* Always exit this timer. Its callback runs after the modal loop starts. */
+    if (!confirm->seen) g_error("Missing vault submission confirmation dialog");
+    return G_SOURCE_REMOVE;
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && gtk_init_check(NULL,NULL));
@@ -95,7 +124,7 @@ int main(int argc, char **argv)
     const char *mode = g_getenv("SCRUPLE_TEST_SELECTED_VAULT");
     XslRpcClient rpc = {node.endpoint,node.cookie,3000};
     if (mode) scruple_gui_vault_cosign_open_selected(GTK_WINDOW(window), &rpc,
-        "fixture-only", fixture_match, NULL, (void *)mode, NULL);
+        "fixture-only", fixture_match, NULL, (void *)mode, NULL, FALSE);
     else gtk_button_clicked(GTK_BUTTON(open));
 
     GtkWidget *dialog = NULL;
@@ -156,7 +185,8 @@ int main(int argc, char **argv)
     GtkWidget *save = find(dialog,"cosign-save-json"), *notice = find(dialog,"cosign-copy-notice");
     CHECK(save && notice && gtk_widget_is_sensitive(save) == valid);
     GtkWidget *final = find(dialog,"cosign-finalize"), *final_copy = find(dialog,"cosign-copy-final");
-    CHECK(final && final_copy && !gtk_widget_is_sensitive(final_copy));
+    GtkWidget *submit = find(dialog,"cosign-submit");
+    CHECK(final && final_copy && submit && !gtk_widget_is_sensitive(final_copy) && !gtk_widget_is_sensitive(submit));
     const char *wire = g_getenv("SCRUPLE_TEST_COSIGN_FINAL_HEX");
     if (wire) {
         CHECK(valid && gtk_widget_is_sensitive(final));
@@ -165,6 +195,8 @@ int main(int argc, char **argv)
         gtk_button_clicked(GTK_BUTTON(final));
         CHECK(!gtk_widget_is_sensitive(final_copy) && wait_review(review));
         CHECK(gtk_widget_is_sensitive(final_copy));
+        CHECK(mode ? !gtk_widget_get_visible(submit) && !gtk_widget_is_sensitive(submit) :
+                     gtk_widget_is_sensitive(submit));
         CHECK(strstr(gtk_label_get_text(GTK_LABEL(notice)),"Finalized private devnet transaction. Nothing broadcast."));
         gchar *value = gtk_clipboard_wait_for_text(board);
         CHECK(value && !strcmp(value,"final clipboard untouched"));
@@ -173,8 +205,27 @@ int main(int argc, char **argv)
         value = gtk_clipboard_wait_for_text(board);
         CHECK(value && !strcmp(value,wire));
         g_free(value);
+        const char *submit_id = g_getenv("SCRUPLE_TEST_COSIGN_SUBMIT_ID");
+        if (submit_id) {
+            CHECK(!mode && gtk_widget_get_visible(submit) && gtk_widget_is_sensitive(submit));
+            Confirm confirm = {.txid=submit_id,.response=GTK_RESPONSE_CANCEL};
+            g_idle_add(answer_submit,&confirm);
+            gtk_button_clicked(GTK_BUTTON(submit));
+            CHECK(confirm.seen && confirm.exact && gtk_widget_is_sensitive(submit));
+            if (!g_getenv("SCRUPLE_TEST_COSIGN_SUBMIT_CANCEL_ONLY")) {
+                confirm = (Confirm){.txid=submit_id,.response=GTK_RESPONSE_ACCEPT};
+                g_idle_add(answer_submit,&confirm);
+                gtk_button_clicked(GTK_BUTTON(submit));
+                CHECK(confirm.seen && confirm.exact && !gtk_widget_is_sensitive(submit) &&
+                      !gtk_widget_is_sensitive(review) && wait_review(review));
+                CHECK(!gtk_widget_is_sensitive(submit) && !gtk_widget_is_sensitive(final_copy));
+                const char *outcome = gtk_label_get_text(GTK_LABEL(notice));
+                CHECK(strstr(outcome,"Exact transaction observed in the private devnet mempool.") &&
+                      strstr(outcome,submit_id));
+            }
+        }
         gtk_text_buffer_set_text(buffer,"",0);
-        CHECK(!gtk_widget_is_sensitive(final) && !gtk_widget_is_sensitive(final_copy));
+        CHECK(!gtk_widget_is_sensitive(final) && !gtk_widget_is_sensitive(final_copy) && !gtk_widget_is_sensitive(submit));
         gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
         gtk_widget_destroy(window);
         return 0;
