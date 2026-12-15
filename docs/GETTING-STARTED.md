@@ -88,6 +88,25 @@ claim. The installed-layout smoke test validates a fresh staging directory,
 genesis and child shutdown on its runner. It does not establish the
 minimum supported distribution.
 
+### Optional: stage a separate local desktop directory
+
+Starting with the native node and desktop builds above, stage a private
+installation in a new directory. No root privileges or system files are needed:
+
+```sh
+./nob rpc-client
+sh tools/stage-linux-desktop.sh "$HOME/scruple-c-local"
+"$HOME/scruple-c-local/bin/scruple-c-desktop"
+```
+
+The launcher works from another working directory and after moving the
+installation as a unit. It starts only a fresh loopback private devnet, not
+a public node or miner. The script refuses to overwrite any existing
+destination. The directory uses your machine's native runtime libraries;
+it is not a distributable release archive or a minimum-distro guarantee.
+For a disposable run, use the dedicated `TMPDIR` and cleanup instructions
+above.
+
 ### Optional: enable the native wallet toolbar
 
 The node helper builds **verification-only** SQIsign. Use a separate
