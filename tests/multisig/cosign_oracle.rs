@@ -203,14 +203,16 @@ fn main() {
             match value["variant"].as_str().unwrap() {
                 "txid" => utxo.txid[0] ^= 1,
                 "amount" => utxo.output.amount += 1,
-                "exact" | "mainnet" => (),
+                "exact" | "mainnet" | "large" => (),
                 _ => panic!("invalid fixture variant"),
             }
-            let output = Output::new_v1([44;32], output_amount);
-            let fee = utxo.output.amount - output_amount;
+            let outputs = if value["variant"] == "large" {
+                (0..64).map(|i| Output::new_v1([i;32], output_amount / 64)).collect::<Vec<_>>()
+            } else { vec![Output::new_v1([44;32], output_amount)] };
+            let fee = utxo.output.amount - outputs.iter().map(|o| o.amount).sum::<u64>();
             let multisig_descriptors = if utxo.output.addr_version == 2 { vec![live_descriptor()] } else { vec![] };
             let p = PartialTx { spent_inputs: vec![PartialInput { outpoint, utxo }],
-                outputs: vec![output], signatures: vec![], multisig_descriptors };
+                outputs, signatures: vec![], multisig_descriptors };
             let net = if value["variant"] == "mainnet" { Network::Mainnet } else { Network::Devnet };
             let summary = format!("{} {} {} {} {} {} {}",hex::encode(p.txid()),hex::encode(p.sighash().unwrap()),
                 fee,p.estimated_final_tx_bytes().unwrap(),output_amount,1,hex::encode([44;32]));

@@ -60,14 +60,14 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
             env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT", "SCRUPLE_TEST_COSIGN_JSON",
-                "SCRUPLE_TEST_COSIGN_FINAL_HEX", "SCRUPLE_TEST_COSIGN_SUBMIT_ID", "SCRUPLE_TEST_COSIGN_SUBMIT_CANCEL_ONLY", "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_SAVE_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
+                "SCRUPLE_TEST_COSIGN_QR_PNG", "SCRUPLE_TEST_COSIGN_FINAL_HEX", "SCRUPLE_TEST_COSIGN_SUBMIT_ID", "SCRUPLE_TEST_COSIGN_SUBMIT_CANCEL_ONLY", "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_SAVE_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
                 "SCRUPLE_TEST_COSIGN_MERGE", "SCRUPLE_TEST_COSIGN_MERGED_CODE", "SCRUPLE_TEST_COSIGN_WRONG_CODE")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None, save=None, finalize=None, desktop_submit=None, cancel_only=False):
+            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None, save=None, finalize=None, desktop_submit=None, cancel_only=False, qr_png=None):
                 call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env.copy()
                 if json_review:
                     call_env["SCRUPLE_TEST_COSIGN_JSON"] = "1"
@@ -75,6 +75,8 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                     call_env["SCRUPLE_TEST_COSIGN_FILE"] = "1"
                 if finalize is not None:
                     call_env["SCRUPLE_TEST_COSIGN_FINAL_HEX"] = finalize
+                if qr_png is not None:
+                    call_env["SCRUPLE_TEST_COSIGN_QR_PNG"] = str(qr_png)
                 if desktop_submit is not None:
                     call_env["SCRUPLE_TEST_COSIGN_SUBMIT_ID"] = desktop_submit
                     if cancel_only:
@@ -200,7 +202,19 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                 f"ok {snapshot['height']} {snapshot['tip_hash']} {return_summary}")
             complete, wire = call(oracle,"live-return-complete",data=json.dumps(vault_reward)).splitlines()
             assert complete != approved_code and bytes.fromhex(wire)
+            if gtk or submit:
+                large, _ = call(oracle, "live", data=json.dumps(dict(vault_reward, variant="large"))).splitlines()
+                assert len(approved_code) <= 2953 < len(large)
             if gtk:
+                image = data / "cosign-phone-qr.png"
+                call(gtk, endpoint, cookie, approved_code, "1 of 2 approvals", "Checked private devnet tip:",
+                     qr_png=image)
+                decoded = subprocess.check_output(["zbarimg", "--quiet", "--raw", image], timeout=30)
+                assert decoded.rstrip(b"\n").decode("ascii") == approved_code
+                image.unlink()
+                call(gtk, endpoint, cookie, large, "0 of 2 approvals", "Checked private devnet tip:",
+                     qr_png="fallback")
+                print("Rendered phone QR decoded to the exact incomplete Rust request; large requests used exact copy fallback.")
                 wrong_code, _ = call(oracle, "live", data=json.dumps(dict(vault_reward, variant="exact"))).splitlines()
                 assert wrong_code != return_code
                 approved_json = call(oracle, "export-json", data=approved_code)
@@ -284,6 +298,7 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                 assert entry["status"] == "confirmed" and entry["raw_hex"] == wire
                 print("Rendered native private-devnet confirmation canceled inertly, then submitted and mined the exact Rust vault bytes.")
             if submit:
+                assert call(submit, endpoint, cookie, large, wire, "exact", "blocked") == "blocked"
                 for mode in ("digest", "stale", "bytes", "cancel"):
                     assert call(submit, endpoint, cookie, complete, wire, mode, "blocked") == "blocked"
                 assert call(submit, endpoint, cookie, approved_code, wire, "exact", "blocked") == "blocked"

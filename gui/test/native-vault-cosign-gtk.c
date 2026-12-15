@@ -111,6 +111,44 @@ static gboolean answer_submit(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+typedef struct {
+    const char *png;
+    int response;
+    gboolean seen, ok;
+    gint64 deadline;
+} PhoneQr;
+
+static gboolean capture_phone_qr(gpointer data)
+{
+    PhoneQr *qr = data;
+    GtkWidget *dialog = NULL;
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *i = windows; i && !dialog; i = i->next)
+        if (GTK_IS_DIALOG(i->data) && gtk_widget_get_visible(i->data) &&
+            !strcmp(gtk_widget_get_name(i->data),"cosign-phone-qr-dialog")) dialog = i->data;
+    g_list_free(windows);
+    if (!dialog) {
+        if (g_get_monotonic_time() >= qr->deadline) g_error("Missing phone QR dialog");
+        return G_SOURCE_CONTINUE;
+    }
+    GtkWidget *image = find(dialog,"cosign-phone-qr-image");
+    if (image && gtk_widget_get_allocated_width(image) < 400 && g_get_monotonic_time() < qr->deadline)
+        return G_SOURCE_CONTINUE;
+    qr->seen = TRUE;
+    if (!strcmp(qr->png,"fallback")) qr->ok = !image;
+    else if (image) {
+        int w = gtk_widget_get_allocated_width(image), h = gtk_widget_get_allocated_height(image);
+        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24,w,h);
+        cairo_t *cr = cairo_create(surface);
+        gtk_widget_draw(image,cr);
+        cairo_destroy(cr);
+        qr->ok = cairo_surface_write_to_png(surface,qr->png) == CAIRO_STATUS_SUCCESS;
+        cairo_surface_destroy(surface);
+    }
+    gtk_dialog_response(GTK_DIALOG(dialog),qr->response);
+    return G_SOURCE_REMOVE;
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && gtk_init_check(NULL,NULL));
@@ -231,6 +269,30 @@ int main(int argc, char **argv)
         return 0;
     }
     CHECK(!gtk_widget_is_sensitive(final));
+    GtkWidget *phone = find(dialog,"cosign-phone-qr");
+    CHECK(phone && gtk_widget_is_sensitive(phone) == valid);
+    const char *png = g_getenv("SCRUPLE_TEST_COSIGN_QR_PNG");
+    if (png) {
+        CHECK(valid);
+        GtkClipboard *board = gtk_widget_get_clipboard(dialog,GDK_SELECTION_CLIPBOARD);
+        gtk_clipboard_set_text(board,"phone QR untouched",-1);
+        for (unsigned i = 0; i < 2; ++i) {
+            PhoneQr qr = {.png=png,.response=i ? GTK_RESPONSE_ACCEPT : GTK_RESPONSE_CLOSE,
+                         .deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND};
+            guint id = g_timeout_add(50,capture_phone_qr,&qr);
+            gtk_button_clicked(GTK_BUTTON(phone));
+            if (g_main_context_find_source_by_id(NULL,id)) g_source_remove(id);
+            CHECK(qr.seen && qr.ok);
+            gchar *captured = gtk_clipboard_wait_for_text(board);
+            CHECK(captured && !strcmp(captured,i ? argv[3] : "phone QR untouched"));
+            g_free(captured);
+        }
+        gtk_text_buffer_set_text(buffer,"",0);
+        CHECK(!gtk_widget_is_sensitive(phone));
+        gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
+        gtk_widget_destroy(window);
+        return 0;
+    }
     const char *save_path = g_getenv("SCRUPLE_TEST_COSIGN_SAVE_FILE");
     if (save_path) {
         CHECK(valid);
