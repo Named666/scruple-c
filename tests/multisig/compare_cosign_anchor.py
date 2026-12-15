@@ -205,8 +205,10 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None):
                     captions = (f"Returns to selected vault: {change} grains; other outputs: {external} grains.",
                                 f"{address} (returns to selected saved vault)", "Approvals by input owner:") if matching else (
                                 "No input belongs to the selected vault.", address, "Requested outputs (no change inferred):")
-                    call(saved_gtk, path, endpoint, cookie, data, *captions, return_code, mode)
+                    response = call(saved_gtk, path, endpoint, cookie, data, *captions, return_code, mode)
                     if mode == "hd":
+                        assert call(oracle, "check-live-hd-approval", data=f"{return_code}\n{response}\n") == "verified"
+                        print("Rendered fresh native passphrase approval matched Rust; cancel, wrong password and stale export stayed inert.")
                         call(saved_gtk, path, endpoint, cookie, data, *captions, approved_code, "approved-hd")
                         print("Rendered real Rust partial approval from the selected HD wallet without broadcasting.")
                     assert path.read_bytes() == content and path.stat().st_ino == inode

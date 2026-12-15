@@ -2513,6 +2513,19 @@ static XslWalletVaultPageStatus match_selected_vault(void *context,
         operation_cancelled, cancel, result);
 }
 
+static const char *approval_passphrase(void *opaque) { return opaque; }
+
+static XslWalletVaultPageStatus sign_selected_vault(void *context, const char *password,
+    const XslRpcPin *pin, const XslCosignRequest *request, const XslCosignInspection *review,
+    size_t index, GCancellable *cancel, char **code, size_t *length, size_t *added)
+{
+    const SelectedCosignVault *selected = context;
+    const WalletSession *session = selected->list->session;
+    return xsl_wallet_cosign_sign_hd_leased(session->path,approval_passphrase,(void *)password,
+        &session->lock,&selected->revision,selected->id,pin,request,review,index,
+        operation_cancelled,cancel,code,length,added);
+}
+
 static void release_selected_cosign_vault(gpointer context)
 {
     g_free(context);
@@ -2532,7 +2545,7 @@ static void review_selected_vault(GtkButton *button, SavedVaultList *ui)
     memcpy(selected->id, row->policy.identity.hash, sizeof selected->id);
     working = TRUE;
     scruple_gui_vault_cosign_open_selected(GTK_WINDOW(ui->dialog), &wallet_rpc,
-        row->policy.identity.security_code, match_selected_vault, selected,
+        row->policy.identity.security_code, match_selected_vault, sign_selected_vault, selected,
         release_selected_cosign_vault);
 }
 
