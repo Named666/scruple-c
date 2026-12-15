@@ -18,19 +18,21 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
             env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT", "SCRUPLE_TEST_COSIGN_JSON",
-                "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
+                "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_SAVE_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
                 "SCRUPLE_TEST_COSIGN_MERGE", "SCRUPLE_TEST_COSIGN_MERGED_CODE", "SCRUPLE_TEST_COSIGN_WRONG_CODE")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None):
+            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None, save=None):
                 call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env.copy()
                 if json_review:
                     call_env["SCRUPLE_TEST_COSIGN_JSON"] = "1"
                 if file_review:
                     call_env["SCRUPLE_TEST_COSIGN_FILE"] = "1"
+                if save is not None:
+                    call_env["SCRUPLE_TEST_COSIGN_SAVE_FILE"] = str(save)
                 if copies is not None:
                     call_env["SCRUPLE_TEST_COSIGN_COPY_CODE"], call_env["SCRUPLE_TEST_COSIGN_COPY_JSON"] = copies
                 if merge is not None:
@@ -146,6 +148,12 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                 wrong_code, _ = call(oracle, "live", data=json.dumps(dict(vault_reward, variant="exact"))).splitlines()
                 assert wrong_code != return_code
                 approved_json = call(oracle, "export-json", data=approved_code)
+                expected_file = bytes.fromhex(call(oracle, "export-pretty-json-hex", data=approved_code))
+                saved_file = data / "saved-partial.json"
+                call(gtk, endpoint, cookie, approved_code, "1 of 2 approvals", "Checked private devnet tip:", save=saved_file)
+                assert saved_file.read_bytes() == expected_file and saved_file.stat().st_mode & 0o777 == 0o600
+                assert {p.name for p in data.iterdir() if "saved-partial" in p.name} == {saved_file.name}
+                print("Rendered new PartialTx save matched Rust pretty JSON bytes and mode 0600; refused to overwrite.")
                 valid_path = data / "rust-partial.json"
                 valid_bytes = json.dumps(json.loads(approved_json), indent=2).encode("utf-8")
                 valid_path.write_bytes(valid_bytes)

@@ -62,6 +62,8 @@ json_valid = canonical + run(oracle, "encode-json-max")
 json_cases = json_valid + retag
 assert run(probe, "--json", lines=json_cases) == run(oracle, "export-json", lines=json_cases)
 print(f"{len(json_valid)} byte-exact Rust PartialTx JSON exports matched; malformed requests rejected.")
+assert run(probe, "--pretty-json-hex", lines=json_cases) == run(oracle, "export-pretty-json-hex", lines=json_cases)
+print(f"{len(json_valid)} byte-exact Rust PartialTx pretty JSON files matched.")
 
 json_records = run(oracle, "export-json", lines=json_valid)
 cases_json = json_records[:]

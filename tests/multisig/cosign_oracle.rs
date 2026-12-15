@@ -207,6 +207,16 @@ fn main() {
         }
         return;
     }
+    if mode == "export-pretty-json-hex" {
+        for line in io::stdin().lock().lines() {
+            match MultisigQrMessage::decode(&line.unwrap()) {
+                Ok(MultisigQrMessage::CosignRequest(q)) =>
+                    println!("{}", hex::encode(serde_json::to_vec_pretty(&q.partial_tx).unwrap())),
+                _ => println!("invalid"),
+            }
+        }
+        return;
+    }
     if mode == "export-json" {
         for line in io::stdin().lock().lines() {
             let line = line.unwrap();

@@ -6,6 +6,7 @@
 #include "multisig_cosign_json.h"
 #include "sqi_verify_ref.h"
 #include "wallet_cosign_inspect.h"
+#include "wallet_file.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -27,12 +28,12 @@ typedef struct {
     void *match_context;
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
-    GtkWidget *copy_code, *copy_json, *copy_notice;
+    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json;
     GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
     XslMsQrAssembler *frames;
     GCancellable *cancel;
-    gboolean destroyed;
+    gboolean destroyed, saving;
 } Dialog;
 
 typedef struct {
@@ -66,6 +67,7 @@ static void set_copy_state(Dialog *ui)
 {
     gtk_widget_set_sensitive(ui->copy_code,ui->result && ui->result->tagged);
     gtk_widget_set_sensitive(ui->copy_json,ui->result && ui->result->json);
+    gtk_widget_set_sensitive(ui->save_json,ui->result && ui->result->tagged && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->merge_panel,ui->result && ui->result->tagged && !ui->cancel);
 }
 
@@ -519,6 +521,82 @@ static void open_json(GtkButton *button, Dialog *ui)
     g_object_unref(parent);
 }
 
+typedef struct { char *path, *code; } SaveRequest;
+
+static void release_save(gpointer data)
+{
+    SaveRequest *r = data;
+    g_free(r->path);
+    g_free(r->code);
+    g_free(r);
+}
+
+static void write_reviewed(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    SaveRequest *r = data;
+    XslCosignRequest *q = NULL;
+    char *pretty = NULL;
+    size_t size = 0;
+    gboolean ok = xsl_cosign_decode(r->code,strlen(r->code),&q) &&
+        xsl_cosign_json_encode_pretty(q,&pretty,&size) &&
+        xsl_wallet_file_create_atomic_0600(r->path,pretty,size) == XSL_WALLET_FILE_OK;
+    xsl_cosign_free(q);
+    free(pretty);
+    g_task_return_boolean(task,ok);
+}
+
+static void save_finished(GObject *source, GAsyncResult *result, gpointer unused)
+{
+    (void)unused;
+    Dialog *ui = g_object_get_data(source,"scruple-cosign");
+    gboolean ok = g_task_propagate_boolean(G_TASK(result),NULL);
+    ui->saving = FALSE;
+    if (ui->destroyed) return;
+    set_copy_state(ui);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),ok ?
+        "Saved reviewed PartialTx JSON to a new file. It has no network tag." :
+        "Could not create a new PartialTx file. Choose an unused filename.");
+}
+
+static void save_json(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (ui->destroyed || ui->cancel || ui->saving || !ui->result || !ui->result->tagged) return;
+    GtkWidget *parent = g_object_ref(ui->dialog);
+    char *code = g_strdup(ui->result->tagged);
+    GtkWidget *chooser = gtk_file_chooser_dialog_new("Save reviewed PartialTx JSON",
+        GTK_WINDOW(parent),GTK_FILE_CHOOSER_ACTION_SAVE,"Cancel",GTK_RESPONSE_CANCEL,
+        "Save new file",GTK_RESPONSE_ACCEPT,NULL);
+    g_object_ref_sink(chooser);
+    gtk_widget_set_name(chooser,"cosign-save-picker");
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(chooser),TRUE);
+    gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(chooser),TRUE);
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(chooser),"partial-tx.json");
+    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(chooser),FALSE);
+    char *path = gtk_dialog_run(GTK_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT ?
+        gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser)) : NULL;
+    gtk_widget_destroy(chooser);
+    g_object_unref(chooser);
+    if (path && !ui->destroyed && !ui->cancel && !ui->saving && ui->result &&
+        !g_strcmp0(ui->result->tagged,code)) {
+        SaveRequest *r = g_new0(SaveRequest,1);
+        r->path = g_steal_pointer(&path);
+        r->code = g_steal_pointer(&code);
+        ui->saving = TRUE;
+        set_copy_state(ui);
+        gtk_label_set_text(GTK_LABEL(ui->copy_notice),"Saving reviewed PartialTx JSON…");
+        GTask *task = g_task_new(parent,NULL,save_finished,NULL);
+        g_task_set_task_data(task,r,release_save);
+        g_task_run_in_thread(task,write_reviewed);
+        g_object_unref(task);
+    }
+    g_free(path);
+    g_free(code);
+    g_object_unref(parent);
+}
+
 static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match,
     void *context, GDestroyNotify release_context)
@@ -587,6 +665,10 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     GtkWidget *copies = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     ui->copy_code = gtk_button_new_with_label("Copy reviewed code");
     ui->copy_json = gtk_button_new_with_label("Copy reviewed JSON");
+    ui->save_json = gtk_button_new_with_label("Save reviewed JSON…");
+    gtk_widget_set_name(ui->save_json,"cosign-save-json");
+    gtk_widget_set_tooltip_text(ui->save_json,"Save an untagged Rust PartialTx JSON file without replacing an existing file.");
+    g_signal_connect(ui->save_json,"clicked",G_CALLBACK(save_json),ui);
     ui->copy_notice = gtk_label_new("");
     gtk_label_set_line_wrap(GTK_LABEL(ui->copy_notice),TRUE);
     gtk_label_set_xalign(GTK_LABEL(ui->copy_notice),0);
@@ -599,6 +681,7 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->copy_json,"clicked",G_CALLBACK(copy_review),ui);
     gtk_box_pack_start(GTK_BOX(copies),ui->copy_code,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(copies),ui->copy_json,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(copies),ui->save_json,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),copies,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),ui->copy_notice,FALSE,FALSE,0);
 

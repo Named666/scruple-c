@@ -9,11 +9,12 @@
 int main(int argc, char **argv)
 {
     if (argc > 2 || (argc == 2 && strcmp(argv[1],"--encode") && strcmp(argv[1],"--json")
-        && strcmp(argv[1],"--import-json"))) return 2;
+        && strcmp(argv[1],"--import-json") && strcmp(argv[1],"--pretty-json-hex"))) return 2;
     const int import = argc == 2 && !strcmp(argv[1],"--import-json");
     const int json = argc == 2 && !strcmp(argv[1],"--json");
+    const int pretty = argc == 2 && !strcmp(argv[1],"--pretty-json-hex");
     int (*encode)(const XslCosignRequest *, char **, size_t *) =
-        json ? xsl_cosign_json_encode : xsl_cosign_encode;
+        pretty ? xsl_cosign_json_encode_pretty : json ? xsl_cosign_json_encode : xsl_cosign_encode;
     char *line = NULL;
     size_t cap = 0;
     ssize_t n;
@@ -46,7 +47,10 @@ int main(int argc, char **argv)
             invalid.network = (XslNetwork)3;
             if (encode(&invalid, &encoded, &size) || encoded != &sentinel || size != 77) return 1;
             if (!encode(p, &encoded, &size) || strlen(encoded) != size) return 1;
-            puts(encoded);
+            if (pretty) {
+                for (size_t i = 0; i < size; ++i) printf("%02x",(unsigned)(unsigned char)encoded[i]);
+                putchar('\n');
+            } else puts(encoded);
             free(encoded);
             xsl_cosign_free(p);
             continue;
