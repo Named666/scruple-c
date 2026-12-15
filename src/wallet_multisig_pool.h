@@ -2,6 +2,7 @@
 #define XSL_WALLET_MULTISIG_POOL_H
 
 #include "wallet_document.h"
+#include "multisig_cosign_verify.h"
 #include "wallet_lock.h"
 
 typedef enum {
@@ -43,4 +44,11 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_pool_leased(const char *path,
     uint32_t account, size_t count, XslWalletPoolCancel, XslWalletPoolProgress,
     void *job_context, uint8_t **public_keys);
 
+/* Internal signer capability scoped to one loaded encrypted HD document and
+ * a verified account/index. It releases no key material. */
+typedef struct {
+    const XslWalletDocument *document;
+    uint32_t account, index;
+} XslWalletHdCosignKey;
+int xsl_wallet_multisig_sign_document(void *, const uint8_t *, const XslHash, uint8_t *);
 #endif

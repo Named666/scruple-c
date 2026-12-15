@@ -93,6 +93,27 @@ XslWalletMultisigPoolStatus xsl_wallet_multisig_key_matches_document(
     return result;
 }
 
+int xsl_wallet_multisig_sign_document(void *context, const uint8_t *expected,
+    const XslHash digest, uint8_t *signature)
+{
+    const XslWalletHdCosignKey *key = context;
+    uint8_t seed[64], child[32], public_key[XSL_SQISIGN_KEY_BYTES],
+        secret[XSL_SQISIGN_SECRET_KEY_BYTES], signed_bytes[XSL_SQISIGN_SIG_BYTES];
+    int ok = 0;
+    if (key && expected && digest && signature && document_seed(key->document,seed)) {
+        xsl_wallet_multisig_child_seed(seed,key->account,key->index,child);
+        ok = xsl_sqi_keypair_from_seed(child,public_key,secret) &&
+            !memcmp(public_key,expected,sizeof public_key) &&
+            xsl_sqi_sign(secret,digest,XSL_HASH_SIZE,signed_bytes);
+        if (ok) memcpy(signature,signed_bytes,sizeof signed_bytes);
+    }
+    xsl_wallet_crypto_wipe(seed,sizeof seed);
+    xsl_wallet_crypto_wipe(child,sizeof child);
+    xsl_sqi_secret_key_wipe(secret);
+    xsl_wallet_crypto_wipe(signed_bytes,sizeof signed_bytes);
+    return ok;
+}
+
 static XslWalletMultisigPoolStatus current(const char *path, const XslWalletLock *lease,
     const struct stat *expected)
 {

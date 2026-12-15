@@ -17,7 +17,7 @@ typedef enum {
     XSL_VAULT_PAGE_OK, XSL_VAULT_PAGE_INVALID, XSL_VAULT_PAGE_AUTH,
     XSL_VAULT_PAGE_LOST_LEASE, XSL_VAULT_PAGE_STALE, XSL_VAULT_PAGE_IO,
     XSL_VAULT_PAGE_CANCELLED, XSL_VAULT_PAGE_NODE, XSL_VAULT_PAGE_TIP_CHANGED,
-    XSL_VAULT_PAGE_UNRELATED
+    XSL_VAULT_PAGE_UNRELATED, XSL_VAULT_PAGE_PENDING
 } XslWalletVaultPageStatus;
 
 /* Authenticate and view the saved public vault page under the existing wallet
@@ -85,5 +85,17 @@ XslWalletVaultPageStatus xsl_wallet_cosign_vault_review_leased(const char *path,
     XslWalletPassphrase, void *password_context, const XslWalletLock *, const XslHash id,
     const struct stat *expected, const XslCosignInspection *,
     int (*cancelled)(void *), void *context, XslWalletSavedVaultReview *);
+
+/* Authorize one exact HD key in a reviewed, explicitly selected rotating
+ * devnet vault. Caller serializes the live lease and supplies a freshly
+ * entered native passphrase and the immutable displayed inspection.
+ * Before signing and before returning, recheck active and pending inputs.
+ * No wallet writes, reservation, submission or other network side effects.
+ * On success the returned tagged request is caller-owned; on error all
+ * outputs are unchanged. The caller must drop it if the review closed. */
+XslWalletVaultPageStatus xsl_wallet_cosign_sign_hd_leased(const char *, XslWalletPassphrase,
+    void *password_context, const XslWalletLock *, const struct stat *, const XslHash vault,
+    const XslRpcPin *, const XslCosignRequest *, const XslCosignInspection *, size_t owner,
+    int (*cancelled)(void *), void *context, char **out, size_t *length, size_t *added);
 
 #endif

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet_vault_catalog.h"
 #include "address.h"
+#include "sqi_verify_ref.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,8 +90,64 @@ static int hd_owner(char **argv)
     return 0;
 }
 
+static int hd_sign(char **argv)
+{
+    const char *path = argv[2];
+    XslWalletLock lease;
+    CHECK(xsl_wallet_lock_acquire(path,&lease) == XSL_WALLET_LOCK_OK);
+    XslWalletVaultPage page;
+    CHECK(xsl_wallet_saved_vaults_leased(path,hd_pass,NULL,&lease,XSL_DEVNET,0,NULL,&page) == XSL_VAULT_PAGE_OK);
+    CHECK(page.count == 1);
+    const uint8_t *id = page.rows[0].policy.identity.hash;
+    XslRpcClient client = {argv[3],argv[4],3000};
+    XslRpcPin *pin;
+    CHECK(xsl_rpc_pin(&client,&pin) == XSL_RPC_CALL_OK);
+    XslCosignInspection review;
+    XslCosignInspectionStatus ok = xsl_wallet_cosign_inspect(pin,argv[5],strlen(argv[5]),
+        xsl_verify_signature_reference,NULL,NULL,NULL,&review);
+    CHECK(ok.review == XSL_COSIGN_REVIEW_OK && ok.anchor == XSL_COSIGN_ANCHOR_OK &&
+          review.transaction.authorizations == 1);
+    XslCosignRequest *req;
+    CHECK(xsl_cosign_decode(argv[5],strlen(argv[5]),&req));
+    char marker, *out = &marker;
+    size_t n = 77, added = 77;
+#define RUN(passarg, revision, cancel, ctx) xsl_wallet_cosign_sign_hd_leased(path,hd_pass,passarg, \
+    &lease,revision,id,pin,req,&review,0,cancel,ctx,&out,&n,&added)
+    CHECK(RUN(&marker,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_AUTH);
+    struct stat stale = page.revision;
+    ++stale.st_size;
+    CHECK(RUN(NULL,&stale,NULL,NULL) == XSL_VAULT_PAGE_STALE);
+    CHECK(RUN(NULL,&page.revision,cancelled,&marker) == XSL_VAULT_PAGE_CANCELLED);
+    CHECK(out == &marker && n == 77 && added == 77);
+    const int has_key = strcmp(argv[6],"unrelated") != 0;
+    if (has_key) {
+        review.checked_tip.hash[0] ^= 1;
+        CHECK(RUN(NULL,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_TIP_CHANGED);
+        review.checked_tip.hash[0] ^= 1;
+        review.transaction.digest[0] ^= 1;
+        CHECK(RUN(NULL,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_INVALID);
+        review.transaction.digest[0] ^= 1;
+        CHECK(out == &marker && n == 77 && added == 77);
+        CHECK(RUN(NULL,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_OK);
+        CHECK(added == (size_t)(!strcmp(argv[6],"sign")) && n == strlen(out));
+        if (!added) CHECK(!strcmp(out,argv[5]));
+        puts(out);
+        free(out);
+    } else {
+        CHECK(RUN(NULL,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_UNRELATED);
+        CHECK(out == &marker && n == 77 && added == 77);
+    }
+    xsl_wallet_lock_release(&lease);
+    CHECK(RUN(NULL,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_LOST_LEASE);
+#undef RUN
+    xsl_cosign_free(req);
+    xsl_rpc_unpin(pin);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 7 && !strcmp(argv[1],"hd-sign")) return hd_sign(argv);
     if (argc == 5 && !strcmp(argv[1], "hd-owner")) return hd_owner(argv);
     CHECK(argc == 5 || (argc == 6 && !strcmp(argv[5],"encrypted")));
     XslWalletPassphrase pass = argc == 6 ? fixture_password : NULL;

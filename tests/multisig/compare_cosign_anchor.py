@@ -11,7 +11,7 @@ from named_node_roundtrip import launched
 from sync_roundtrip import node, rpc, wallet
 
 
-def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
+def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None):
     with tempfile.TemporaryDirectory(prefix="scruple-cosign-anchor-") as tmp:
         root = Path(tmp)
 
@@ -179,6 +179,19 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                 after = info()
                 assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
                 print("Rendered merge added exactly one Rust approval from code and JSON, rejected changed spend, and left the node unchanged.")
+            if hd_sign:
+                good, wrong = data / "good-signer.json", data / "wrong-signer.json"
+                call(oracle, "live-hd-wallet", good)
+                call(oracle, "wrong-hd-wallet", wrong)
+                images = [(p, p.read_bytes(), p.stat().st_ino) for p in (good, wrong)]
+                signed = call(hd_sign, "hd-sign", good, endpoint, cookie, return_code, "sign")
+                assert call(oracle, "check-live-hd-approval", data=f"{return_code}\n{signed}\n") == "verified"
+                assert call(hd_sign, "hd-sign", good, endpoint, cookie, signed, "duplicate") == signed
+                assert not call(hd_sign, "hd-sign", wrong, endpoint, cookie, return_code, "unrelated")
+                assert all(p.read_bytes() == content and p.stat().st_ino == inode for p, content, inode in images)
+                after = info()
+                assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
+                print("Rust verified one leased rotating-HD approval from C; duplicate, wrong wallet, password, tip, and digest checks passed.")
             if saved_gtk:
                 for mode in ("match", "unrelated", "hd", "wrong-hd"):
                     matching = mode != "unrelated"
@@ -214,4 +227,4 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
 
 
 if __name__ == "__main__":
-    main(*(str(Path(arg).resolve()) for arg in sys.argv[1:]))
+    main(*(str(Path(arg).resolve()) if arg != "-" else None for arg in sys.argv[1:]))
