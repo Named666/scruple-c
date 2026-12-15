@@ -18,18 +18,22 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
             env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT", "SCRUPLE_TEST_COSIGN_JSON",
-                "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON")}
+                "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
+                "SCRUPLE_TEST_COSIGN_MERGE", "SCRUPLE_TEST_COSIGN_MERGED_CODE", "SCRUPLE_TEST_COSIGN_WRONG_CODE")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None, selected=None, json_review=False, copies=None):
+            def call(*args, data=None, selected=None, json_review=False, copies=None, merge=None):
                 call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env.copy()
                 if json_review:
                     call_env["SCRUPLE_TEST_COSIGN_JSON"] = "1"
                 if copies is not None:
                     call_env["SCRUPLE_TEST_COSIGN_COPY_CODE"], call_env["SCRUPLE_TEST_COSIGN_COPY_JSON"] = copies
+                if merge is not None:
+                    (call_env["SCRUPLE_TEST_COSIGN_MERGE"], call_env["SCRUPLE_TEST_COSIGN_MERGED_CODE"],
+                     call_env["SCRUPLE_TEST_COSIGN_WRONG_CODE"]) = merge
                 result = subprocess.run(args, input=data, capture_output=True, text=True,
                                         env=call_env, timeout=90)
                 assert result.returncode == 0, f"{Path(args[0]).name} failed ({result.returncode})"
@@ -136,6 +140,16 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
             snapshot = info()
             assert call(probe, endpoint, cookie, return_code) == (
                 f"ok {snapshot['height']} {snapshot['tip_hash']} {return_summary}")
+            if gtk:
+                wrong_code, _ = call(oracle, "live", data=json.dumps(dict(vault_reward, variant="exact"))).splitlines()
+                assert wrong_code != return_code
+                approved_json = call(oracle, "export-json", data=approved_code)
+                for response in (approved_code, approved_json):
+                    call(gtk, endpoint, cookie, return_code, "0 of 2 approvals", "Checked private devnet tip:",
+                         merge=(response, approved_code, wrong_code))
+                after = info()
+                assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
+                print("Rendered merge added exactly one Rust approval from code and JSON, rejected changed spend, and left the node unchanged.")
             if saved_gtk:
                 for mode in ("match", "unrelated", "hd", "wrong-hd"):
                     matching = mode != "unrelated"
