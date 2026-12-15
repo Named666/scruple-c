@@ -1,17 +1,58 @@
 """Compare pinned cosign anchor reads against independent isolated C and Rust devnets."""
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "p2p"))
 from named_node_roundtrip import launched
 from sync_roundtrip import node, rpc, wallet
 
 
-def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None):
+@contextmanager
+def lost_submit_receipt(upstream):
+    attempts = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if json.loads(raw)["method"] == "submit_tx":
+                attempts.append(raw)
+                self.close_connection = True
+                return  # No reply and never forward this test request.
+            target = HTTPConnection("127.0.0.1", upstream, timeout=5)
+            try:
+                target.request("POST", "/", raw, {"X-Scruple-Cookie": self.headers["X-Scruple-Cookie"],
+                                                  "Content-Type": "application/json"})
+                response = target.getresponse()
+                body = response.read()
+                self.send_response(response.status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            finally:
+                target.close()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"127.0.0.1:{server.server_port}", attempts
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, submit=None):
     with tempfile.TemporaryDirectory(prefix="scruple-cosign-anchor-") as tmp:
         root = Path(tmp)
 
@@ -222,14 +263,34 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None):
                 assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
                 print("Saved-vault review matched a Rust-generated rotated return; unrelated wallet stayed unclassified.")
                 print("Rendered vault review distinguished matching, different, and unchecked Rust wallet HD keys.")
+            if submit:
+                for mode in ("digest", "stale", "bytes", "cancel"):
+                    assert call(submit, endpoint, cookie, complete, wire, mode, "blocked") == "blocked"
+                assert call(submit, endpoint, cookie, approved_code, wire, "exact", "blocked") == "blocked"
+                assert info()["mempool_len"] == snapshot["mempool_len"] == 0
+                # Loss is not proof of failure. Report uncertainty and issue no second RPC.
+                with lost_submit_receipt(port) as (proxy, attempts):
+                    assert call(submit, proxy, cookie, complete, wire, "exact", "uncertain") == signed_summary.split()[0]
+                    assert len(attempts) == 1 and json.loads(attempts[0])["params"]["tx_hex"] == wire
+                assert info()["mempool_len"] == 0
+                txid = call(submit, endpoint, cookie, complete, wire, "exact", "accepted")
+                assert txid == signed_summary.split()[0]
+                entry = rpc(port, token, "get_tx", txid=txid)
+                assert entry["status"] == "mempool" and entry["raw_hex"] == wire
+                assert call(submit, endpoint, cookie, complete, wire, "exact", "blocked") == "blocked"
+                assert info()["mempool_len"] == 1
+                mine()
+                entry = rpc(port, token, "get_tx", txid=txid)
+                assert entry["status"] == "confirmed" and entry["raw_hex"] == wire
+                print("Exact Rust vault bytes submitted once to this isolated devnet, observed in mempool and mined; invalid, stale, canceled and duplicate attempts blocked; lost receipt was not retried.")
             assert not rpc(port, token, "peers")
 
         cdir, rdir = root / "c", root / "rust"
         rdir.mkdir()
         with launched(daemon, ("--network", "devnet", "--data-dir", str(cdir),
-                      "--rpc", "127.0.0.1:0", "--no-listen", "--no-dns-seeds"), root / "c.log") as port:
+                      "--rpc", "127.0.0.1:0", "--no-listen", "--no-dns-seeds", "--txindex"), root / "c.log") as port:
             exercise(port, cdir)
-        with node(rust, rdir) as (port, _):
+        with node(rust, rdir, txindex=True) as (port, _):
             exercise(port, rdir)
     print("Cosign review matched Rust transaction ID, digest, fees and outputs on independent C/Rust devnets; rejected wrong-network, malformed, mismatched, immature and spent claims.")
 

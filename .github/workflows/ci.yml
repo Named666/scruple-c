@@ -209,8 +209,14 @@ jobs:
             tests/multisig/cosign_anchor_live.c src/wallet_cosign_anchor.c src/wallet_cosign_inspect.c \
             src/wallet_preview.c src/wallet_rpc_coin.c src/wallet_document.c src/rpc_client.c \
             build/libscruple.a -o build/cosign-anchor-live
+          cc -std=c99 -pedantic -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            -Isrc -Ivendor/blake3 -I"$SQISIGN_INCLUDE_DIR" -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF \
+            tests/multisig/cosign_submit_live.c src/wallet_cosign_submit.c src/wallet_cosign_anchor.c \
+            src/wallet_pending_status.c src/wallet_preview.c src/wallet_rpc_coin.c src/wallet_document.c \
+            src/wallet_crypto.c src/rpc_client.c src/sqi_verify_ref.c build/libscruple.a "$SQISIGN_LIBRARY" -lcrypto -o build/cosign-submit-live
           env -u SCRUPLE_PASSPHRASE python3 tests/multisig/compare_cosign_anchor.py build/cosign-anchor-live \
-            upstream/target/release/scruple build/scruple-c-node upstream/target/release/examples/c_multisig_cosign_oracle
+            upstream/target/release/scruple build/scruple-c-node upstream/target/release/examples/c_multisig_cosign_oracle \
+            - - - build/cosign-submit-live
           python3 tests/p2p/retained_startup_roundtrip.py build/scruple-c-node build/store-probe
           python3 tests/devnet/utxo_analytics_rpc.py build/scruple-c-node upstream/target/release/scruple build/scruple-c-mine
           ./nob rpc-client
