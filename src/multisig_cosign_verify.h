@@ -44,4 +44,18 @@ XslCosignReviewStatus xsl_cosign_merge(const XslCosignRequest *base,
     void *verify_context, int (*cancelled)(void *), void *cancel_context,
     char **encoded, size_t *encoded_size, size_t *added);
 
+/* An explicit signer for one eligible owner of a previously reviewed
+ * private-devnet request. Verify ownership and the exact reviewed digest
+ * before calling sign; verify its output before publishing it. Already valid
+ * approvals are a successful no-op; stale approvals may be replaced.
+ * No chain lookup, key selection, wallet writes or submission. Outputs remain
+ * untouched on error. The caller owns the encoded result. */
+typedef int (*XslCosignSignDigest)(void *, const uint8_t key[XSL_SQISIGN_KEY_BYTES],
+    const XslHash digest, uint8_t signature[XSL_SQISIGN_SIG_BYTES]);
+XslCosignReviewStatus xsl_cosign_sign_reviewed(const XslCosignRequest *,
+    const XslHash reviewed_digest, const XslHash owner,
+    const uint8_t key[XSL_SQISIGN_KEY_BYTES], XslCosignSignDigest, void *sign_context,
+    XslVerifySignature, void *verify_context, int (*cancelled)(void *), void *cancel_context,
+    char **encoded, size_t *encoded_size, size_t *added);
+
 #endif

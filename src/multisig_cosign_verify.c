@@ -194,6 +194,57 @@ done:
     return status;
 }
 
+XslCosignReviewStatus xsl_cosign_sign_reviewed(const XslCosignRequest *request,
+    const XslHash reviewed_digest, const XslHash owner,
+    const uint8_t key[XSL_SQISIGN_KEY_BYTES], XslCosignSignDigest sign, void *sctx,
+    XslVerifySignature verify, void *vctx, int (*cancel)(void *), void *ctx,
+    char **encoded, size_t *len, size_t *added)
+{
+    if (!request || !owner || !key || !reviewed_digest || !sign || !verify ||
+        !encoded || !len || !added) return XSL_COSIGN_REVIEW_INVALID;
+    XslCosignReview *review = malloc(sizeof *review);
+    if (!review) return XSL_COSIGN_REVIEW_RESOURCE;
+    XslCosignReviewStatus status = xsl_cosign_review(request,XSL_DEVNET,verify,vctx,
+        cancel,ctx,review,NULL,NULL);
+    if (status != XSL_COSIGN_REVIEW_OK) { free(review); return status; }
+    if (memcmp(reviewed_digest,review->digest,XSL_HASH_SIZE)) {
+        free(review);
+        return XSL_COSIGN_REVIEW_INVALID;
+    }
+
+    /* Derive eligible slots from the validated transaction, never wallet
+     * labels or user-provided slot indices. */
+    Owner *rows = calloc(request->input_count,sizeof *rows);
+    if (!rows) { free(review); return XSL_COSIGN_REVIEW_RESOURCE; }
+    XslCosignSignature approval = {0};
+    memcpy(approval.address,owner,XSL_HASH_SIZE);
+    memcpy(approval.key,key,XSL_SQISIGN_KEY_BYTES);
+    size_t count = owners(request,rows), row = 0;
+    int slot = -1;
+    for (; row < count; ++row) if ((slot = member(&rows[row],&approval)) >= 0) break;
+    free(rows);
+    if (slot < 0) { free(review); return XSL_COSIGN_REVIEW_INVALID; }
+    if (cancel && cancel(ctx)) { free(review); return XSL_COSIGN_REVIEW_CANCELLED; }
+    if (review->approvals[row].valid_key_mask & (1u << (unsigned)slot)) {
+        free(review);
+        if (!xsl_cosign_encode(request,encoded,len)) return XSL_COSIGN_REVIEW_RESOURCE;
+        *added = 0;
+        return XSL_COSIGN_REVIEW_OK;
+    }
+    if (sign(sctx,approval.key,review->digest,approval.signature) != 1) {
+        free(review);
+        return XSL_COSIGN_REVIEW_BACKEND;
+    }
+    if (cancel && cancel(ctx)) { free(review); return XSL_COSIGN_REVIEW_CANCELLED; }
+    const int valid = verify_verdict(verify,vctx,review->digest,&approval);
+    free(review);
+    if (valid != 1) return XSL_COSIGN_REVIEW_BACKEND;
+    XslCosignRequest response = *request;
+    response.signatures = &approval;
+    response.signature_count = 1;
+    return xsl_cosign_merge(request,&response,XSL_DEVNET,verify,vctx,cancel,ctx,encoded,len,added);
+}
+
 static uint8_t *auth(uint8_t *p, const Owner *rows, size_t count)
 {
     p = var(p,count);
