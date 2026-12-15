@@ -37,6 +37,16 @@ static XslWalletVaultPageStatus fixture_match(void *context, const XslCosignInsp
     return XSL_VAULT_PAGE_OK;
 }
 
+static gboolean wait_review(GtkWidget *review)
+{
+    const gint64 deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while (!gtk_widget_is_sensitive(review) && g_get_monotonic_time() < deadline) {
+        while (g_main_context_iteration(NULL,FALSE)) {}
+        g_usleep(5000);
+    }
+    return gtk_widget_is_sensitive(review);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && gtk_init_check(NULL,NULL));
@@ -99,6 +109,43 @@ int main(int argc, char **argv)
         CHECK(!strstr(text,"returns to selected saved vault"));
     const gboolean valid = strstr(text,"Checked private devnet tip:") != NULL;
     CHECK(gtk_widget_is_sensitive(copy_code) == valid && gtk_widget_is_sensitive(copy_json) == valid);
+    const char *response = g_getenv("SCRUPLE_TEST_COSIGN_MERGE");
+    if (response) {
+        const char *wanted = g_getenv("SCRUPLE_TEST_COSIGN_MERGED_CODE");
+        GtkWidget *panel = find(dialog,"cosign-merge-panel");
+        GtkWidget *merge_input = find(dialog,"cosign-merge-input"), *merge_code = find(dialog,"cosign-merge-code"),
+            *merge_json = find(dialog,"cosign-merge-json");
+        CHECK(panel && wanted && merge_input && merge_code && merge_json && gtk_widget_is_sensitive(copy_code));
+        gtk_expander_set_expanded(GTK_EXPANDER(panel),TRUE);
+        while (g_main_context_iteration(NULL,FALSE)) {}
+        GtkTextBuffer *other = gtk_text_view_get_buffer(GTK_TEXT_VIEW(merge_input));
+        GtkWidget *merge = *response == '{' ? merge_json : merge_code;
+        gtk_text_buffer_set_text(other,response,-1);
+        gtk_button_clicked(GTK_BUTTON(merge));
+        CHECK(wait_review(review) && strstr(gtk_label_get_text(GTK_LABEL(summary)),"Merged 1 new approved signature."));
+        CHECK(strstr(gtk_label_get_text(GTK_LABEL(summary)),"1 of 2 approvals"));
+        GtkClipboard *board = gtk_widget_get_clipboard(dialog,GDK_SELECTION_CLIPBOARD);
+        gtk_button_clicked(GTK_BUTTON(copy_code));
+        gchar *got = gtk_clipboard_wait_for_text(board);
+        CHECK(got && !strcmp(got,wanted));
+        g_free(got);
+        gtk_clipboard_clear(board);
+
+        gtk_text_buffer_set_text(other,response,-1);
+        gtk_button_clicked(GTK_BUTTON(merge));
+        CHECK(wait_review(review) && strstr(gtk_label_get_text(GTK_LABEL(summary)),"Merged 0 new approved signatures."));
+        const char *wrong = g_getenv("SCRUPLE_TEST_COSIGN_WRONG_CODE");
+        CHECK(wrong);
+        gtk_text_buffer_set_text(other,wrong,-1);
+        gtk_button_clicked(GTK_BUTTON(merge_code));
+        CHECK(wait_review(review));
+        CHECK(strstr(gtk_label_get_text(GTK_LABEL(summary)),"Base request unchanged."));
+        GtkTextIter begin, end;
+        gtk_text_buffer_get_bounds(buffer,&begin,&end);
+        got = gtk_text_buffer_get_text(buffer,&begin,&end,TRUE);
+        CHECK(!strcmp(got,wanted) && !gtk_widget_is_sensitive(copy_code));
+        g_free(got);
+    }
     const char *expected_code = g_getenv("SCRUPLE_TEST_COSIGN_COPY_CODE");
     const char *expected_json = g_getenv("SCRUPLE_TEST_COSIGN_COPY_JSON");
     if (expected_code && expected_json) {

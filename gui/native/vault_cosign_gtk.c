@@ -12,7 +12,7 @@
 
 enum { CODE_CAP = 2 * 1024 * 1024, FRAME_CAP = 4096 };
 
-typedef struct { char *text, *tagged, *json; } ReviewResult;
+typedef struct { char *text, *tagged, *json; gboolean merged; } ReviewResult;
 
 typedef struct {
     const ScrupleDevnet *node;
@@ -23,6 +23,7 @@ typedef struct {
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset;
     GtkWidget *copy_code, *copy_json, *copy_notice;
+    GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
     XslMsQrAssembler *frames;
     GCancellable *cancel;
@@ -30,7 +31,7 @@ typedef struct {
 } Dialog;
 
 typedef struct {
-    char *code, *endpoint, *cookie;
+    char *code, *endpoint, *cookie, *base;
     int timeout_ms;
     gboolean json;
 } ReadRequest;
@@ -41,6 +42,7 @@ static void release_request(gpointer data)
     g_free(r->code);
     g_free(r->endpoint);
     g_free(r->cookie);
+    g_free(r->base);
     g_free(r);
 }
 
@@ -58,6 +60,7 @@ static void set_copy_state(Dialog *ui)
 {
     gtk_widget_set_sensitive(ui->copy_code,ui->result && ui->result->tagged);
     gtk_widget_set_sensitive(ui->copy_json,ui->result && ui->result->json);
+    gtk_widget_set_sensitive(ui->merge_panel,ui->result && ui->result->tagged && !ui->cancel);
 }
 
 static void invalidate_copy(Dialog *ui)
@@ -203,7 +206,8 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
     const ReadRequest *r = data;
     const XslRpcClient config = {r->endpoint, r->cookie, r->timeout_ms};
     XslRpcPin *pin = NULL;
-    char *text, *normalized = NULL;
+    char *text, *normalized = NULL, *merged = NULL;
+    size_t added = 0;
     ReviewResult *reviewed = g_new0(ReviewResult,1);
     const char *code = r->code;
     size_t length = strlen(code);
@@ -215,7 +219,27 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         }
         code = normalized;
     }
+    if (r->base && !g_cancellable_is_cancelled(cancel)) {
+        XslCosignRequest *base = NULL, *other = NULL;
+        XslCosignReviewStatus status = XSL_COSIGN_REVIEW_INVALID;
+        if (xsl_cosign_decode(r->base,strlen(r->base),&base) &&
+            xsl_cosign_decode(code,length,&other))
+            status = xsl_cosign_merge(base,other,XSL_DEVNET,xsl_verify_signature_reference,NULL,
+                is_cancelled,cancel,&merged,&length,&added);
+        xsl_cosign_free(base);
+        xsl_cosign_free(other);
+        if (status != XSL_COSIGN_REVIEW_OK) {
+            reviewed->text = g_strdup(status == XSL_COSIGN_REVIEW_INVALID ?
+                "Could not merge: the response must match the reviewed private devnet spend exactly. Base request unchanged." :
+                "Could not verify the incoming approvals. Base request unchanged.");
+            free(normalized);
+            g_task_return_pointer(task,reviewed,release_result);
+            return;
+        }
+        code = merged;
+    }
     if (g_cancellable_is_cancelled(cancel)) {
+        free(merged);
         free(normalized);
         release_result(reviewed);
         g_task_return_pointer(task,NULL,release_result);
@@ -249,6 +273,15 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         }
     } else text = g_strdup("Could not authenticate the managed private devnet.");
     free(normalized);
+    free(merged);
+    if (r->base) {
+        reviewed->merged = reviewed->tagged != NULL;
+        char *labeled = reviewed->merged ?
+            g_strdup_printf("Merged %zu new approved signature%s. Nothing signed or sent.\n%s",added,added == 1 ? "" : "s",text) :
+            g_strdup_printf("Base request unchanged: %s",text);
+        g_free(text);
+        text = labeled;
+    }
     if (r->json) {
         char *labeled = g_strconcat("PartialTx JSON has no network tag. Reviewed as private devnet.\n",text,NULL);
         g_free(text);
@@ -269,6 +302,10 @@ static void finished(GObject *source, GAsyncResult *result, gpointer unused)
         gtk_widget_set_sensitive(ui->review_json, TRUE);
         gtk_widget_set_sensitive(ui->reset, TRUE);
         gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), TRUE);
+        if (reviewed && reviewed->merged) {
+            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input)),reviewed->tagged,-1);
+            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->merge_input)),"",0);
+        }
         ui->result = reviewed;
         set_copy_state(ui);
         gtk_label_set_text(GTK_LABEL(ui->summary), reviewed ? reviewed->text : "Review cancelled.");
@@ -355,9 +392,9 @@ static char *request_code(Dialog *ui, GtkTextBuffer *buffer, char *code)
 
 static void inspect(GtkButton *button, Dialog *ui)
 {
-    const gboolean json = GTK_WIDGET(button) == ui->review_json;
-    if (ui->cancel || ui->destroyed) return;
-    invalidate_copy(ui);
+    const gboolean merge = GTK_WIDGET(button) == ui->merge_code || GTK_WIDGET(button) == ui->merge_json;
+    const gboolean json = GTK_WIDGET(button) == ui->review_json || GTK_WIDGET(button) == ui->merge_json;
+    if (ui->cancel || ui->destroyed || (merge && (!ui->result || !ui->result->tagged))) return;
     const XslRpcClient rpc = ui->node ?
         (XslRpcClient){ui->node->endpoint, ui->node->cookie, 3000} : ui->selected_rpc;
     if ((ui->node && ui->node->pid <= 0) || !rpc.loopback || !*rpc.loopback ||
@@ -365,7 +402,7 @@ static void inspect(GtkButton *button, Dialog *ui)
         gtk_label_set_text(GTK_LABEL(ui->summary), "The managed private devnet is not available.");
         return;
     }
-    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input));
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(merge ? ui->merge_input : ui->input));
     GtkTextIter begin, end;
     gtk_text_buffer_get_bounds(buffer, &begin, &end);
     char *code = g_strstrip(gtk_text_buffer_get_text(buffer, &begin, &end, TRUE));
@@ -379,17 +416,19 @@ static void inspect(GtkButton *button, Dialog *ui)
         g_free(code);
         return;
     }
-    if (json) xsl_msqr_assembler_reset(ui->frames);
+    if (merge || json) xsl_msqr_assembler_reset(ui->frames);
     else code = request_code(ui, buffer, code);
-    if (!code) return;
+    if (!code) { invalidate_copy(ui); return; }
     ReadRequest *r = g_new0(ReadRequest, 1);
-    *r = (ReadRequest){code, g_strdup(rpc.loopback), g_strdup(rpc.cookie_path), rpc.timeout_ms, json};
+    *r = (ReadRequest){code, g_strdup(rpc.loopback), g_strdup(rpc.cookie_path),
+        merge ? g_strdup(ui->result->tagged) : NULL, rpc.timeout_ms, json};
+    invalidate_copy(ui);
     ui->cancel = g_cancellable_new();
     gtk_widget_set_sensitive(ui->review, FALSE);
     gtk_widget_set_sensitive(ui->review_json, FALSE);
     gtk_widget_set_sensitive(ui->reset, FALSE);
     gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), FALSE);
-    gtk_label_set_text(GTK_LABEL(ui->summary), "Checking request and active-chain inputs…");
+    gtk_label_set_text(GTK_LABEL(ui->summary), merge ? "Checking incoming approvals and active-chain inputs…" : "Checking request and active-chain inputs…");
     GTask *task = g_task_new(ui->dialog, ui->cancel, finished, NULL);
     g_task_set_task_data(task, r, release_request);
     g_task_run_in_thread(task, read_request);
@@ -470,11 +509,40 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     gtk_widget_set_tooltip_text(ui->copy_json,"Copy offline request JSON and existing approvals, without a network tag.");
     g_signal_connect(ui->copy_code,"clicked",G_CALLBACK(copy_review),ui);
     g_signal_connect(ui->copy_json,"clicked",G_CALLBACK(copy_review),ui);
-    set_copy_state(ui);
     gtk_box_pack_start(GTK_BOX(copies),ui->copy_code,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(copies),ui->copy_json,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),copies,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),ui->copy_notice,FALSE,FALSE,0);
+
+    ui->merge_panel = gtk_expander_new("Merge a cosigner response");
+    gtk_widget_set_name(ui->merge_panel,"cosign-merge-panel");
+    GtkWidget *merge_box = gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
+    GtkWidget *merge_hint = gtk_label_new("Paste a response for the exact reviewed request. JSON has no network tag.");
+    gtk_label_set_xalign(GTK_LABEL(merge_hint),0);
+    gtk_label_set_line_wrap(GTK_LABEL(merge_hint),TRUE);
+    gtk_box_pack_start(GTK_BOX(merge_box),merge_hint,FALSE,FALSE,0);
+    ui->merge_input = gtk_text_view_new();
+    gtk_widget_set_name(ui->merge_input,"cosign-merge-input");
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(ui->merge_input),GTK_WRAP_CHAR);
+    GtkTextBuffer *merge_buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->merge_input));
+    g_signal_connect(merge_buffer,"insert-text",G_CALLBACK(bound_paste),ui);
+    GtkWidget *merge_scroll = gtk_scrolled_window_new(NULL,NULL);
+    gtk_widget_set_size_request(merge_scroll,-1,70);
+    gtk_container_add(GTK_CONTAINER(merge_scroll),ui->merge_input);
+    gtk_box_pack_start(GTK_BOX(merge_box),merge_scroll,FALSE,TRUE,0);
+    GtkWidget *merge_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    ui->merge_code = gtk_button_new_with_label("Merge tagged response");
+    ui->merge_json = gtk_button_new_with_label("Merge JSON as private devnet");
+    gtk_widget_set_name(ui->merge_code,"cosign-merge-code");
+    gtk_widget_set_name(ui->merge_json,"cosign-merge-json");
+    g_signal_connect(ui->merge_code,"clicked",G_CALLBACK(inspect),ui);
+    g_signal_connect(ui->merge_json,"clicked",G_CALLBACK(inspect),ui);
+    gtk_box_pack_start(GTK_BOX(merge_actions),ui->merge_code,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(merge_actions),ui->merge_json,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(merge_box),merge_actions,FALSE,FALSE,0);
+    gtk_container_add(GTK_CONTAINER(ui->merge_panel),merge_box);
+    gtk_box_pack_start(GTK_BOX(box),ui->merge_panel,FALSE,FALSE,0);
+    set_copy_state(ui);
 
     GtkWidget *out_scroll = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(out_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
