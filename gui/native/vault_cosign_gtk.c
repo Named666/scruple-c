@@ -2,6 +2,7 @@
 #include "address.h"
 #include "cosign_fee.h"
 #include "multisig_chunks.h"
+#include "multisig_cosign_json.h"
 #include "sqi_verify_ref.h"
 #include "wallet_cosign_inspect.h"
 
@@ -18,7 +19,7 @@ typedef struct {
     ScrupleGuiVaultMatch match;
     void *match_context;
     GDestroyNotify release_context;
-    GtkWidget *dialog, *input, *review, *summary, *reset;
+    GtkWidget *dialog, *input, *review, *review_json, *summary, *reset;
     XslMsQrAssembler *frames;
     GCancellable *cancel;
     gboolean destroyed;
@@ -27,6 +28,7 @@ typedef struct {
 typedef struct {
     char *code, *endpoint, *cookie;
     int timeout_ms;
+    gboolean json;
 } ReadRequest;
 
 static void release_request(gpointer data)
@@ -145,10 +147,24 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
     const ReadRequest *r = data;
     const XslRpcClient config = {r->endpoint, r->cookie, r->timeout_ms};
     XslRpcPin *pin = NULL;
-    char *text;
+    char *text, *normalized = NULL;
+    const char *code = r->code;
+    size_t length = strlen(code);
+    if (r->json) {
+        if (!xsl_cosign_json_to_code(code,length,XSL_DEVNET,&normalized,&length)) {
+            g_task_return_pointer(task,g_strdup("Invalid Rust PartialTx JSON for private devnet review."),g_free);
+            return;
+        }
+        code = normalized;
+    }
+    if (g_cancellable_is_cancelled(cancel)) {
+        free(normalized);
+        g_task_return_pointer(task,NULL,g_free);
+        return;
+    }
     if (xsl_rpc_pin(&config, &pin) == XSL_RPC_CALL_OK) {
         XslCosignInspection result;
-        XslCosignInspectionStatus status = xsl_wallet_cosign_inspect(pin, r->code, strlen(r->code),
+        XslCosignInspectionStatus status = xsl_wallet_cosign_inspect(pin, code, length,
                 xsl_verify_signature_reference, NULL, is_cancelled, cancel, &result);
         xsl_rpc_unpin(pin);
         if (status.review != XSL_COSIGN_REVIEW_OK || status.anchor != XSL_COSIGN_ANCHOR_OK)
@@ -163,6 +179,12 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
                     "Could not confirm the selected vault. Close this review and reopen Saved vaults.");
         }
     } else text = g_strdup("Could not authenticate the managed private devnet.");
+    free(normalized);
+    if (r->json) {
+        char *labeled = g_strconcat("PartialTx JSON has no network tag. Reviewed as private devnet.\n",text,NULL);
+        g_free(text);
+        text = labeled;
+    }
     g_task_return_pointer(task, text, g_free);
 }
 
@@ -174,6 +196,7 @@ static void finished(GObject *source, GAsyncResult *result, gpointer unused)
     g_clear_object(&ui->cancel);
     if (!ui->destroyed) {
         gtk_widget_set_sensitive(ui->review, TRUE);
+        gtk_widget_set_sensitive(ui->review_json, TRUE);
         gtk_widget_set_sensitive(ui->reset, TRUE);
         gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), TRUE);
         gtk_label_set_text(GTK_LABEL(ui->summary), text ? text : "Review cancelled.");
@@ -197,12 +220,11 @@ static void changed(GtkTextBuffer *buffer, Dialog *ui)
 static void bound_paste(GtkTextBuffer *buffer, GtkTextIter *where, gchar *text, gint len, Dialog *ui)
 {
     (void)where;
-    gboolean valid = len >= 0 && len <= CODE_CAP - gtk_text_buffer_get_char_count(buffer);
-    for (gint i = 0; valid && i < len; ++i)
-        valid = (guchar)text[i] < 128 && text[i] != '\0';
+    gboolean valid = len >= 0 && len <= CODE_CAP - gtk_text_buffer_get_char_count(buffer) &&
+        g_utf8_validate(text,len,NULL);
     if (!valid) {
         g_signal_stop_emission_by_name(buffer, "insert-text");
-        gtk_label_set_text(GTK_LABEL(ui->summary), "Paste one complete ASCII cosign code within the size limit.");
+        gtk_label_set_text(GTK_LABEL(ui->summary), "Paste a valid UTF-8 request within the size limit.");
     }
 }
 
@@ -260,7 +282,7 @@ static char *request_code(Dialog *ui, GtkTextBuffer *buffer, char *code)
 
 static void inspect(GtkButton *button, Dialog *ui)
 {
-    (void)button;
+    const gboolean json = GTK_WIDGET(button) == ui->review_json;
     if (ui->cancel || ui->destroyed) return;
     const XslRpcClient rpc = ui->node ?
         (XslRpcClient){ui->node->endpoint, ui->node->cookie, 3000} : ui->selected_rpc;
@@ -278,12 +300,19 @@ static void inspect(GtkButton *button, Dialog *ui)
         g_free(code);
         return;
     }
-    code = request_code(ui, buffer, code);
+    if (strlen(code) > CODE_CAP) {
+        gtk_label_set_text(GTK_LABEL(ui->summary), "The pasted request exceeds the desktop size limit.");
+        g_free(code);
+        return;
+    }
+    if (json) xsl_msqr_assembler_reset(ui->frames);
+    else code = request_code(ui, buffer, code);
     if (!code) return;
     ReadRequest *r = g_new0(ReadRequest, 1);
-    *r = (ReadRequest){code, g_strdup(rpc.loopback), g_strdup(rpc.cookie_path), rpc.timeout_ms};
+    *r = (ReadRequest){code, g_strdup(rpc.loopback), g_strdup(rpc.cookie_path), rpc.timeout_ms, json};
     ui->cancel = g_cancellable_new();
     gtk_widget_set_sensitive(ui->review, FALSE);
+    gtk_widget_set_sensitive(ui->review_json, FALSE);
     gtk_widget_set_sensitive(ui->reset, FALSE);
     gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), FALSE);
     gtk_label_set_text(GTK_LABEL(ui->summary), "Checking request and active-chain inputs…");
@@ -320,7 +349,7 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     gtk_container_set_border_width(GTK_CONTAINER(box), 12);
     gtk_box_set_spacing(GTK_BOX(box), 8);
-    gchar *hint_text = g_strdup_printf("%s%s%sPaste a complete cosign request or one animated QR frame at a time. This only reads the managed private devnet.",
+    gchar *hint_text = g_strdup_printf("%s%s%sPaste a cosign code, one animated QR frame at a time, or Rust PartialTx JSON. JSON has no network tag; choose the private devnet review button for JSON. This does not sign or submit.",
         vault_code ? "Selected saved vault: " : "", vault_code ? vault_code : "", vault_code ? "\n" : "");
     GtkWidget *hint = gtk_label_new(hint_text);
     g_free(hint_text);
@@ -344,6 +373,10 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->review, "clicked", G_CALLBACK(inspect), ui);
     GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     gtk_box_pack_start(GTK_BOX(actions),ui->review,FALSE,FALSE,0);
+    ui->review_json = gtk_button_new_with_mnemonic("Review _JSON as private devnet");
+    gtk_widget_set_name(ui->review_json,"cosign-review-json");
+    g_signal_connect(ui->review_json,"clicked",G_CALLBACK(inspect),ui);
+    gtk_box_pack_start(GTK_BOX(actions),ui->review_json,FALSE,FALSE,0);
     ui->reset = gtk_button_new_with_mnemonic("_Clear request and frames");
     gtk_widget_set_name(ui->reset,"cosign-clear");
     g_signal_connect(ui->reset,"clicked",G_CALLBACK(reset_frames),ui);
