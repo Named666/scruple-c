@@ -63,6 +63,10 @@ typedef struct {
     uint32_t index;
     int hd_checked; /* zero for a plaintext or non-HD wallet or legacy vault */
     uint16_t local_mask, approved_local_mask;
+    int stored_checked; /* only from an unlocked, encrypted selected vault */
+    uint16_t stored_mask, approved_stored_mask;
+    uint8_t single_stored_key[XSL_SQISIGN_KEY_BYTES]; /* only one eligible unapproved stored key */
+
 } XslWalletHdOwnerApproval;
 
 /* Read-only eligibility for one verified input owner, only in the explicitly
@@ -79,8 +83,8 @@ typedef struct {
     XslWalletHdOwnerApproval owners[XSL_MAX_TX_IO]; /* original review order */
 } XslWalletSavedVaultReview;
 
-/* One document load and selected-vault scan. Optional HD checks are bounded;
- * untouched/unavailable rows have hd_checked == 0, not "no local key". */
+/* One document load; bounded HD and stored-key checks for matching vault owners.
+ * Unchecked rows do not attest that no corresponding key exists. */
 XslWalletVaultPageStatus xsl_wallet_cosign_vault_review_leased(const char *path,
     XslWalletPassphrase, void *password_context, const XslWalletLock *, const XslHash id,
     const struct stat *expected, const XslCosignInspection *,

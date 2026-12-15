@@ -115,6 +115,19 @@ static int sign_reviewed(char **argv, int stored)
     uint8_t public_key[XSL_SQISIGN_KEY_BYTES] = {0};
     if (stored) CHECK(strlen(argv[7]) == 2 * sizeof public_key &&
                       xsl_wallet_unhex(argv[7],2 * sizeof public_key,public_key));
+    if (stored && strspn(argv[7],"0") != 2 * sizeof public_key) {
+        XslWalletSavedVaultReview eligibility;
+        CHECK(xsl_wallet_cosign_vault_review_leased(path,hd_pass,NULL,&lease,id,&page.revision,
+            &review,NULL,NULL,&eligibility) == XSL_VAULT_PAGE_OK);
+        const XslWalletHdOwnerApproval *row = &eligibility.owners[0];
+        CHECK(row->stored_checked && !row->hd_checked);
+        if (!strcmp(argv[6],"sign")) {
+            CHECK(row->stored_mask && !row->approved_stored_mask &&
+                  !memcmp(row->single_stored_key,public_key,sizeof public_key));
+        } else if (!strcmp(argv[6],"duplicate")) {
+            CHECK(row->stored_mask && row->stored_mask == row->approved_stored_mask);
+        } else CHECK(!row->stored_mask && !row->approved_stored_mask);
+    }
 #define RUN(passarg, revision, cancel, ctx) (stored ? \
     xsl_wallet_cosign_sign_stored_leased(path,hd_pass,passarg,&lease,revision,id,pin,req,&review,0, \
         public_key,cancel,ctx,&out,&n,&added) : \

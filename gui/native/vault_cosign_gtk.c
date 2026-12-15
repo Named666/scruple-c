@@ -24,8 +24,10 @@ enum { CODE_CAP = 2 * 1024 * 1024, FRAME_CAP = 4096 };
 typedef struct {
     char *text, *tagged, *json;
     XslCosignInspection *inspect;
-    size_t owner;
-    uint32_t slot;
+    size_t owner, stored_owner;
+    uint32_t slot, stored_slot;
+    uint8_t stored_key[XSL_SQISIGN_KEY_BYTES];
+    gboolean has_hd, has_stored;
     XslCosignAnchor tip;
     XslHash digest, txid;
     uint64_t fee;
@@ -41,7 +43,7 @@ typedef struct {
     void *match_context;
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
-    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *finalize, *copy_final, *submit, *phone_qr;
+    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *sign_stored, *finalize, *copy_final, *submit, *phone_qr;
     char *final_hex;
     GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
@@ -57,6 +59,8 @@ typedef struct {
     char *password;
     XslCosignInspection *approval;
     size_t owner;
+    gboolean stored;
+    uint8_t stored_key[XSL_SQISIGN_KEY_BYTES];
 } ReadRequest;
 
 static void release_request(gpointer data)
@@ -93,7 +97,10 @@ static void set_copy_state(Dialog *ui)
     gtk_widget_set_sensitive(ui->finalize,ui->result && ui->result->ready && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->copy_final,ui->final_hex && !ui->cancel);
     gtk_widget_set_sensitive(ui->submit,ui->managed && ui->final_hex && !ui->cancel && !ui->saving && !ui->attempted);
-    gtk_widget_set_sensitive(ui->sign_hd,ui->sign && ui->result && ui->result->inspect && !ui->cancel && !ui->saving);
+    gtk_widget_set_sensitive(ui->sign_hd,ui->sign && ui->result && ui->result->has_hd &&
+                             !ui->result->ready && !ui->cancel && !ui->saving);
+    gtk_widget_set_sensitive(ui->sign_stored,ui->managed && ui->sign && ui->result && ui->result->has_stored &&
+                             !ui->result->ready && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->save_json,ui->result && ui->result->tagged && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->merge_panel,ui->result && ui->result->tagged && !ui->cancel);
 }
@@ -280,9 +287,15 @@ static char *summary(const XslCosignInspection *r,
             else
                 g_string_append_printf(text, " · No matching local HD key (vault slot #%u)",
                     (unsigned)local->index);
+            if (!local->stored_checked)
+                g_string_append(text," · Stored keys not checked");
+            else if (local->stored_mask & (uint16_t)~local->approved_stored_mask)
+                g_string_append_printf(text," · Matching stored key awaiting approval (vault slot #%u)",
+                    (unsigned)local->index);
+            else if (local->approved_stored_mask)
+                g_string_append(text," · Stored key already approved");
         }
     }
-    if (wallet) g_string_append(text, "\nOnly keys derived from the selected wallet's HD seed were checked; other keys may exist.");
     g_string_append_printf(text, "\n\nChecked private devnet tip: height %" PRIu64 "\n", r->checked_tip.height);
     append_hash(text, r->checked_tip.hash);
     g_string_append(text, "\nInputs matched the active chain at that tip. Pending spends were not checked. "
@@ -349,18 +362,30 @@ static const char *sign_failure(XslWalletVaultPageStatus status)
     }
 }
 
-static void pick_single_hd(ReviewResult *r, const XslCosignInspection *result,
+static void pick_single_choices(ReviewResult *r, const XslCosignInspection *result,
     const XslWalletSavedVaultReview *match)
 {
-    size_t eligible = 0, owner = 0;
-    for (size_t i = 0; i < result->transaction.authorizations; ++i)
-        if (match->owners[i].hd_checked && match->owners[i].local_mask &&
-            !match->owners[i].approved_local_mask) { ++eligible; owner = i; }
-    if (eligible == 1) {
+    size_t hd_count = 0, stored_count = 0;
+    for (size_t i = 0; i < result->transaction.authorizations; ++i) {
+        const XslWalletHdOwnerApproval *owner = &match->owners[i];
+        if (owner->hd_checked && owner->local_mask && !owner->approved_local_mask) {
+            ++hd_count;
+            r->owner = i;
+            r->slot = owner->index;
+        }
+        uint16_t mask = owner->stored_mask & (uint16_t)~owner->approved_stored_mask;
+        if (!owner->stored_checked || !mask) continue;
+        if (mask & (mask - 1u)) { stored_count += 2; continue; }
+        ++stored_count;
+        r->stored_owner = i;
+        r->stored_slot = owner->index;
+        memcpy(r->stored_key,owner->single_stored_key,sizeof r->stored_key);
+    }
+    r->has_hd = hd_count == 1;
+    r->has_stored = stored_count == 1;
+    if (r->has_hd || r->has_stored) {
         r->inspect = g_new(XslCosignInspection,1);
         *r->inspect = *result;
-        r->owner = owner;
-        r->slot = match->owners[owner].index;
     }
 }
 
@@ -421,7 +446,7 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
             XslCosignRequest *q = NULL;
             XslWalletVaultPageStatus signed_status = XSL_VAULT_PAGE_INVALID;
             if (ui->sign && xsl_cosign_decode(code,length,&q))
-                signed_status = ui->sign(ui->match_context,r->password,pin,q,r->approval,r->owner,cancel,
+                signed_status = ui->sign(ui->match_context,r->password,pin,q,r->approval,r->owner,r->stored ? r->stored_key : NULL,cancel,
                     &signed_code,&length,&added);
             xsl_cosign_free(q);
             if (signed_status != XSL_VAULT_PAGE_OK || added != 1) {
@@ -471,7 +496,7 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
             XslWalletSavedVaultReview matched;
             XslWalletVaultPageStatus membership = ui->match(ui->match_context, &result, cancel, &matched);
             if (membership == XSL_VAULT_PAGE_OK && ui->sign && reviewed->tagged)
-                pick_single_hd(reviewed,&result,&matched);
+                pick_single_choices(reviewed,&result,&matched);
             if (r->approval && membership != XSL_VAULT_PAGE_OK) {
                 release_result(reviewed);
                 reviewed = g_new0(ReviewResult,1);
@@ -487,14 +512,15 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
     free(signed_code);
     if (r->approval && reviewed->tagged && reviewed->json) {
         reviewed->signed_now = TRUE;
-        char *labeled = g_strconcat("Added one local HD approval. Nothing broadcast.\n",text,NULL);
+        char *labeled = g_strconcat(r->stored ? "Added one stored-key approval. Nothing broadcast.\n" :
+            "Added one local HD approval. Nothing broadcast.\n",text,NULL);
         g_free(text);
         text = labeled;
     } else if (r->approval) {
         g_clear_pointer(&reviewed->tagged,free);
         g_clear_pointer(&reviewed->json,free);
         g_clear_pointer(&reviewed->inspect,g_free);
-        reviewed->ready = FALSE;
+        reviewed->ready = reviewed->has_hd = reviewed->has_stored = FALSE;
     }
     if (r->base) {
         reviewed->merged = reviewed->tagged != NULL;
@@ -777,16 +803,19 @@ static void save_json(GtkButton *button, Dialog *ui)
     g_object_unref(parent);
 }
 
-static void approve_hd(GtkButton *button, Dialog *ui)
+static void approve_key(GtkButton *button, Dialog *ui)
 {
-    (void)button;
-    if (!ui->sign || ui->destroyed || ui->cancel || ui->saving || !ui->result || !ui->result->inspect) return;
+    const gboolean stored = GTK_WIDGET(button) == ui->sign_stored;
+    if (!ui->sign || ui->destroyed || ui->cancel || ui->saving || !ui->result || !ui->result->inspect ||
+        ui->result->ready || !(stored ? ui->managed && ui->result->has_stored : ui->result->has_hd)) return;
     GtkWidget *parent = g_object_ref(ui->dialog);
     const ReviewResult *displayed = ui->result;
     ReadRequest *r = g_new0(ReadRequest,1);
     r->approval = g_new(XslCosignInspection,1);
     *r->approval = *displayed->inspect;
-    r->owner = displayed->owner;
+    r->stored = stored;
+    r->owner = stored ? displayed->stored_owner : displayed->owner;
+    if (stored) memcpy(r->stored_key,displayed->stored_key,sizeof r->stored_key);
     r->code = g_strdup(displayed->tagged);
     r->endpoint = g_strdup(ui->selected_rpc.loopback);
     r->cookie = g_strdup(ui->selected_rpc.cookie_path);
@@ -794,9 +823,10 @@ static void approve_hd(GtkButton *button, Dialog *ui)
 
     GtkWidget *confirm = gtk_dialog_new_with_buttons("Approve reviewed private devnet spend",
         GTK_WINDOW(parent),GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,"Cancel",GTK_RESPONSE_CANCEL,
-        "Add HD approval",GTK_RESPONSE_ACCEPT,NULL);
+        stored ? "Add stored-key approval" : "Add HD approval",GTK_RESPONSE_ACCEPT,NULL);
     g_object_ref_sink(confirm);
-    gtk_widget_set_name(confirm,"cosign-hd-prompt");
+    gtk_widget_set_name(confirm,stored ? "cosign-stored-prompt" : "cosign-hd-prompt");
+    gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(confirm));
     gtk_container_set_border_width(GTK_CONTAINER(box),12);
     gtk_box_set_spacing(GTK_BOX(box),8);
@@ -804,13 +834,21 @@ static void approve_hd(GtkButton *button, Dialog *ui)
     append_hash(detail,r->approval->transaction.txid);
     g_string_append(detail,"\nDigest: ");
     append_hash(detail,r->approval->transaction.digest);
-    g_string_append_printf(detail,"\nSelected vault slot #%" PRIu32 "\nEnter the encrypted wallet passphrase.",displayed->slot);
+    g_string_append_printf(detail,"\nSelected vault slot #%" PRIu32,stored ? displayed->stored_slot : displayed->slot);
+    if (stored) {
+        g_string_append(detail,"\nStored public key:\n");
+        for (size_t i = 0; i < sizeof r->stored_key; ++i) {
+            if (i == 28 || i == 56) g_string_append_c(detail,'\n');
+            g_string_append_printf(detail,"%02x",(unsigned)r->stored_key[i]);
+        }
+    }
+    g_string_append(detail,"\nEnter the encrypted wallet passphrase.");
     GtkWidget *caption = gtk_label_new(detail->str);
     gtk_label_set_selectable(GTK_LABEL(caption),TRUE);
     gtk_box_pack_start(GTK_BOX(box),caption,FALSE,FALSE,0);
     g_string_free(detail,TRUE);
     GtkWidget *pass = gtk_entry_new();
-    gtk_widget_set_name(pass,"cosign-hd-password");
+    gtk_widget_set_name(pass,stored ? "cosign-stored-password" : "cosign-hd-password");
     gtk_entry_set_visibility(GTK_ENTRY(pass),FALSE);
     gtk_entry_set_input_purpose(GTK_ENTRY(pass),GTK_INPUT_PURPOSE_PASSWORD);
     gtk_entry_set_placeholder_text(GTK_ENTRY(pass),"Passphrase");
@@ -825,7 +863,8 @@ static void approve_hd(GtkButton *button, Dialog *ui)
     g_object_unref(confirm);
 
     if (!ui->destroyed && !ui->cancel && ui->result == displayed && r->password && *r->password)
-        launch_read(ui,r,"Checking the reviewed spend and adding the local HD approval…");
+        launch_read(ui,r,stored ? "Checking the reviewed spend and adding the stored-key approval…" :
+                    "Checking the reviewed spend and adding the local HD approval…");
     else release_request(r);
     g_object_unref(parent);
 }
@@ -1178,9 +1217,14 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     ui->sign_hd = gtk_button_new_with_label("Add local HD approval…");
     gtk_widget_set_name(ui->sign_hd,"cosign-approve-hd");
     gtk_widget_set_no_show_all(ui->sign_hd,!ui->sign);
-    g_signal_connect(ui->sign_hd,"clicked",G_CALLBACK(approve_hd),ui);
+    g_signal_connect(ui->sign_hd,"clicked",G_CALLBACK(approve_key),ui);
     gtk_box_pack_start(GTK_BOX(copies),ui->sign_hd,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),copies,FALSE,FALSE,0);
+    ui->sign_stored = gtk_button_new_with_label("Add stored-key approval…");
+    gtk_widget_set_name(ui->sign_stored,"cosign-approve-stored");
+    gtk_widget_set_no_show_all(ui->sign_stored,!ui->managed || !ui->sign);
+    g_signal_connect(ui->sign_stored,"clicked",G_CALLBACK(approve_key),ui);
+    gtk_box_pack_start(GTK_BOX(box),ui->sign_stored,FALSE,FALSE,0);
     GtkWidget *final_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     ui->finalize = gtk_button_new_with_label("Finalize without broadcasting");
     gtk_widget_set_name(ui->finalize,"cosign-finalize");
