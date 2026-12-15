@@ -282,7 +282,8 @@ jobs:
             upstream/target/release/examples/c_vault_backup_json_oracle upstream/target/release/scruple \
             build/gui-native/native-vault-restore-gtk-test
           python3 gui/test/native-wallet-snapshot.py build/gui-native/native-wallet-test
-          python3 gui/test/native-wallet-qr.py build/gui-native/native-wallet-qr-test upstream/target/release/examples/c_wallet_qr_oracle
+          python3 gui/test/native-wallet-qr.py build/gui-native/native-wallet-qr-test upstream/target/release/examples/c_wallet_qr_oracle \
+            upstream/target/release/examples/c_multisig_cosign_oracle
           scratch=$(mktemp -d)
           trap 'rm -rf "$scratch"' EXIT
           upstream/target/release/examples/c_multisig_hd_pool_oracle | \

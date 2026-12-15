@@ -4,7 +4,7 @@ from ctypes.util import find_library
 import subprocess
 import sys
 
-binary, rust = sys.argv[1:]
+binary, rust = sys.argv[1:3]
 library = find_library("zbar")
 assert library, "Install libzbar for the QR test (not needed at runtime)"
 z = C.CDLL(library)
@@ -47,6 +47,14 @@ def decode(pgm):
         scanner_destroy(scanner)
 
 
+subprocess.check_call([binary, "--cosign-rules"])
+if len(sys.argv) > 3:
+    cosign = subprocess.check_output([sys.argv[3]], text=True).splitlines()
+    fits = [payload for payload in cosign if len(payload) <= 2953]
+    assert fits and len(fits) < len(cosign)
+    for payload in fits:
+        assert decode(subprocess.check_output([binary, "--cosign", payload])) == payload
+    print(f"{len(fits)} native phone QR matrices decoded to exact Rust v0.0.7 cosign codes.")
 count = 0
 for line in subprocess.check_output([rust], text=True).splitlines():
     network, legacy, bech32m = line.split()

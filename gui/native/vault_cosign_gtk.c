@@ -8,6 +8,7 @@
 #include "wallet_cosign_inspect.h"
 #include "wallet_cosign_submit.h"
 #include "wallet_file.h"
+#include "wallet_qr.h"
 #include "wallet_crypto.h"
 
 #include <errno.h>
@@ -40,7 +41,7 @@ typedef struct {
     void *match_context;
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
-    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *finalize, *copy_final, *submit;
+    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *finalize, *copy_final, *submit, *phone_qr;
     char *final_hex;
     GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
@@ -87,6 +88,8 @@ static void set_copy_state(Dialog *ui)
 {
     gtk_widget_set_sensitive(ui->copy_code,ui->result && ui->result->tagged);
     gtk_widget_set_sensitive(ui->copy_json,ui->result && ui->result->json);
+    gtk_widget_set_sensitive(ui->phone_qr,ui->result && ui->result->tagged &&
+                             !ui->result->ready && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->finalize,ui->result && ui->result->ready && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->copy_final,ui->final_hex && !ui->cancel);
     gtk_widget_set_sensitive(ui->submit,ui->managed && ui->final_hex && !ui->cancel && !ui->saving && !ui->attempted);
@@ -113,6 +116,74 @@ static void copy_review(GtkButton *button, Dialog *ui)
     gtk_clipboard_set_text(board,value,-1);
     gtk_label_set_text(GTK_LABEL(ui->copy_notice),json ?
         "Copied request JSON. It has no network tag." : "Copied the reviewed private devnet request code.");
+}
+
+static gboolean draw_phone_qr(GtkWidget *widget, cairo_t *cr, gpointer data)
+{
+    const ScrupleCosignQr *qr = data;
+    const int border = SCRUPLE_RECEIVE_QR_BORDER, side = (int)qr->side;
+    const int extent = side + 2*border;
+    const int width = gtk_widget_get_allocated_width(widget), height = gtk_widget_get_allocated_height(widget);
+    const int scale = (width < height ? width : height) / extent;
+    if (scale < 1) return FALSE;
+    const int x = (width - extent*scale)/2, y = (height - extent*scale)/2;
+    cairo_set_source_rgb(cr,1,1,1);
+    cairo_rectangle(cr,x,y,extent*scale,extent*scale);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr,0,0,0);
+    for (int row = 0; row < side; ++row)
+        for (int col = 0; col < side; ++col)
+            if (qr->modules[row * side + col])
+                cairo_rectangle(cr,x+(col+border)*scale,y+(row+border)*scale,scale,scale);
+    cairo_fill(cr);
+    return FALSE;
+}
+
+static void show_phone_qr(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (ui->destroyed || ui->cancel || ui->saving ||
+        !ui->result || !ui->result->tagged || ui->result->ready) return;
+    GtkWidget *parent = g_object_ref(ui->dialog);
+    char *code = g_strdup(ui->result->tagged);
+    ScrupleCosignQr *qr = g_new(ScrupleCosignQr,1);
+    const ScrupleCosignQrStatus status = scruple_cosign_qr(code,qr);
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Phone cosign code",GTK_WINDOW(parent),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,"Close",GTK_RESPONSE_CLOSE,
+        "Copy complete code",GTK_RESPONSE_ACCEPT,NULL);
+    g_object_ref_sink(dialog);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
+    gtk_widget_set_name(dialog,"cosign-phone-qr-dialog");
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(box),12);
+    gtk_box_set_spacing(GTK_BOX(box),8);
+    const char *message = status == SCRUPLE_COSIGN_QR_OK ?
+        "Scan the reviewed private-devnet spend with the next cosigner. This app does not submit it." :
+        status == SCRUPLE_COSIGN_QR_TOO_LARGE ?
+        "This request is too large for one QR. Copy the complete code instead." :
+        "QR unavailable. Copy the complete code instead.";
+    GtkWidget *caption = gtk_label_new(message);
+    gtk_label_set_line_wrap(GTK_LABEL(caption),TRUE);
+    gtk_box_pack_start(GTK_BOX(box),caption,FALSE,FALSE,0);
+    if (status == SCRUPLE_COSIGN_QR_OK) {
+        GtkWidget *image = gtk_drawing_area_new();
+        gtk_widget_set_name(image,"cosign-phone-qr-image");
+        gtk_widget_set_size_request(image,400,400);
+        g_signal_connect(image,"draw",G_CALLBACK(draw_phone_qr),qr);
+        gtk_box_pack_start(GTK_BOX(box),image,TRUE,TRUE,0);
+    }
+    gtk_widget_show_all(dialog);
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT && !ui->destroyed &&
+        ui->result && !g_strcmp0(ui->result->tagged,code)) {
+        GtkClipboard *clipboard = gtk_widget_get_clipboard(parent,GDK_SELECTION_CLIPBOARD);
+        gtk_clipboard_set_text(clipboard,code,-1);
+        gtk_label_set_text(GTK_LABEL(ui->copy_notice),"Copied the reviewed private devnet request code.");
+    }
+    gtk_widget_destroy(dialog);
+    g_object_unref(dialog);
+    g_object_unref(parent);
+    g_free(qr);
+    g_free(code);
 }
 
 static void release_dialog(gpointer data)
@@ -1124,6 +1195,10 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     gtk_widget_set_no_show_all(ui->submit,!ui->managed);
     g_signal_connect(ui->submit,"clicked",G_CALLBACK(submit_review),ui);
     gtk_box_pack_start(GTK_BOX(final_actions),ui->submit,FALSE,FALSE,0);
+    ui->phone_qr = gtk_button_new_with_label("Show Phone QR…");
+    gtk_widget_set_name(ui->phone_qr,"cosign-phone-qr");
+    g_signal_connect(ui->phone_qr,"clicked",G_CALLBACK(show_phone_qr),ui);
+    gtk_box_pack_start(GTK_BOX(final_actions),ui->phone_qr,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),final_actions,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),ui->copy_notice,FALSE,FALSE,0);
 
