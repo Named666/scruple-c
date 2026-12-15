@@ -2,6 +2,7 @@
 #include "multisig_cosign_verify.h"
 #include "address.h"
 #include "sqi_verify_ref.h"
+#include "wallet_sqi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,8 +82,89 @@ static void merge(void)
     puts("Matched ten Rust partial merges: duplicates, stale signatures, unrelated signers and exact spend identity.");
 }
 
+typedef struct {
+    uint8_t key[XSL_SQISIGN_KEY_BYTES], secret[XSL_SQISIGN_SECRET_KEY_BYTES];
+    XslHash digest;
+    unsigned calls;
+    int corrupt;
+} Signer;
+
+static int sign_exact(void *context, const uint8_t *pk, const XslHash digest, uint8_t *signature)
+{
+    Signer *s = context;
+    ++s->calls;
+    if (memcmp(pk,s->key,sizeof s->key) || memcmp(digest,s->digest,sizeof s->digest)) return -1;
+    if (!xsl_sqi_sign(s->secret,digest,XSL_HASH_SIZE,signature)) return -1;
+    if (s->corrupt) signature[23] ^= 1;
+    return 1;
+}
+
+static void read_hash(const char *hex, XslHash h)
+{
+    CHECK(strlen(hex) == 2 * XSL_HASH_SIZE);
+    for (size_t i = 0; i < XSL_HASH_SIZE; ++i) {
+        unsigned octet;
+        CHECK(sscanf(hex + 2*i,"%2x",&octet) == 1);
+        h[i] = (uint8_t)octet;
+    }
+}
+
+static void sign_reviewed(void)
+{
+    char *line = NULL;
+    size_t cap = 0, count = 0;
+    while (getline(&line,&cap,stdin) > 0) {
+        const char *seed = strtok(line," \n"), *owner = strtok(NULL," \n"),
+            *digest = strtok(NULL," \n"), *code = strtok(NULL," \n");
+        CHECK(seed && owner && digest && code && !strtok(NULL," \n"));
+        XslCosignRequest *q;
+        CHECK(xsl_cosign_decode(code,strlen(code),&q));
+        Signer s = {0};
+        XslHash hash, wrong;
+        read_hash(digest,s.digest);
+        read_hash(owner,hash);
+        memcpy(wrong,s.digest,sizeof wrong);
+        wrong[0] ^= 1;
+        uint8_t root[32];
+        memset(root,(int)strtoul(seed,NULL,10),sizeof root);
+        CHECK(xsl_sqi_keypair_from_seed(root,s.key,s.secret));
+        char marker, *out = &marker;
+        size_t len = 99, added = 99;
+#define TRY(req, dg, own, cancel, ctx) xsl_cosign_sign_reviewed(req,dg,own,s.key,sign_exact,&s, \
+    xsl_verify_signature_reference,NULL,cancel,ctx,&out,&len,&added)
+        CHECK(TRY(q,wrong,hash,NULL,NULL) == XSL_COSIGN_REVIEW_INVALID);
+        CHECK(TRY(q,s.digest,wrong,NULL,NULL) == XSL_COSIGN_REVIEW_INVALID);
+        q->network = XSL_TESTNET;
+        CHECK(TRY(q,s.digest,hash,NULL,NULL) == XSL_COSIGN_REVIEW_INVALID);
+        q->network = XSL_DEVNET;
+        CHECK(TRY(q,s.digest,hash,stop,&marker) == XSL_COSIGN_REVIEW_CANCELLED);
+        CHECK(!s.calls && out == &marker && len == 99 && added == 99);
+        s.corrupt = 1;
+        CHECK(TRY(q,s.digest,hash,NULL,NULL) == XSL_COSIGN_REVIEW_BACKEND);
+        CHECK(s.calls == 1 && out == &marker && len == 99 && added == 99);
+        s.corrupt = 0;
+        CHECK(TRY(q,s.digest,hash,NULL,NULL) == XSL_COSIGN_REVIEW_OK && added == 1 && s.calls == 2);
+        XslCosignRequest *signed_request;
+        CHECK(xsl_cosign_decode(out,len,&signed_request));
+        char *signed_code = out;
+        CHECK(TRY(signed_request,s.digest,hash,NULL,NULL) == XSL_COSIGN_REVIEW_OK && added == 0);
+        CHECK(s.calls == 2 && !strcmp(out,signed_code));
+#undef TRY
+        xsl_sqi_secret_key_wipe(s.secret);
+        printf("%s %s %s %s %s\n",seed,owner,digest,code,signed_code);
+        free(out);
+        free(signed_code);
+        xsl_cosign_free(signed_request);
+        xsl_cosign_free(q);
+        ++count;
+    }
+    CHECK(count == 3);
+    free(line);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1],"reviewed-sign")) { sign_reviewed(); return 0; }
     if (argc == 2 && !strcmp(argv[1],"merge")) { merge(); return 0; }
     char *line = NULL;
     size_t cap = 0;

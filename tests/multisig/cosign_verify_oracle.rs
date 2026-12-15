@@ -1,4 +1,4 @@
-use scruple::crypto::{address_hash_from_pubkey, format_address, generate_keypair_from_seed, sign_message};
+use scruple::crypto::{address_hash_from_pubkey, format_address, generate_keypair_from_seed, sign_message, verify_signature};
 use scruple::multisig_qr::{network_to_wire, CosignRequestPayload};
 use scruple::params::Network;
 use scruple::types::{OutPoint, Output, Utxo};
@@ -18,6 +18,61 @@ fn main() {
     let second = MultisigDescriptor::new(2, [0,1,4].iter().map(|&i| keys[i].0).collect()).unwrap();
     let other = second.addr_hash().unwrap();
 
+    if std::env::args().nth(1).as_deref() == Some("reviewed-sign-input") {
+        let (pk, sk) = generate_keypair_from_seed([1;32]);
+        for (seed, owner, stale) in [(1, multi, false), (1, multi, true), (4, single, false)] {
+            let mut q = PartialTx {
+                spent_inputs: vec![spent(2,Output::new_v2(multi,50000)),spent(3,Output::new_v1(single,20000))],
+                outputs: vec![Output::new_v1([44;32],5870)],
+                multisig_descriptors: vec![d.clone()], signatures: vec![],
+            };
+            let digest = q.sighash().unwrap();
+            if stale {
+                let mut signature = sign_message(&sk, &digest).unwrap();
+                signature[23] ^= 1;
+                q.signatures.push(PartialSig { addr_hash_hex: hex::encode(owner), pubkey_hex: hex::encode(pk),
+                    sig_hex: hex::encode(signature) });
+            }
+            println!("{seed} {} {} {}",hex::encode(owner),hex::encode(digest),
+                CosignRequestPayload::new(Network::Devnet,q).unwrap().encode().unwrap());
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("reviewed-sign-check") {
+        use scruple::multisig_qr::MultisigQrMessage;
+        use std::io::{self, BufRead};
+        let mut total = 0;
+        for line in io::stdin().lock().lines() {
+            let line = line.unwrap();
+            let mut tokens = line.split_whitespace();
+            let seed: u8 = tokens.next().unwrap().parse().unwrap();
+            let owner = tokens.next().unwrap();
+            let digest = tokens.next().unwrap();
+            let parse = |code| match MultisigQrMessage::decode(code).unwrap() {
+                MultisigQrMessage::CosignRequest(q) => q.partial_tx,
+                _ => panic!("expected cosign request"),
+            };
+            let mut old = parse(tokens.next().unwrap());
+            let signed = parse(tokens.next().unwrap());
+            assert!(tokens.next().is_none());
+            let hash = signed.sighash().unwrap();
+            assert_eq!(hex::encode(hash),digest);
+            let sig = &signed.signatures[0];
+            let pk = generate_keypair_from_seed([seed;32]).0;
+            assert_eq!(signed.signatures.len(),1);
+            assert_eq!(sig.addr_hash_hex,owner);
+            assert_eq!(sig.pubkey_hex,hex::encode(pk));
+            let raw = hex::decode(&sig.sig_hex).unwrap().try_into().unwrap();
+            verify_signature(&pk,&hash,&raw).unwrap();
+            assert_eq!(old.merge_signatures(&signed).unwrap(),1);
+            assert_eq!(old,signed);
+            assert_eq!(old.merge_signatures(&signed).unwrap(),0);
+            total += 1;
+        }
+        assert_eq!(total,3);
+        println!("Rust verified three C reviewed approvals: vault, stale replacement, and single-owner.");
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("merge") {
         let net = Network::Devnet;
         let template = PartialTx { spent_inputs: vec![spent(2,Output::new_v2(multi,50000)),
