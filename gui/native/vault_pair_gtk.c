@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PREPARE = 1, VERIFY, DOWNGRADE, SAVE, ENTRY_LIMIT = 4096,
+enum { PREPARE = 1, VERIFY, DOWNGRADE, SAVE, IMPORT_PAPER, ENTRY_LIMIT = 4096,
        QR_SINGLE_MAX = 2953, QR_INTERVAL_MS = 360, QR_BORDER = 4,
        CAMERA_PAIR_MAX = (XSL_VAULT_MAX_POOL * XSL_SQISIGN_KEY_BYTES * 4u + 2u)/3u + 1024u };
 
@@ -36,6 +36,8 @@ typedef struct {
     XslMsQrAssembler *frames;
     XslMultisigPairSession *session;
     XslMultisigResponse *pending;
+    XslMultisigKeyShare paper;
+    gboolean has_paper;
     char *password_copy;
     XslMultisigInvite invite;
     XslWalletMultisigPoolStatus prepare_result;
@@ -71,7 +73,10 @@ static void status(Pair *p, const char *text)
 static void set_action(Pair *p, gint action, gboolean enabled)
 {
     gtk_dialog_set_response_sensitive(GTK_DIALOG(p->dialog), action, enabled);
-    if (action == VERIFY && p->scan) gtk_widget_set_sensitive(p->scan, enabled);
+    if (action == VERIFY) {
+        if (p->scan) gtk_widget_set_sensitive(p->scan, enabled);
+        gtk_dialog_set_response_sensitive(GTK_DIALOG(p->dialog), IMPORT_PAPER, enabled);
+    }
 }
 
 static int fresh(uint8_t session[static 8])
@@ -133,8 +138,12 @@ static void work(GTask *task, gpointer source, gpointer data, GCancellable *canc
         }
         free(keys);
     } else {
-        p->accept_result = xsl_multisig_pair_accept(p->session, 0, p->pending, p->allow_downgrade,
-            xsl_verify_signature_reference, NULL, cancelled, cancel, &p->proof);
+        if (p->has_paper)
+            p->accept_result = xsl_multisig_pair_accept_share(p->session, 0, &p->paper, p->allow_downgrade,
+                xsl_verify_signature_reference, NULL, cancelled, cancel, &p->proof);
+        else
+            p->accept_result = xsl_multisig_pair_accept(p->session, 0, p->pending, p->allow_downgrade,
+                xsl_verify_signature_reference, NULL, cancelled, cancel, &p->proof);
         if (p->accept_result == XSL_MS_PAIR_OK && !xsl_multisig_pair_pending(p->session))
             p->final_verified = xsl_multisig_pair_final(p->session, 1, &p->final) &&
                 xsl_multisig_final_inspect(&p->final, XSL_DEVNET, p->invite.session, p->invite.public_key,
@@ -317,19 +326,20 @@ static void complete(GObject *source, GAsyncResult *result, gpointer data)
             "Could not prepare the local public keys. Verify the selected encrypted wallet.");
         gtk_widget_set_sensitive(p->config, TRUE);
         set_action(p, PREPARE, TRUE);
-    } else if (p->pending && p->accept_result == XSL_MS_PAIR_DOWNGRADE) {
+    } else if ((p->pending || p->has_paper) && p->accept_result == XSL_MS_PAIR_DOWNGRADE) {
         status(p, "This verified response supplies only one address. Continue with one address for the entire vault, or paste a different response.");
         gtk_widget_set_sensitive(p->input, TRUE);
         set_action(p, VERIFY, TRUE);
         set_action(p, DOWNGRADE, TRUE);
         return;
-    } else if (p->pending && p->accept_result != XSL_MS_PAIR_OK) {
+    } else if ((p->pending || p->has_paper) && p->accept_result != XSL_MS_PAIR_OK) {
         status(p, rejection(p));
         gtk_widget_set_sensitive(p->input, TRUE);
         set_action(p, VERIFY, TRUE);
     } else show_session(p);
     xsl_multisig_response_free(p->pending);
     p->pending = NULL;
+    p->has_paper = FALSE;
 }
 
 static void launch(Pair *p)
@@ -418,6 +428,7 @@ static void prepare(Pair *p)
 
 static void paste(Pair *p)
 {
+    p->has_paper = FALSE;
     xsl_multisig_response_free(p->pending);
     p->pending = NULL;
     set_action(p, DOWNGRADE, FALSE);
@@ -451,6 +462,34 @@ static void paste(Pair *p)
         return;
     }
     p->allow_downgrade = FALSE;
+    launch(p);
+}
+
+static void import_paper(Pair *p)
+{
+    gchar *input = g_strdup(gtk_entry_get_text(GTK_ENTRY(p->input)));
+    g_strstrip(input);
+    XslMultisigKeyShare share;
+    const gboolean ok = strlen(input) < ENTRY_LIMIT &&
+        xsl_multisig_key_share_decode(input, strlen(input), &share);
+    g_free(input);
+    /* Standalone proofs sign the public key and network, not the role or
+     * label. This explicit action chooses Paper Backup independently. */
+    gtk_entry_set_text(GTK_ENTRY(p->input), "");
+    xsl_multisig_response_free(p->pending);
+    p->pending = NULL;
+    p->has_paper = FALSE;
+    set_action(p, DOWNGRADE, FALSE);
+    if (!ok) {
+        status(p, "Paste a signed paper backup Key Share (xslms1:k:). Do not enter recovery words.");
+        return;
+    }
+    share.role = 2; /* Rust CosignerRole::OfflineBackup */
+    g_strlcpy(share.label, "Paper Backup", sizeof share.label);
+    p->paper = share;
+    p->has_paper = TRUE;
+    p->allow_downgrade = FALSE;
+    xsl_msqr_assembler_reset(p->frames);
     launch(p);
 }
 
@@ -496,6 +535,7 @@ static void scan_pair_code(GtkButton *button, Pair *p)
     p->pending = NULL;
     gtk_entry_set_text(GTK_ENTRY(p->input), "");
     xsl_msqr_assembler_reset(p->frames);
+    p->has_paper = FALSE;
     p->pending = camera.response;
     p->allow_downgrade = FALSE;
     launch(p);
@@ -514,9 +554,10 @@ static void invalidate_downgrade(GtkEditable *entry, gpointer data)
 {
     (void)entry;
     Pair *p = data;
-    if (!p->busy && p->pending) {
+    if (!p->busy && (p->pending || p->has_paper)) {
         xsl_multisig_response_free(p->pending);
         p->pending = NULL;
+        p->has_paper = FALSE;
         set_action(p, DOWNGRADE, FALSE);
         status(p, "Verify the newly entered response before continuing.");
     }
@@ -541,7 +582,8 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     p.dialog = gtk_dialog_new_with_buttons("Set up offline devnet vault", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_Close", GTK_RESPONSE_CLOSE, "_Prepare invitation", PREPARE,
-        "_Verify response", VERIFY, "Use one address for the _entire vault", DOWNGRADE,
+        "_Verify response", VERIFY, "_Import signed paper key", IMPORT_PAPER,
+        "Use one address for the _entire vault", DOWNGRADE,
         "_Save verified vault…", SAVE, NULL);
     g_object_ref_sink(p.dialog);
     g_signal_connect(p.dialog, "destroy", G_CALLBACK(destroyed), &p);
@@ -614,14 +656,15 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     while (!p.destroyed) {
         const gint response = gtk_dialog_run(GTK_DIALOG(p.dialog));
         if (p.busy && p.saving && !p.destroyed) continue;
-        if (response != PREPARE && response != VERIFY && response != DOWNGRADE && response != SAVE) break;
+        if (response != PREPARE && response != VERIFY && response != DOWNGRADE && response != SAVE && response != IMPORT_PAPER) break;
         if (p.destroyed || p.busy) continue;
         if (!current(&p)) { status(&p, "The selected wallet changed. Close and reopen setup."); continue; }
         if (response == SAVE && p.final_verified &&
             gtk_widget_get_sensitive(gtk_dialog_get_widget_for_response(GTK_DIALOG(p.dialog), SAVE))) review_save(&p);
         if (response == PREPARE && !p.session) prepare(&p);
         if (response == VERIFY && p.session && xsl_multisig_pair_pending(p.session)) paste(&p);
-        if (response == DOWNGRADE && p.pending && p.accept_result == XSL_MS_PAIR_DOWNGRADE) {
+        if (response == IMPORT_PAPER && p.session && xsl_multisig_pair_pending(p.session)) import_paper(&p);
+        if (response == DOWNGRADE && (p.pending || p.has_paper) && p.accept_result == XSL_MS_PAIR_DOWNGRADE) {
             p.allow_downgrade = TRUE;
             launch(&p);
         }

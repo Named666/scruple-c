@@ -16,7 +16,7 @@ typedef struct {
     struct stat before;
     char **answers;
     unsigned phase;
-    gboolean rotating;
+    gboolean rotating, paper;
     char *seen_frame;
     gint64 deadline;
 } Driver;
@@ -92,7 +92,7 @@ static gboolean drive(gpointer data)
     if (d->phase == 0) {
         REQUIRE(!gtk_entry_get_visibility(GTK_ENTRY(pass)));
         gtk_entry_set_text(GTK_ENTRY(find(win, "pair-vault-name")), "Rust GUI fixture");
-        gtk_spin_button_set_value(GTK_SPIN_BUTTON(find(win, "pair-vault-pool")), d->rotating ? 16 : 2);
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(find(win, "pair-vault-pool")), d->rotating || d->paper ? 16 : 2);
         gtk_entry_set_text(GTK_ENTRY(pass), "wrong");
         ++d->phase;
         gtk_dialog_response(GTK_DIALOG(win), 1);
@@ -105,7 +105,7 @@ static gboolean drive(gpointer data)
         GtkWidget *invite = find(win, "pair-vault-invite");
         char *code = g_strdup(gtk_label_get_text(GTK_LABEL(invite)));
         REQUIRE(g_str_has_prefix(code, "xslms1:i:"));
-        char *args[] = {(char *)d->oracle, code, d->rotating ? "rotating" : "legacy", NULL};
+        char *args[] = {(char *)d->oracle, code, d->paper ? "paper" : d->rotating ? "rotating" : "legacy", NULL};
         gchar *output = NULL;
         gint exit_status;
         REQUIRE(g_spawn_sync(NULL, args, NULL, 0, NULL, NULL, &output, NULL, &exit_status, NULL));
@@ -114,6 +114,14 @@ static gboolean drive(gpointer data)
         REQUIRE(g_strv_length(d->answers) >= 7);
         g_free(output);
         g_free(code);
+        if (d->paper) {
+            GtkWidget *paper = gtk_dialog_get_widget_for_response(GTK_DIALOG(win), 5);
+            REQUIRE(paper && gtk_widget_get_sensitive(paper));
+            gtk_entry_set_text(GTK_ENTRY(input), d->answers[0]);
+            d->phase = 30;
+            gtk_dialog_response(GTK_DIALOG(win), 5);
+            return G_SOURCE_CONTINUE;
+        }
         GtkWidget *camera = find(win, "pair-vault-scan-camera");
         REQUIRE(camera && gtk_widget_get_sensitive(camera));
         gtk_button_clicked(GTK_BUTTON(camera));
@@ -124,6 +132,12 @@ static gboolean drive(gpointer data)
         ++d->phase;
         gtk_button_clicked(GTK_BUTTON(camera));
         camera_fixture = NULL;
+    } else if (d->phase == 30 && strstr(detail, "different network")) {
+        struct stat unchanged;
+        REQUIRE(!lstat(d->wallet,&unchanged) && xsl_wallet_file_identity_equal(&d->before,&unchanged));
+        gtk_entry_set_text(GTK_ENTRY(input), d->answers[1]);
+        d->phase = 4;
+        gtk_dialog_response(GTK_DIALOG(win), 5);
     } else if (d->phase == 3 && strstr(detail, "different pairing session")) {
         GtkWidget *camera = find(win, "pair-vault-scan-camera");
         REQUIRE(camera && gtk_widget_get_sensitive(camera) && camera_inputs == 1);
@@ -140,7 +154,7 @@ static gboolean drive(gpointer data)
         REQUIRE(!gtk_widget_get_sensitive(accept));
         gtk_entry_set_text(GTK_ENTRY(input), d->answers[1]);
         ++d->phase;
-        gtk_dialog_response(GTK_DIALOG(win), 2);
+        gtk_dialog_response(GTK_DIALOG(win), d->paper ? 5 : 2);
     } else if (d->phase == 5 && strstr(detail, "verified response supplies only one address")) {
         ++d->phase;
         gtk_dialog_response(GTK_DIALOG(win), 3);
@@ -206,10 +220,10 @@ int main(int argc, char **argv)
     REQUIRE(xsl_wallet_lock_acquire(argv[1], &lock) == XSL_WALLET_LOCK_OK);
     GtkWidget *parent = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_show(parent);
-    Driver d = {.oracle=argv[2],.wallet=argv[1],.before=revision,.rotating=argc == 4,.deadline=g_get_monotonic_time()+60*G_TIME_SPAN_SECOND};
+    Driver d = {.oracle=argv[2],.wallet=argv[1],.before=revision,.rotating=argc == 4 && !strcmp(argv[3],"rotating"),.paper=argc == 4 && !strcmp(argv[3],"paper"),.deadline=g_get_monotonic_time()+60*G_TIME_SPAN_SECOND};
     g_timeout_add(40, drive, &d);
     scruple_gui_vault_pair_run(GTK_WINDOW(parent), argv[1], &lock, &revision);
-    REQUIRE(d.phase == 13 && camera_cancels == 1 && camera_inputs == 2);
+    REQUIRE(d.phase == 13 && camera_cancels == (d.paper ? 0u : 1u) && camera_inputs == (d.paper ? 0u : 2u));
     char *args[] = {argv[2], "read", argv[1], NULL};
     char *expected_address = NULL;
     gint status;
@@ -235,7 +249,8 @@ int main(int argc, char **argv)
     REQUIRE(xsl_wallet_lock_matches(&lock,argv[1]));
     gtk_widget_destroy(parent);
     xsl_wallet_lock_release(&lock);
-    puts("Rendered pairing camera handoff: exact compact and animated Rust response, wrong session refused, cancel inert.");
+    if (d.paper) puts("Rendered signed paper share: wrong network rejected, explicit downgrade, exact Rust backup role and vault.");
+    else puts("Rendered pairing camera handoff: exact compact and animated Rust response, wrong session refused, cancel inert.");
     puts("Rendered offline pairing and reviewed save: Rust identity, cancel, wrong passphrase, Rust reopen, stale and duplicate refusal.");
     return 0;
 }
