@@ -284,6 +284,8 @@ jobs:
           python3 gui/test/native-wallet-snapshot.py build/gui-native/native-wallet-test
           python3 gui/test/native-wallet-qr.py build/gui-native/native-wallet-qr-test upstream/target/release/examples/c_wallet_qr_oracle \
             upstream/target/release/examples/c_multisig_cosign_oracle
+          sh gui/test/native-cosign-scan.sh upstream/target/release/examples/c_multisig_cosign_oracle \
+            upstream/target/release/examples/c_multisig_chunks_oracle upstream/gui/src/webcam_qr.rs
           scratch=$(mktemp -d)
           trap 'rm -rf "$scratch"' EXIT
           upstream/target/release/examples/c_multisig_hd_pool_oracle | \
