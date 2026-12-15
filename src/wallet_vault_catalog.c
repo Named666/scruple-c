@@ -3,6 +3,7 @@
 #include "wallet_file.h"
 #include "wallet_multisig_pool.h"
 #include "wallet_payment_internal.h"
+#include "sqi_verify_ref.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -445,6 +446,91 @@ XslWalletVaultPageStatus xsl_wallet_cosign_hd_owner_leased(const char *path,
     result = check_current(path, lease, &doc.identity);
     if (result == XSL_VAULT_PAGE_OK) *out = checked;
 done:
+    xsl_wallet_document_wipe(&doc);
+    return result;
+}
+
+static XslWalletVaultPageStatus sign_guard(const XslRpcPin *pin, const XslCosignRequest *request,
+    const XslCosignAnchor *tip, int (*cancelled)(void *), void *context)
+{
+    switch (xsl_wallet_cosign_sign_guard(pin,request,tip,cancelled,context)) {
+    case XSL_COSIGN_SIGN_GUARD_OK: return XSL_VAULT_PAGE_OK;
+    case XSL_COSIGN_SIGN_GUARD_STALE: return XSL_VAULT_PAGE_TIP_CHANGED;
+    case XSL_COSIGN_SIGN_GUARD_PENDING: return XSL_VAULT_PAGE_PENDING;
+    case XSL_COSIGN_SIGN_GUARD_CANCELLED: return XSL_VAULT_PAGE_CANCELLED;
+    case XSL_COSIGN_SIGN_GUARD_INVALID: return XSL_VAULT_PAGE_INVALID;
+    default: return XSL_VAULT_PAGE_NODE;
+    }
+}
+
+XslWalletVaultPageStatus xsl_wallet_cosign_sign_hd_leased(const char *path,
+    XslWalletPassphrase pass, void *pass_ctx, const XslWalletLock *lease, const struct stat *expected,
+    const XslHash id, const XslRpcPin *pin, const XslCosignRequest *q, const XslCosignInspection *review,
+    size_t owner_index, int (*cancelled)(void *), void *context, char **out, size_t *length, size_t *added)
+{
+    if (!path || !pass || !expected || !id || !pin || !q || q->network != XSL_DEVNET || !review ||
+        owner_index >= review->transaction.authorizations || owner_index >= XSL_MAX_TX_IO ||
+        !out || !length || !added) return XSL_VAULT_PAGE_INVALID;
+    if (cancelled && cancelled(context)) return XSL_VAULT_PAGE_CANCELLED;
+    XslWalletVaultPageStatus result = check_current(path,lease,expected);
+    if (result != XSL_VAULT_PAGE_OK) return result;
+    XslWalletDocument doc;
+    XslWalletViewResult loaded = xsl_wallet_document_load(path,1,pass,pass_ctx,&doc);
+    if (loaded != XSL_WALLET_VIEW_OK) return view_status(loaded);
+    char *signed_code = NULL;
+    size_t size = 0, count = 0;
+    result = XSL_VAULT_PAGE_STALE;
+    if (!xsl_wallet_file_identity_equal(expected,&doc.identity)) goto done;
+    result = XSL_VAULT_PAGE_AUTH;
+    if (!doc.encrypted) goto done;
+
+    char hex[65];
+    hash_hex(id,hex);
+    XslJsonView saved;
+    result = selected_vault(doc.payload,hex,cancelled,context,&saved);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    const XslCosignApproval *owner = &review->transaction.approvals[owner_index];
+    XslSavedVaultOwnerSlot slot;
+    XslSavedVaultMatchStatus slot_status = xsl_multisig_saved_vault_owner_slot(saved,XSL_DEVNET,
+        owner,cancelled,context,&slot);
+    if (slot_status != XSL_VAULT_MATCH_OK) {
+        result = slot_status == XSL_VAULT_MATCH_CANCELLED ? XSL_VAULT_PAGE_CANCELLED :
+            slot_status == XSL_VAULT_MATCH_UNRELATED ? XSL_VAULT_PAGE_UNRELATED : XSL_VAULT_PAGE_INVALID;
+        goto done;
+    }
+    int primary;
+    result = hd_primary(&doc,&slot,cancelled,context,&primary);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    XslWalletHdOwnerApproval checked;
+    result = hd_for_slot(&doc,&slot,owner,primary,cancelled,context,&checked);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    if (primary < 0 || !checked.local_mask) { result = XSL_VAULT_PAGE_UNRELATED; goto done; }
+    result = sign_guard(pin,q,&review->checked_tip,cancelled,context);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    result = check_current(path,lease,expected);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+
+    XslWalletHdCosignKey key = {&doc,slot.account,slot.index};
+    XslCosignReviewStatus signed_status = xsl_cosign_sign_reviewed(q,review->transaction.digest,
+        owner->address,slot.at_slot[primary],xsl_wallet_multisig_sign_document,&key,
+        xsl_verify_signature_reference,NULL,cancelled,context,&signed_code,&size,&count);
+    if (signed_status != XSL_COSIGN_REVIEW_OK) {
+        result = signed_status == XSL_COSIGN_REVIEW_CANCELLED ? XSL_VAULT_PAGE_CANCELLED :
+            signed_status == XSL_COSIGN_REVIEW_INVALID ? XSL_VAULT_PAGE_INVALID : XSL_VAULT_PAGE_IO;
+        goto done;
+    }
+    result = sign_guard(pin,q,&review->checked_tip,cancelled,context);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    result = check_current(path,lease,expected);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    if (cancelled && cancelled(context)) { result = XSL_VAULT_PAGE_CANCELLED; goto done; }
+
+    *out = signed_code;
+    *length = size;
+    *added = count;
+    signed_code = NULL;
+done:
+    free(signed_code);
     xsl_wallet_document_wipe(&doc);
     return result;
 }

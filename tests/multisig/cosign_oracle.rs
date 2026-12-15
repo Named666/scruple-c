@@ -127,6 +127,26 @@ fn main() {
         println!("{}", serde_json::json!({"keys": [], "multisig_vaults": [vault]}));
         return;
     }
+    if mode == "check-live-hd-approval" {
+        let codes: Vec<_> = io::stdin().lock().lines().map(Result::unwrap).collect();
+        assert_eq!(codes.len(),2);
+        let parse = |code| match MultisigQrMessage::decode(code).unwrap() {
+            MultisigQrMessage::CosignRequest(q) => q.partial_tx,
+            _ => panic!("not a cosign request"),
+        };
+        let mut base = parse(codes[0].as_str());
+        let signed = parse(codes[1].as_str());
+        assert_eq!(signed.signatures.len(),1);
+        assert_eq!(base.sighash().unwrap(),signed.sighash().unwrap());
+        assert_eq!(base.merge_signatures(&signed).unwrap(),1);
+        assert_eq!(base,signed);
+        let (progress, verified) = signed.signature_progress_and_signers().unwrap();
+        assert_eq!((progress[0].1,progress[0].2),(1,2));
+        assert!(verified.contains(&hex::encode(derive_multisig_pubkey(&[7;64],0,2))));
+        assert!(signed.finalize().is_err());
+        println!("verified");
+        return;
+    }
     if mode == "live-return" || mode == "live-return-approved" {
         let vault = live_vault(0);
         let line = io::stdin().lock().lines().next().unwrap().unwrap();

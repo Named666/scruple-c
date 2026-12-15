@@ -262,7 +262,8 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" env -u SCRUPLE_PASSPHRASE \
             python3 tests/multisig/compare_cosign_anchor.py build/cosign-anchor-live \
             upstream/target/release/scruple build/scruple-c-node upstream/target/release/examples/c_multisig_cosign_oracle \
-            build/gui-native/native-vault-cosign-gtk-test build/gui-native/native-vault-receive-gtk-test
+            build/gui-native/native-vault-cosign-gtk-test build/gui-native/native-vault-receive-gtk-test \
+            build/gui-native/native-wallet-vault-match-test
           python3 tests/multisig/compare_wallet_vault_catalog.py build/gui-native/native-wallet-vault-catalog-test \
             upstream/target/release/examples/c_saved_vault_oracle upstream/target/release/scruple \
             upstream/target/release/examples/c_vault_backup_json_oracle
