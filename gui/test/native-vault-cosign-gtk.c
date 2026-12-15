@@ -60,7 +60,9 @@ int main(int argc, char **argv)
     GtkWidget *input = find(dialog,"cosign-code"),
               *review = find(dialog,json ? "cosign-review-json" : "cosign-review"),
               *summary = find(dialog,"cosign-summary");
-    CHECK(input && review && summary);
+    GtkWidget *copy_code = find(dialog,"cosign-copy-code"), *copy_json = find(dialog,"cosign-copy-json");
+    CHECK(input && review && summary && copy_code && copy_json);
+    CHECK(!gtk_widget_is_sensitive(copy_code) && !gtk_widget_is_sensitive(copy_json));
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(input));
     gboolean chunked = !json && strchr(argv[3],'\n') != NULL;
     if (chunked) {
@@ -92,8 +94,25 @@ int main(int argc, char **argv)
     for (int i = 4; i < argc; ++i) CHECK(strstr(text,argv[i]));
     if (mode && strcmp(mode,"fixture-selected"))
         CHECK(!strstr(text,"returns to selected saved vault"));
+    const gboolean valid = strstr(text,"Checked private devnet tip:") != NULL;
+    CHECK(gtk_widget_is_sensitive(copy_code) == valid && gtk_widget_is_sensitive(copy_json) == valid);
+    const char *expected_code = g_getenv("SCRUPLE_TEST_COSIGN_COPY_CODE");
+    const char *expected_json = g_getenv("SCRUPLE_TEST_COSIGN_COPY_JSON");
+    if (expected_code && expected_json) {
+        GtkClipboard *board = gtk_widget_get_clipboard(dialog,GDK_SELECTION_CLIPBOARD);
+        gtk_button_clicked(GTK_BUTTON(copy_code));
+        gchar *got = gtk_clipboard_wait_for_text(board);
+        CHECK(got && !strcmp(got,expected_code));
+        g_free(got);
+        gtk_button_clicked(GTK_BUTTON(copy_json));
+        got = gtk_clipboard_wait_for_text(board);
+        CHECK(got && !strcmp(got,expected_json));
+        g_free(got);
+        gtk_clipboard_clear(board);
+    }
     gtk_text_buffer_set_text(buffer,"edited code",-1);
     CHECK(!*gtk_label_get_text(GTK_LABEL(summary)));
+    CHECK(!gtk_widget_is_sensitive(copy_code) && !gtk_widget_is_sensitive(copy_json));
     if (chunked) {
         GtkWidget *clear = find(dialog,"cosign-clear");
         gtk_button_clicked(GTK_BUTTON(clear));
