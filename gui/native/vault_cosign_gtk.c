@@ -60,8 +60,9 @@ static void append_hash(GString *text, const XslHash hash)
 }
 
 static char *summary(const XslCosignInspection *r,
-    const XslSavedVaultOutputMatch *match, const char *note)
+    const XslWalletSavedVaultReview *wallet, const char *note)
 {
+    const XslSavedVaultOutputMatch *match = wallet ? &wallet->outputs : NULL;
     GString *text = g_string_new("Transaction ID: ");
     append_hash(text, r->transaction.txid);
     g_string_append(text, "\nSigning digest: ");
@@ -116,7 +117,22 @@ static char *summary(const XslCosignInspection *r,
         }
         g_string_append_printf(text,"\n%s: %u of %u approvals",address,
             (unsigned)row->valid,(unsigned)row->threshold);
+        if (wallet) {
+            const XslWalletHdOwnerApproval *local = &wallet->owners[i];
+            if (!local->hd_checked)
+                g_string_append(text, " · Local HD key not checked");
+            else if (local->approved_local_mask)
+                g_string_append_printf(text, " · Local HD key already approved (vault slot #%u)",
+                    (unsigned)local->index);
+            else if (local->local_mask)
+                g_string_append_printf(text, " · Matching local HD key; no approval from it (vault slot #%u)",
+                    (unsigned)local->index);
+            else
+                g_string_append_printf(text, " · No matching local HD key (vault slot #%u)",
+                    (unsigned)local->index);
+        }
     }
+    if (wallet) g_string_append(text, "\nOnly keys derived from the selected wallet's HD seed were checked; other keys may exist.");
     g_string_append_printf(text, "\n\nChecked private devnet tip: height %" PRIu64 "\n", r->checked_tip.height);
     append_hash(text, r->checked_tip.hash);
     g_string_append(text, "\nInputs matched the active chain at that tip. Pending spends were not checked. "
@@ -155,7 +171,7 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
             text = g_strdup(message(status));
         else if (!ui->match) text = summary(&result, NULL, NULL);
         else {
-            XslSavedVaultOutputMatch matched;
+            XslWalletSavedVaultReview matched;
             XslWalletVaultPageStatus membership = ui->match(ui->match_context, &result, cancel, &matched);
             text = membership == XSL_VAULT_PAGE_OK ? summary(&result, &matched, NULL) :
                 summary(&result, NULL, membership == XSL_VAULT_PAGE_UNRELATED ?

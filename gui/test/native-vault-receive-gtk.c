@@ -38,6 +38,31 @@ static void pump(void)
     g_usleep(5000);
 }
 
+static GtkWidget *passphrase_entry(GtkWidget *root)
+{
+    if (GTK_IS_ENTRY(root) &&
+        !g_strcmp0(gtk_entry_get_placeholder_text(GTK_ENTRY(root)), "Passphrase")) return root;
+    if (!GTK_IS_CONTAINER(root)) return NULL;
+    GList *children = gtk_container_get_children(GTK_CONTAINER(root));
+    GtkWidget *entry = NULL;
+    for (GList *i = children; i && !entry; i = i->next) entry = passphrase_entry(i->data);
+    g_list_free(children);
+    return entry;
+}
+
+static gboolean unlock_fixture(gpointer data)
+{
+    unsigned *answered = data;
+    const char *title = *answered ? "Read saved vaults" : "Open Scruple wallet";
+    GtkWidget *dialog = visible_dialog(title);
+    if (!dialog) return G_SOURCE_CONTINUE;
+    GtkWidget *entry = passphrase_entry(dialog);
+    if (!entry) return G_SOURCE_CONTINUE;
+    gtk_entry_set_text(GTK_ENTRY(entry), "fixture");
+    gtk_dialog_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    return ++*answered == 2 ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
 int main(int argc, char **argv)
 {
     REQUIRE((argc == 8 || argc == 10) && gtk_init_check(NULL, NULL));
@@ -48,6 +73,9 @@ int main(int argc, char **argv)
     GtkWidget *toolbar = scruple_gui_wallet_toolbar(GTK_WINDOW(parent), TRUE);
     gtk_container_add(GTK_CONTAINER(parent), toolbar);
     gtk_widget_show_all(parent);
+    gboolean hd = argc == 10 && (!strcmp(argv[9], "hd") || !strcmp(argv[9], "wrong-hd"));
+    unsigned prompts = 0;
+    if (hd) g_timeout_add(20, unlock_fixture, &prompts);
     scruple_gui_wallet_startup(GTK_WINDOW(parent), wallet, NULL);
     GtkWidget *button = find(toolbar, "wallet-saved-vaults");
     REQUIRE(button);
@@ -80,12 +108,20 @@ int main(int argc, char **argv)
         REQUIRE(gtk_widget_is_sensitive(submit));
         const char *review_text = gtk_label_get_text(GTK_LABEL(summary));
         REQUIRE(strstr(review_text, argv[5]) && strstr(review_text, argv[6]) && strstr(review_text, argv[7]));
-        if (!strcmp(argv[9], "match")) {
+        if (!strcmp(argv[9], "match") || hd) {
             REQUIRE(strstr(review_text, "over 5% of outputs outside the selected vault"));
             REQUIRE(!strstr(review_text, "over 0.01 XSL"));
+            if (hd) {
+                REQUIRE(prompts == 2 && !strstr(review_text, "already approved"));
+                const char *expected_hd = !strcmp(argv[9], "hd") ?
+                    "Matching local HD key; no approval from it (vault slot #2)" :
+                    "No matching local HD key (vault slot #2)";
+                REQUIRE(strstr(review_text, expected_hd));
+            } else REQUIRE(strstr(review_text, "Local HD key not checked"));
         } else {
             REQUIRE(!strstr(review_text, "returns to selected saved vault"));
             REQUIRE(!strstr(review_text, "High fee:"));
+            REQUIRE(!strstr(review_text, "Matching local HD key"));
         }
         gtk_dialog_response(GTK_DIALOG(review), GTK_RESPONSE_CLOSE);
         gtk_dialog_response(GTK_DIALOG(saved), GTK_RESPONSE_CLOSE);

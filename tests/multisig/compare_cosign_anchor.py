@@ -73,6 +73,8 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                              selected="fixture-selected")
                         call(gtk, endpoint, cookie, code, "No input belongs to the selected vault.",
                              "Requested outputs (no change inferred):", selected="fixture-unrelated")
+                        call(gtk, endpoint, cookie, code, "Local HD key already approved (vault slot #2)",
+                             "Approvals by input owner:", selected="fixture-approved")
                         frames = call(oracle, "live-frames", data=code).splitlines()[::-1]
                         assert len(frames) > 2 and all(f.startswith("xslms1:c:") for f in frames)
                         call(gtk, endpoint, cookie, "\n".join([frames[0], *frames]), *phrases)
@@ -117,10 +119,13 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
             assert call(probe, endpoint, cookie, return_code) == (
                 f"ok {snapshot['height']} {snapshot['tip_hash']} {return_summary}")
             if saved_gtk:
-                for mode in ("match", "unrelated"):
-                    matching = mode == "match"
+                for mode in ("match", "unrelated", "hd", "wrong-hd"):
+                    matching = mode != "unrelated"
                     path = data / f"cosign-{mode}.json"
-                    path.write_text(call(oracle, "live-wallet" if matching else "unrelated-wallet"))
+                    if mode in ("hd", "wrong-hd"):
+                        call(oracle, "live-hd-wallet" if mode == "hd" else "wrong-hd-wallet", path)
+                    else:
+                        path.write_text(call(oracle, "live-wallet" if matching else "unrelated-wallet"))
                     path.chmod(0o600)
                     content, inode = path.read_bytes(), path.stat().st_ino
                     captions = (f"Returns to selected vault: {change} grains; other outputs: {external} grains.",
@@ -131,6 +136,7 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                 after = info()
                 assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
                 print("Saved-vault review matched a Rust-generated rotated return; unrelated wallet stayed unclassified.")
+                print("Rendered vault review distinguished matching, different, and unchecked Rust wallet HD keys.")
             assert not rpc(port, token, "peers")
 
         cdir, rdir = root / "c", root / "rust"

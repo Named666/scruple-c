@@ -12,7 +12,7 @@ GtkWidget *scruple_gui_vault_cosign_button(const ScrupleDevnet *);
 /* match runs on the review worker. context remains owned by parent
  * through the worker's final reference; parent destruction cancels review. */
 typedef XslWalletVaultPageStatus (*ScrupleGuiVaultMatch)(void *,
-    const XslCosignInspection *, GCancellable *, XslSavedVaultOutputMatch *);
+    const XslCosignInspection *, GCancellable *, XslWalletSavedVaultReview *);
 void scruple_gui_vault_cosign_open_selected(GtkWindow *parent,
     const XslRpcClient *, const char *vault_code, ScrupleGuiVaultMatch,
     void *context, GDestroyNotify release_context);
