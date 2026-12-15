@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "vault_pair_gtk.h"
+#include "camera_scan_gtk.h"
+#include "multisig_chunks.h"
 #include "wallet_create.h"
 #include "wallet_file.h"
 #include "wallet_vault_save.h"
@@ -18,6 +20,33 @@ typedef struct {
     char *seen_frame;
     gint64 deadline;
 } Driver;
+
+static const char *camera_fixture;
+static gboolean camera_animated;
+static unsigned camera_cancels, camera_inputs;
+
+void __wrap_scruple_gui_camera_scan(GtkWindow *window, ScrupleCameraCode receive, void *context)
+{
+    REQUIRE(window && receive && context);
+    REQUIRE(!receive("xslms1:p:unrelated", context));
+    REQUIRE(!receive("xslms1:r:invalid", context));
+    if (!camera_fixture) { ++camera_cancels; return; }
+    if (!camera_animated) {
+        REQUIRE(receive(camera_fixture, context));
+    } else {
+        XslMsQrChunkPlan plan;
+        REQUIRE(xsl_msqr_chunk_plan(camera_fixture,strlen(camera_fixture),180,&plan) && plan.count > 1);
+        char frame[512];
+        size_t written;
+        for (size_t i = plan.count; i != 0; --i) {
+            REQUIRE(xsl_msqr_chunk_frame(&plan,i-1,frame,sizeof frame,&written));
+            REQUIRE(strlen(frame) == written);
+            REQUIRE(receive(frame, context) == (i == 1));
+            if (i == plan.count) REQUIRE(!receive(frame, context));
+        }
+    }
+    ++camera_inputs;
+}
 
 static GtkWidget *find(GtkWidget *root, const char *name)
 {
@@ -85,13 +114,24 @@ static gboolean drive(gpointer data)
         REQUIRE(g_strv_length(d->answers) >= 7);
         g_free(output);
         g_free(code);
-        gtk_entry_set_text(GTK_ENTRY(input), d->answers[0]);
+        GtkWidget *camera = find(win, "pair-vault-scan-camera");
+        REQUIRE(camera && gtk_widget_get_sensitive(camera));
+        gtk_button_clicked(GTK_BUTTON(camera));
+        REQUIRE(camera_cancels == 1 && !camera_inputs && !*gtk_entry_get_text(GTK_ENTRY(input)));
+        struct stat unchanged;
+        REQUIRE(!lstat(d->wallet,&unchanged) && xsl_wallet_file_identity_equal(&d->before,&unchanged));
+        camera_fixture = d->answers[0];
         ++d->phase;
-        gtk_dialog_response(GTK_DIALOG(win), 2);
+        gtk_button_clicked(GTK_BUTTON(camera));
+        camera_fixture = NULL;
     } else if (d->phase == 3 && strstr(detail, "different pairing session")) {
-        gtk_entry_set_text(GTK_ENTRY(input), d->answers[1]);
+        GtkWidget *camera = find(win, "pair-vault-scan-camera");
+        REQUIRE(camera && gtk_widget_get_sensitive(camera) && camera_inputs == 1);
+        camera_fixture = d->answers[1];
+        camera_animated = TRUE;
         d->phase = d->rotating ? 6 : 4;
-        gtk_dialog_response(GTK_DIALOG(win), 2);
+        gtk_button_clicked(GTK_BUTTON(camera));
+        camera_fixture = NULL;
     } else if (d->phase == 4 && strstr(detail, "verified response supplies only one address")) {
         REQUIRE(!strstr(detail, d->answers[2]));
         GtkWidget *accept = gtk_dialog_get_widget_for_response(GTK_DIALOG(win), 3);
@@ -169,7 +209,7 @@ int main(int argc, char **argv)
     Driver d = {.oracle=argv[2],.wallet=argv[1],.before=revision,.rotating=argc == 4,.deadline=g_get_monotonic_time()+60*G_TIME_SPAN_SECOND};
     g_timeout_add(40, drive, &d);
     scruple_gui_vault_pair_run(GTK_WINDOW(parent), argv[1], &lock, &revision);
-    REQUIRE(d.phase == 13);
+    REQUIRE(d.phase == 13 && camera_cancels == 1 && camera_inputs == 2);
     char *args[] = {argv[2], "read", argv[1], NULL};
     char *expected_address = NULL;
     gint status;
@@ -195,6 +235,7 @@ int main(int argc, char **argv)
     REQUIRE(xsl_wallet_lock_matches(&lock,argv[1]));
     gtk_widget_destroy(parent);
     xsl_wallet_lock_release(&lock);
+    puts("Rendered pairing camera handoff: exact compact and animated Rust response, wrong session refused, cancel inert.");
     puts("Rendered offline pairing and reviewed save: Rust identity, cancel, wrong passphrase, Rust reopen, stale and duplicate refusal.");
     return 0;
 }
