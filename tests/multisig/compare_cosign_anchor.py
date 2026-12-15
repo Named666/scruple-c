@@ -318,6 +318,40 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                 entry = rpc(port, token, "get_tx", txid=txid)
                 assert entry["status"] == "confirmed" and entry["raw_hex"] == wire
                 print("Exact Rust vault bytes submitted once to this isolated devnet, observed in mempool and mined; invalid, stale, canceled and duplicate attempts blocked; lost receipt was not retried.")
+            if hd_sign:
+                for wallet_mode in ("live-stored-wallet", "legacy-stored-wallet"):
+                    files = [(variant, data / f"{wallet_mode}-{variant}.json")
+                             for variant in ("exact", "unrelated", "ambiguous")]
+                    keys = [call(oracle, wallet_mode, path, variant).splitlines()
+                            for variant, path in files]
+                    assert keys[0] == keys[1] == keys[2]
+                    pubkey, address = keys[0]
+                    if wallet_mode == "legacy-stored-wallet":
+                        mine(address)
+                        mine()
+                        coin, = utxos(address)
+                        assert coin["mature"]
+                        code, _ = call(oracle, "live", data=json.dumps(dict(coin, variant="legacy"))).splitlines()
+                    else:
+                        # The desktop submission above may consume the old rotating input. Use a fresh one.
+                        mine(vault)
+                        mine()
+                        coins = [coin for coin in utxos(vault) if coin["mature"]]
+                        newest = max(coins,key=lambda coin: coin["outpoint"]["height"])
+                        _, _, code = call(oracle, "live-return", data=json.dumps(newest)).splitlines()
+                    images = [(path,path.read_bytes(),path.stat().st_ino) for _,path in files]
+                    before = info()
+                    exact = files[0][1]
+                    signed = call(hd_sign, "stored-sign", exact, endpoint, cookie, code, "sign", pubkey)
+                    assert call(oracle, "check-live-stored-approval", data=f"{code}\n{signed}\n") == "verified"
+                    assert call(hd_sign, "stored-sign", exact, endpoint, cookie, signed, "duplicate", pubkey) == signed
+                    assert not call(hd_sign, "stored-sign", exact, endpoint, cookie, code, "unrelated", "00"*83)
+                    for variant, path in files[1:]:
+                        assert not call(hd_sign, "stored-sign", path, endpoint, cookie, code, variant, pubkey)
+                    assert all(path.read_bytes() == content and path.stat().st_ino == inode
+                               for path,content,inode in images)
+                    assert info()["mempool_len"] == before["mempool_len"] and info()["tip_hash"] == before["tip_hash"]
+                print("Rust verified exact leased stored-key approvals in rotating and legacy vaults; absent, duplicate and wrong-key records stayed inert.")
             assert not rpc(port, token, "peers")
 
         cdir, rdir = root / "c", root / "rust"

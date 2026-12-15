@@ -3,7 +3,7 @@ use scruple::multisig_qr::CosignerRole;
 use scruple::multisig_qr::{base64url_encode, compute_integrity_tag, encode_chunked_qr, network_to_wire, CosignRequestPayload, MultisigQrMessage};
 use scruple::params::Network;
 use scruple::types::{OutPoint, Output, Utxo};
-use scruple::wallet::{Wallet, MultisigVault, MultisigDescriptor, PartialInput, PartialSig, PartialTx};
+use scruple::wallet::{KeyRecord, Wallet, MultisigVault, MultisigDescriptor, PartialInput, PartialSig, PartialTx};
 use std::io::{self, BufRead};
 
 fn input(height: u64, output: Output) -> PartialInput {
@@ -50,6 +50,21 @@ fn live_vault(offset: u8) -> MultisigVault {
         (format!("Fixture {i}"), CosignerRole::Desktop, pool, None)
     }).collect();
     MultisigVault::new_with_pools("Disposable review fixture".into(), 2, 0, keys, 42).unwrap()
+}
+
+fn legacy_stored_vault() -> MultisigVault {
+    let cosigners = (22..=24).map(|i| {
+        let (key, _) = generate_keypair_from_seed([i; 32]);
+        (format!("Stored fixture {i}"), CosignerRole::Desktop, key)
+    }).collect();
+    MultisigVault::new("Disposable legacy vault".into(), 2, cosigners, 42).unwrap()
+}
+
+fn stored_record(i: u8) -> KeyRecord {
+    let (pubkey, secret) = generate_keypair_from_seed([i; 32]);
+    let hash = scruple::crypto::address_hash_from_pubkey(&pubkey);
+    KeyRecord {index:None, address:format_address(1,&hash), addr_hash_hex:hex::encode(hash),
+        pubkey_hex:hex::encode(pubkey), secret_key_hex:hex::encode(secret)}
 }
 
 fn main() {
@@ -112,6 +127,50 @@ fn main() {
     }
     if mode == "live-vault-address" {
         println!("{}", format_address(2, &live_descriptor().addr_hash().unwrap()));
+        return;
+    }
+    if mode == "live-stored-wallet" || mode == "legacy-stored-wallet" {
+        let vault = if mode == "live-stored-wallet" { live_vault(0) } else { legacy_stored_vault() };
+        let mut args = std::env::args().skip(2);
+        let path = args.next().unwrap();
+        let variant = args.next().unwrap();
+        let primary = stored_record(22);
+        println!("{}", primary.pubkey_hex);
+        println!("{}", format_address(2,&vault.addr_hash_at(0).unwrap()));
+        let mut wallet = Wallet::default();
+        wallet.multisig_vaults.push(vault);
+        wallet.keys = match variant.as_str() {
+            "exact" => vec![primary],
+            "unrelated" => vec![stored_record(71)],
+            "ambiguous" => vec![primary.clone(),primary],
+            _ => panic!("invalid stored fixture"),
+        };
+        wallet.save_encrypted(std::path::Path::new(&path),"fixture").unwrap();
+        return;
+    }
+    if mode == "check-live-stored-approval" {
+        let codes: Vec<_> = io::stdin().lock().lines().map(Result::unwrap).collect();
+        assert_eq!(codes.len(),2);
+        let decode = |code| match MultisigQrMessage::decode(code).unwrap() {
+            MultisigQrMessage::CosignRequest(q) => q.partial_tx,
+            _ => panic!("not a cosign request"),
+        };
+        let base = decode(codes[0].as_str());
+        let signed = decode(codes[1].as_str());
+        let stored = stored_record(22);
+        let mut rust = base.clone();
+        let mut wallet = Wallet::default();
+        wallet.keys.push(stored.clone());
+        assert_eq!(rust.sign_with_wallet(&wallet).unwrap(),1);
+        let mut verified = base;
+        assert_eq!(verified.merge_signatures(&signed).unwrap(),1);
+        assert_eq!(verified,signed);
+        assert_eq!(signed.sighash().unwrap(),rust.sighash().unwrap());
+        let (progress, keys) = signed.signature_progress_and_signers().unwrap();
+        assert_eq!((progress[0].1,progress[0].2),(1,2));
+        assert_eq!(signed.signatures[0].pubkey_hex,rust.signatures[0].pubkey_hex);
+        assert!(keys.contains(&stored.pubkey_hex));
+        println!("verified");
         return;
     }
     if mode == "live-hd-wallet" || mode == "wrong-hd-wallet" {
@@ -203,14 +262,16 @@ fn main() {
             match value["variant"].as_str().unwrap() {
                 "txid" => utxo.txid[0] ^= 1,
                 "amount" => utxo.output.amount += 1,
-                "exact" | "mainnet" | "large" => (),
+                "exact" | "mainnet" | "large" | "legacy" => (),
                 _ => panic!("invalid fixture variant"),
             }
             let outputs = if value["variant"] == "large" {
                 (0..64).map(|i| Output::new_v1([i;32], output_amount / 64)).collect::<Vec<_>>()
             } else { vec![Output::new_v1([44;32], output_amount)] };
             let fee = utxo.output.amount - outputs.iter().map(|o| o.amount).sum::<u64>();
-            let multisig_descriptors = if utxo.output.addr_version == 2 { vec![live_descriptor()] } else { vec![] };
+            let multisig_descriptors = if value["variant"] == "legacy" {
+                vec![legacy_stored_vault().descriptor().unwrap()]
+            } else if utxo.output.addr_version == 2 { vec![live_descriptor()] } else { vec![] };
             let p = PartialTx { spent_inputs: vec![PartialInput { outpoint, utxo }],
                 outputs, signatures: vec![], multisig_descriptors };
             let net = if value["variant"] == "mainnet" { Network::Mainnet } else { Network::Devnet };
