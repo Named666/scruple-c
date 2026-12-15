@@ -128,6 +128,9 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
             cli("send", "--wallet", alice, "--to", recipient, "--amount", "0.25", "--coin", "1:0:0")
             assert info()["mempool_len"] == 1
             check(reward, "ok")  # An active-chain anchor is not a mempool check.
+            pending_code, _ = call(oracle, "live", data=json.dumps(dict(reward, variant="exact"))).splitlines()
+            assert call(probe, endpoint, cookie, pending_code, "guard") == "guard-pending"
+            assert info()["mempool_len"] == 1
             mine()
             assert info()["height"] == 3 and info()["mempool_len"] == 0
             check(reward, "missing", render=True)
@@ -136,6 +139,9 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
             assert payment["outpoint"]["height"] == 3
             check(payment, "ok")
             check(vault_reward, "ok", render=True)
+            unspent_code, _ = call(oracle, "live", data=json.dumps(dict(vault_reward, variant="exact"))).splitlines()
+            assert call(probe, endpoint, cookie, unspent_code, "guard") == "guard-ok"
+            print("Signing guard rejected the exact pending input and changed tip, and accepted an active unspent input.")
             values, return_summary, return_code = call(oracle, "live-return", data=json.dumps(vault_reward)).splitlines()
             signed_values, signed_summary, approved_code = call(
                 oracle, "live-return-approved", data=json.dumps(vault_reward)).splitlines()
