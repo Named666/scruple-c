@@ -14,7 +14,7 @@
 
 enum { FD = 100, W = 24, H = 22, PITCH = W*2+4, SIZE = PITCH*H };
 static unsigned opened, closed, mapped, unmapped, queued, started, stopped;
-static int fail_map, fail_stream, fail_requeue, bad_caps, action, gray;
+static int fail_map, fail_stream, fail_requeue, bad_caps, action, gray, jpeg_calls;
 static unsigned char data[2][SIZE];
 
 int __wrap_open(const char *path, int flags, ...)
@@ -76,7 +76,8 @@ int __wrap_ioctl(int fd, unsigned long command, ...)
         p->fmt.pix.width = W;
         p->fmt.pix.height = H;
         p->fmt.pix.bytesperline = PITCH;
-        p->fmt.pix.pixelformat = gray ? V4L2_PIX_FMT_GREY : V4L2_PIX_FMT_YUYV;
+        if (gray == 2) assert(p->fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG);
+        p->fmt.pix.pixelformat = gray == 2 ? V4L2_PIX_FMT_MJPEG : gray ? V4L2_PIX_FMT_GREY : V4L2_PIX_FMT_YUYV;
         return 0;
     }
     case VIDIOC_REQBUFS: {
@@ -114,7 +115,7 @@ int __wrap_ioctl(int fd, unsigned long command, ...)
         if (action == 0) { errno = EAGAIN; return -1; }
         if (action == 6) { errno = ENODEV; return -1; }
         p->index = action == 5 ? 2 : 1;
-        p->bytesused = action == 2 ? SIZE-1 : action == 3 ? SIZE+1 : SIZE;
+        p->bytesused = action == 2 ? SIZE-1 : action == 3 ? SIZE+1 : gray == 2 ? 20 : SIZE;
         p->flags = action == 4 ? V4L2_BUF_FLAG_ERROR : 0;
         return 0;
     }
@@ -132,23 +133,33 @@ static void write_fixture(int as_gray)
             data[1][y*PITCH+x*(as_gray ? 1 : 2)] = (uint8_t)(x+y);
 }
 
+static int fake_jpeg(const uint8_t *src, size_t size, size_t w, size_t h,
+    uint8_t *out, size_t capacity)
+{
+    ++jpeg_calls;
+    assert(src == data[1] && w == W && h == H && capacity == W*H);
+    if (size != 20) return 0;
+    memset(out, 192, capacity);
+    return 1;
+}
+
 int main(void)
 {
-    assert(!scruple_camera_open(256) && errno == EINVAL && !opened);
+    assert(!scruple_camera_open(256, NULL) && errno == EINVAL && !opened);
     bad_caps = 1;
-    assert(!scruple_camera_open(7) && errno == ENOTSUP && opened == 1 && closed == 1);
+    assert(!scruple_camera_open(7, NULL) && errno == ENOTSUP && opened == 1 && closed == 1);
     bad_caps = 0;
     fail_map = 1;
-    assert(!scruple_camera_open(7) && errno == ENOMEM && opened == 2 && closed == 2);
+    assert(!scruple_camera_open(7, NULL) && errno == ENOMEM && opened == 2 && closed == 2);
     assert(mapped == 1 && unmapped == 1 && started == 0 && stopped == 0);
     fail_map = 0;
     fail_stream = 1;
-    assert(!scruple_camera_open(7) && errno == EBUSY && opened == 3 && closed == 3);
+    assert(!scruple_camera_open(7, NULL) && errno == EBUSY && opened == 3 && closed == 3);
     assert(mapped == 3 && unmapped == 3 && started == 0 && stopped == 0);
     fail_stream = 0;
     for (gray = 0; gray <= 1; ++gray) {
         write_fixture(gray);
-        ScrupleCamera *c = scruple_camera_open(7);
+        ScrupleCamera *c = scruple_camera_open(7, NULL);
         assert(c);
         const uint8_t *pixels = NULL;
         size_t w = 1, h = 1;
@@ -178,6 +189,20 @@ int main(void)
     }
     assert(started == 2 && stopped == 2 && opened == 5 && closed == 5);
     assert(mapped == 7 && unmapped == 7);
+    ScrupleCamera *c = scruple_camera_open(7, fake_jpeg);
+    assert(c);
+    const uint8_t *pixels = NULL;
+    size_t w = 1, h = 1;
+    action = 2;
+    assert(scruple_camera_read(c,&pixels,&w,&h) == SCRUPLE_CAMERA_AGAIN && jpeg_calls == 1);
+    action = 3;
+    assert(scruple_camera_read(c,&pixels,&w,&h) == SCRUPLE_CAMERA_AGAIN && jpeg_calls == 1);
+    action = 1;
+    assert(scruple_camera_read(c,&pixels,&w,&h) == SCRUPLE_CAMERA_FRAME &&
+           jpeg_calls == 2 && pixels && pixels[0] == 192 && w == W && h == H);
+    scruple_camera_close(c);
+    assert(started == 3 && stopped == 3 && opened == 6 && closed == 6);
+    assert(mapped == 9 && unmapped == 9);
     puts("Mocked Linux camera: pitched luma, nonblocking reads, bad frames, and bounded stream cleanup.");
     return 0;
 }
