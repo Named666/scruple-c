@@ -126,7 +126,7 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
             $(pkg-config --cflags-only-other gtk+-3.0) \
             gui/test/native-vault-pair-gtk.c gui/native/vault_pair_gtk.c src/rpc_client.c src/rpc_json.c "$@" \
-            $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-pair-gtk-test"
+            -Wl,--wrap=scruple_gui_camera_scan $(pkg-config --libs gtk+-3.0) -o "$stage/native-vault-pair-gtk-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \
             tests/multisig/wallet_vault_catalog_probe.c src/rpc_client.c src/rpc_json.c "$@" -o "$stage/native-wallet-vault-catalog-test"
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc \

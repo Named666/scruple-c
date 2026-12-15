@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "vault_pair_gtk.h"
+#include "camera_scan_gtk.h"
 #include "multisig_chunks.h"
 #include "multisig_pair_session.h"
 #include "sqi_verify_ref.h"
@@ -15,11 +16,12 @@
 #include <string.h>
 
 enum { PREPARE = 1, VERIFY, DOWNGRADE, SAVE, ENTRY_LIMIT = 4096,
-       QR_SINGLE_MAX = 2953, QR_INTERVAL_MS = 360, QR_BORDER = 4 };
+       QR_SINGLE_MAX = 2953, QR_INTERVAL_MS = 360, QR_BORDER = 4,
+       CAMERA_PAIR_MAX = (XSL_VAULT_MAX_POOL * XSL_SQISIGN_KEY_BYTES * 4u + 2u)/3u + 1024u };
 
 typedef struct {
     GtkWidget *dialog, *config, *name, *account, *threshold, *total, *pool, *password;
-    GtkWidget *input, *invitation, *result, *transfer, *drawing, *frame_status, *copy_frame;
+    GtkWidget *input, *scan, *invitation, *result, *transfer, *drawing, *frame_status, *copy_frame;
     char *full, *compact, frame[QR_SINGLE_MAX+1];
     size_t frame_index;
     XslMsQrChunkPlan plan;
@@ -69,6 +71,7 @@ static void status(Pair *p, const char *text)
 static void set_action(Pair *p, gint action, gboolean enabled)
 {
     gtk_dialog_set_response_sensitive(GTK_DIALOG(p->dialog), action, enabled);
+    if (action == VERIFY && p->scan) gtk_widget_set_sensitive(p->scan, enabled);
 }
 
 static int fresh(uint8_t session[static 8])
@@ -451,6 +454,53 @@ static void paste(Pair *p)
     launch(p);
 }
 
+typedef struct {
+    XslMsQrAssembler *frames;
+    XslMultisigResponse *response;
+} CameraPair;
+
+static gboolean receive_pair_code(const char *text, void *context)
+{
+    CameraPair *input = context;
+    size_t n = strlen(text);
+    if (!g_ascii_strncasecmp(text, "xslms1:r:", 9))
+        return xsl_multisig_response_decode(text, n, &input->response) != 0;
+    if (g_ascii_strncasecmp(text, "xslms1:c:", 9)) return FALSE;
+    XslMsQrProgress progress = {0};
+    XslMsQrChunkStatus result = xsl_msqr_assembler_feed(input->frames, text, n, &progress);
+    gboolean ok = result == XSL_MSQR_CHUNK_OK && progress.completed &&
+        xsl_multisig_response_decode(progress.completed, progress.length, &input->response);
+    free(progress.completed);
+    return ok;
+}
+
+static void scan_pair_code(GtkButton *button, Pair *p)
+{
+    (void)button;
+    if (p->destroyed || p->busy || !p->session || !xsl_multisig_pair_pending(p->session)) return;
+    if (!current(p)) {
+        status(p, "The selected wallet changed. Close and reopen setup.");
+        return;
+    }
+    CameraPair camera = {.frames=xsl_msqr_assembler_new_limited(CAMERA_PAIR_MAX)};
+    if (!camera.frames) { status(p, "Cannot collect camera frames. Paste the response instead."); return; }
+    scruple_gui_camera_scan(GTK_WINDOW(p->dialog), receive_pair_code, &camera);
+    xsl_msqr_assembler_free(camera.frames);
+    if (!camera.response) return;
+    if (p->destroyed || !current(p)) {
+        xsl_multisig_response_free(camera.response);
+        if (!p->destroyed) status(p, "The selected wallet changed. Close and reopen setup.");
+        return;
+    }
+    xsl_multisig_response_free(p->pending);
+    p->pending = NULL;
+    gtk_entry_set_text(GTK_ENTRY(p->input), "");
+    xsl_msqr_assembler_reset(p->frames);
+    p->pending = camera.response;
+    p->allow_downgrade = FALSE;
+    launch(p);
+}
+
 static void destroyed(GtkWidget *widget, gpointer data)
 {
     (void)widget;
@@ -527,6 +577,10 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     gtk_entry_set_placeholder_text(GTK_ENTRY(p.input), "Paste a pairing response or one animated QR frame");
     gtk_box_pack_start(GTK_BOX(box), p.input, FALSE, FALSE, 0);
     g_signal_connect(p.input, "changed", G_CALLBACK(invalidate_downgrade), &p);
+    p.scan = gtk_button_new_with_label("Scan pairing response with camera…");
+    gtk_widget_set_name(p.scan, "pair-vault-scan-camera");
+    gtk_box_pack_start(GTK_BOX(box), p.scan, FALSE, FALSE, 0);
+    g_signal_connect(p.scan, "clicked", G_CALLBACK(scan_pair_code), &p);
     p.result = gtk_label_new("Private devnet only. This previews an offline setup; it does not save a vault or move funds.");
     gtk_widget_set_name(p.result, "pair-vault-result");
     gtk_label_set_max_width_chars(GTK_LABEL(p.result), 62);
