@@ -114,6 +114,9 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
             check(payment, "ok")
             check(vault_reward, "ok", render=True)
             values, return_summary, return_code = call(oracle, "live-return", data=json.dumps(vault_reward)).splitlines()
+            signed_values, signed_summary, approved_code = call(
+                oracle, "live-return-approved", data=json.dumps(vault_reward)).splitlines()
+            assert (signed_values, signed_summary) == (values, return_summary) and approved_code != return_code
             change, external, address = values.split()
             snapshot = info()
             assert call(probe, endpoint, cookie, return_code) == (
@@ -132,6 +135,9 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                                 f"{address} (returns to selected saved vault)", "Approvals by input owner:") if matching else (
                                 "No input belongs to the selected vault.", address, "Requested outputs (no change inferred):")
                     call(saved_gtk, path, endpoint, cookie, data, *captions, return_code, mode)
+                    if mode == "hd":
+                        call(saved_gtk, path, endpoint, cookie, data, *captions, approved_code, "approved-hd")
+                        print("Rendered real Rust partial approval from the selected HD wallet without broadcasting.")
                     assert path.read_bytes() == content and path.stat().st_ino == inode
                 after = info()
                 assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
