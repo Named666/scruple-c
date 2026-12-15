@@ -35,4 +35,13 @@ XslCosignReviewStatus xsl_cosign_review(const XslCosignRequest *, XslNetwork exp
     XslVerifySignature, void *verify_context, int (*cancelled)(void *), void *cancel_context,
     XslCosignReview *, uint8_t **final_bytes, size_t *final_size);
 
+/* Merge only valid, expected signatures for the same transaction/digest
+ * into the reviewed base. Base metadata and existing valid signatures win.
+ * Returns a caller-owned canonical xslms1:p string; all outputs are unchanged
+ * on error. No wallet access, signing, chain lookup or submission. */
+XslCosignReviewStatus xsl_cosign_merge(const XslCosignRequest *base,
+    const XslCosignRequest *other, XslNetwork expected, XslVerifySignature,
+    void *verify_context, int (*cancelled)(void *), void *cancel_context,
+    char **encoded, size_t *encoded_size, size_t *added);
+
 #endif

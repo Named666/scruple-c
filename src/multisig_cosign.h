@@ -30,6 +30,10 @@ typedef struct { uint64_t input_total, output_total, fee; size_t final_bytes; } 
 /* Rust v0.0.7 PartialTx shape/size rules only. The recorded UTXOs, fee,
  * public keys and signatures are untrusted until independently verified. */
 int xsl_cosign_measure(const XslCosignRequest *, XslCosignMeasure *);
+/* Canonical Rust v0.0.7 xslms1:p encoding of a shape-valid request.
+ * Caller owns the malloc string (NUL after *length); no result on error.
+ * This copies existing signatures without validating them or signing. */
+int xsl_cosign_encode(const XslCosignRequest *, char **, size_t *);
 /* Strict v0.0.7 xslms1:p decode. Does not sign, verify a signature, claim
  * ownership, consult a node or submit anything. Output unchanged on error.
  * Only objects returned by this decoder may be freed with the free helper. */

@@ -1,22 +1,54 @@
 #define _POSIX_C_SOURCE 200809L
 #include "multisig_cosign.h"
+#include "multisig_cosign_json.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1],"--encode") && strcmp(argv[1],"--json")
+        && strcmp(argv[1],"--import-json"))) return 2;
+    const int import = argc == 2 && !strcmp(argv[1],"--import-json");
+    const int json = argc == 2 && !strcmp(argv[1],"--json");
+    int (*encode)(const XslCosignRequest *, char **, size_t *) =
+        json ? xsl_cosign_json_encode : xsl_cosign_encode;
     char *line = NULL;
     size_t cap = 0;
     ssize_t n;
     while ((n = getline(&line,&cap,stdin)) > 0) {
         if (line[n-1] == '\n') --n;
         char sentinel;
+        if (import) {
+            char *encoded = &sentinel;
+            size_t size = 77;
+            if (!xsl_cosign_json_to_code(line,(size_t)n,XSL_DEVNET,&encoded,&size)) {
+                if (encoded != &sentinel || size != 77) return 1;
+                puts("invalid");
+                continue;
+            }
+            if (strlen(encoded) != size) return 1;
+            puts(encoded);
+            free(encoded);
+            continue;
+        }
         XslCosignRequest *p = (void *)&sentinel;
         if (!xsl_cosign_decode(line,(size_t)n,&p)) {
             if (p != (void *)&sentinel) return 1;
             puts("invalid");
+            continue;
+        }
+        if (argc == 2) {
+            char *encoded = &sentinel;
+            size_t size = 77;
+            XslCosignRequest invalid = *p;
+            invalid.network = (XslNetwork)3;
+            if (encode(&invalid, &encoded, &size) || encoded != &sentinel || size != 77) return 1;
+            if (!encode(p, &encoded, &size) || strlen(encoded) != size) return 1;
+            puts(encoded);
+            free(encoded);
+            xsl_cosign_free(p);
             continue;
         }
         XslCosignMeasure measured;

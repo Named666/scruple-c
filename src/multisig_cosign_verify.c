@@ -88,6 +88,112 @@ static int member(const Owner *row, const XslCosignSignature *sig)
     return -1;
 }
 
+/* These are the fields bound by the Rust v0.0.7 txid and sighash.
+ * Coinbase is host metadata, not included in the digest; keep base's value. */
+static int same_output(const XslOutput *a, const XslOutput *b)
+{
+    return a->version == b->version && a->amount == b->amount &&
+        !memcmp(a->address,b->address,XSL_HASH_SIZE);
+}
+
+static int same_spend(const XslCosignRequest *a, const XslCosignRequest *b)
+{
+    if (a->input_count != b->input_count || a->output_count != b->output_count) return 0;
+    for (size_t i = 0; i < a->input_count; ++i) {
+        const XslCosignInput *u = &a->inputs[i], *v = &b->inputs[i];
+        if (u->point.height != v->point.height || u->point.tx_index != v->point.tx_index ||
+            u->point.out_index != v->point.out_index || memcmp(u->txid,v->txid,XSL_HASH_SIZE) ||
+            !same_output(&u->output,&v->output)) return 0;
+    }
+    for (size_t i = 0; i < a->output_count; ++i)
+        if (!same_output(&a->outputs[i],&b->outputs[i])) return 0;
+    return 1;
+}
+
+static int expected_signer(const Owner *rows, size_t count, const XslCosignSignature *s)
+{
+    for (size_t i = 0; i < count; ++i) if (member(&rows[i],s) >= 0) return 1;
+    return 0;
+}
+
+static int same_signer(const XslCosignSignature *a, const XslCosignSignature *b)
+{
+    return !memcmp(a->address,b->address,XSL_HASH_SIZE) &&
+        !memcmp(a->key,b->key,XSL_SQISIGN_KEY_BYTES);
+}
+
+static int verify_verdict(XslVerifySignature verify, void *ctx, const XslHash digest,
+    const XslCosignSignature *s)
+{
+    const int result = verify(ctx,s->key,digest,s->signature);
+    return result == 0 || result == 1 ? result : -1;
+}
+
+XslCosignReviewStatus xsl_cosign_merge(const XslCosignRequest *base, const XslCosignRequest *other,
+    XslNetwork expected, XslVerifySignature verify, void *vctx, int (*cancel)(void *), void *ctx,
+    char **encoded, size_t *encoded_size, size_t *added)
+{
+    if (!base || !other || base->network != expected || other->network != expected ||
+        !verify || !encoded || !encoded_size || !added) return XSL_COSIGN_REVIEW_INVALID;
+    if (cancel && cancel(ctx)) return XSL_COSIGN_REVIEW_CANCELLED;
+    XslCosignMeasure measure, incoming;
+    if (!xsl_cosign_measure(base,&measure) || !xsl_cosign_measure(other,&incoming) ||
+        !same_spend(base,other)) return XSL_COSIGN_REVIEW_INVALID;
+
+    XslCosignReviewStatus status = XSL_COSIGN_REVIEW_RESOURCE;
+    Owner *rows = calloc(base->input_count,sizeof *rows);
+    XslSpentOutput *spent = malloc(base->input_count*sizeof *spent);
+    uint8_t *raw = malloc(measure.final_bytes);
+    XslCosignSignature *merged = malloc(XSL_COSIGN_SIGNATURES*sizeof *merged);
+    if (!rows || !spent || !raw || !merged) goto done;
+
+    size_t owner_count = owners(base,rows);
+    if (!owner_count) { status = XSL_COSIGN_REVIEW_INVALID; goto done; }
+    XslHash digest;
+    uint8_t *end = body(base,raw,spent);
+    xsl_wire_spend_sighash(raw,(size_t)(end-raw),spent,base->input_count,digest);
+    size_t count = base->signature_count, fresh = 0;
+    if (count) memcpy(merged,base->signatures,count*sizeof *merged);
+    for (size_t i = 0; i < other->signature_count; ++i) {
+        if (cancel && cancel(ctx)) { status = XSL_COSIGN_REVIEW_CANCELLED; goto done; }
+        const XslCosignSignature *s = &other->signatures[i];
+        if (!expected_signer(rows,owner_count,s)) continue;
+        int verdict = verify_verdict(verify,vctx,digest,s);
+        if (verdict < 0) { status = XSL_COSIGN_REVIEW_BACKEND; goto done; }
+        if (!verdict) continue;
+        size_t prior = 0;
+        while (prior < count && !same_signer(&merged[prior],s)) ++prior;
+        if (prior < count) {
+            verdict = verify_verdict(verify,vctx,digest,&merged[prior]);
+            if (verdict < 0) { status = XSL_COSIGN_REVIEW_BACKEND; goto done; }
+            if (verdict) continue;
+        }
+        /* Like Rust, only prune on an actual addition; preserve other
+         * expected but invalid signatures until a valid replacement arrives. */
+        size_t keep = 0;
+        for (size_t j = 0; j < count; ++j)
+            if (!same_signer(&merged[j],s) && expected_signer(rows,owner_count,&merged[j]))
+                merged[keep++] = merged[j];
+        if (keep == XSL_COSIGN_SIGNATURES) goto done;
+        merged[keep++] = *s;
+        count = keep;
+        ++fresh;
+    }
+    if (cancel && cancel(ctx)) { status = XSL_COSIGN_REVIEW_CANCELLED; goto done; }
+    XslCosignRequest result = *base;
+    result.signatures = merged;
+    result.signature_count = count;
+    if (!xsl_cosign_encode(&result,encoded,encoded_size)) goto done;
+    *added = fresh;
+    status = XSL_COSIGN_REVIEW_OK;
+done:
+    free(merged);
+    free(raw);
+    free(spent);
+    free(rows);
+    return status;
+}
+
 static uint8_t *auth(uint8_t *p, const Owner *rows, size_t count)
 {
     p = var(p,count);

@@ -1,4 +1,4 @@
-#include "multisig_cosign.h"
+#include "multisig_cosign_internal.h"
 #include "multisig_qr_internal.h"
 #include "base64url.h"
 #include "block.h"
@@ -75,7 +75,7 @@ static int valid_descriptors(const XslCosignRequest *q, XslHash *hashes)
     return 1;
 }
 
-int xsl_cosign_measure(const XslCosignRequest *q, XslCosignMeasure *out)
+int xsl_cosign_measure_slots(const XslCosignRequest *q, XslCosignMeasure *out, size_t *slot_cap)
 {
     if (!q || !out || !network_ok(q->network) || !q->inputs || !q->outputs ||
         !q->input_count || q->input_count > XSL_MAX_TX_IO ||
@@ -125,7 +125,13 @@ int xsl_cosign_measure(const XslCosignRequest *q, XslCosignMeasure *out)
                 !memcmp(q->signatures[i].key,q->signatures[j].key,XSL_SQISIGN_KEY_BYTES)) return 0;
     r.fee = r.input_total - r.output_total;
     *out = r;
+    if (slot_cap) *slot_cap = slots < XSL_COSIGN_SIGNATURES ? slots : XSL_COSIGN_SIGNATURES;
     return 1;
+}
+
+int xsl_cosign_measure(const XslCosignRequest *q, XslCosignMeasure *out)
+{
+    return xsl_cosign_measure_slots(q,out,NULL);
 }
 
 static int number(XslMsQrReader *r, uint64_t max, uint64_t *out)
@@ -222,6 +228,118 @@ static int decode_body(XslMsQrReader *r, Owned *o)
     }
     XslCosignMeasure measure;
     return !r->left && xsl_cosign_measure(q,&measure);
+}
+
+static uint8_t *append_bytes(uint8_t *p, const void *data, size_t size)
+{
+    memcpy(p, data, size);
+    return p + size;
+}
+
+static uint8_t *put_number(uint8_t *p, uint64_t number)
+{
+    return p + xsl_varint_encode(number, p);
+}
+
+static unsigned descriptor_index(const XslHash *hashes, unsigned count, const XslHash hash)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (!memcmp(hashes[i], hash, XSL_HASH_SIZE)) return i;
+    return count;
+}
+
+static uint8_t *put_address(uint8_t *p, const XslOutput *out, unsigned index, unsigned references)
+{
+    if (index < references) *p++ = (uint8_t)index;
+    else {
+        *p++ = out->version;
+        p = append_bytes(p, out->address, XSL_HASH_SIZE);
+    }
+    return p;
+}
+
+int xsl_cosign_encode(const XslCosignRequest *q, char **out, size_t *length)
+{
+    XslCosignMeasure shape;
+    if (!out || !length || !xsl_cosign_measure(q, &shape)) return 0;
+    enum { INDEX_LIMIT = 256 };
+    const unsigned references = q->descriptor_count < INDEX_LIMIT ? (unsigned)q->descriptor_count : INDEX_LIMIT;
+    XslHash hashes[INDEX_LIMIT];
+    /* Four count varints, literal addresses/signers, and maximum varints.
+     * Input uses 10-byte height, two 5-byte indices and 10-byte amount. */
+    size_t cap = 42 + q->input_count * 96 + q->output_count * 44 +
+        q->signature_count * (1 + XSL_HASH_SIZE + XSL_SQISIGN_KEY_BYTES + XSL_SQISIGN_SIG_BYTES) +
+        XSL_MSQR_TAG;
+    for (size_t i = 0; i < q->descriptor_count; ++i)
+        cap += 2 + q->descriptors[i].key_count * (size_t)XSL_SQISIGN_KEY_BYTES;
+    if (cap > P_MAX) return 0;
+    uint8_t *data = malloc(cap);
+    if (!data) return 0;
+    uint8_t *p = data;
+    *p++ = 1;
+    *p++ = (uint8_t)q->network;
+    p = put_number(p, q->descriptor_count);
+    for (size_t i = 0; i < q->descriptor_count; ++i) {
+        const XslMultisigDescriptor *d = &q->descriptors[i];
+        if (i < references && !descriptor_hash(d, hashes[i])) { free(data); return 0; }
+        *p++ = d->threshold;
+        *p++ = d->key_count;
+        p = append_bytes(p, d->keys, d->key_count * (size_t)XSL_SQISIGN_KEY_BYTES);
+    }
+    p = put_number(p, q->input_count);
+    for (size_t i = 0; i < q->input_count; ++i) {
+        const XslCosignInput *in = &q->inputs[i];
+        unsigned j = in->output.version == V2 ?
+            descriptor_index((const XslHash *)hashes, references, in->output.address) : references;
+        p = put_number(p, in->point.height);
+        p = put_number(p, in->point.tx_index);
+        p = put_number(p, in->point.out_index);
+        p = append_bytes(p, in->txid, XSL_HASH_SIZE);
+        *p++ = (uint8_t)((in->coinbase ? 128 : 0) | (j < references ? 64 : 0));
+        p = put_address(p, &in->output, j, references);
+        p = put_number(p, in->output.amount);
+    }
+    p = put_number(p, q->output_count);
+    for (size_t i = 0; i < q->output_count; ++i) {
+        const XslOutput *o = &q->outputs[i];
+        unsigned j = o->version == V2 ? descriptor_index((const XslHash *)hashes, references, o->address) : references;
+        *p++ = (uint8_t)(j < references);
+        p = put_address(p, o, j, references);
+        p = put_number(p, o->amount);
+    }
+    p = put_number(p, q->signature_count);
+    for (size_t i = 0; i < q->signature_count; ++i) {
+        const XslCosignSignature *s = &q->signatures[i];
+        unsigned j = descriptor_index((const XslHash *)hashes, references, s->address), k = 0;
+        /* Shape validation disallows unequal descriptors for the same hash,
+         * so a later duplicate cannot produce a different indexed key. */
+        if (j < references) {
+            const XslMultisigDescriptor *d = &q->descriptors[j];
+            while (k < d->key_count && memcmp(d->keys[k], s->key, XSL_SQISIGN_KEY_BYTES)) ++k;
+            if (k == d->key_count) j = references;
+        }
+        *p++ = (uint8_t)(j < references);
+        if (j < references) { *p++ = (uint8_t)j; *p++ = (uint8_t)k; }
+        else {
+            p = append_bytes(p, s->address, XSL_HASH_SIZE);
+            p = append_bytes(p, s->key, XSL_SQISIGN_KEY_BYTES);
+        }
+        p = append_bytes(p, s->signature, XSL_SQISIGN_SIG_BYTES);
+    }
+    xsl_msqr_tag(p, 'p', data, (size_t)(p - data));
+    size_t size = (size_t)(p - data) + XSL_MSQR_TAG, encoded;
+    if (!xsl_base64url_encode(data, size, NULL, 0, &encoded)) { free(data); return 0; }
+    char *text = malloc(XSL_MSQR_PREFIX + encoded + 1);
+    if (!text || !xsl_base64url_encode(data, size, text + XSL_MSQR_PREFIX, encoded + 1, &encoded)) {
+        free(text);
+        free(data);
+        return 0;
+    }
+    free(data);
+    memcpy(text, "xslms1:p:", XSL_MSQR_PREFIX);
+    *length = XSL_MSQR_PREFIX + encoded;
+    *out = text;
+    return 1;
 }
 
 int xsl_cosign_decode(const char *text, size_t size, XslCosignRequest **out)

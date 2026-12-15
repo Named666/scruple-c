@@ -54,6 +54,28 @@ fn live_vault(offset: u8) -> MultisigVault {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "encode-index-limit" {
+        let descriptors: Vec<_> = (0u16..=256).map(|i| {
+            let mut key = [42;83];
+            key[..2].copy_from_slice(&i.to_le_bytes());
+            MultisigDescriptor::new(1, vec![key]).unwrap()
+        }).collect();
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        let mut signatures = Vec::new();
+        for idx in [255usize,256] {
+            let d = &descriptors[idx];
+            let hash = d.addr_hash().unwrap();
+            inputs.push(input(idx as u64, Output::new_v2(hash, 990000)));
+            outputs.push(Output::new_v2(hash, 980000));
+            signatures.push(PartialSig { addr_hash_hex: hex::encode(hash), pubkey_hex: hex::encode(d.pubkeys[0]),
+                sig_hex: hex::encode([12;176]) });
+        }
+        outputs.sort_by_key(|o| o.addr_hash);
+        let tx = PartialTx { spent_inputs: inputs, outputs, signatures, multisig_descriptors: descriptors };
+        println!("{}", CosignRequestPayload::new(Network::Devnet, tx).unwrap().encode().unwrap());
+        return;
+    }
     if mode == "fee-flags" {
         let d = live_descriptor();
         let vault = d.addr_hash().unwrap();
@@ -163,6 +185,37 @@ fn main() {
             let summary = format!("{} {} {} {} {} {} {}",hex::encode(p.txid()),hex::encode(p.sighash().unwrap()),
                 fee,p.estimated_final_tx_bytes().unwrap(),output_amount,1,hex::encode([44;32]));
             println!("{}\n{}", CosignRequestPayload::new(net,p).unwrap().encode().unwrap(),summary);
+        }
+        return;
+    }
+    if mode == "encode-json-max" {
+        let mut q = sample(0);
+        q.spent_inputs[0].outpoint = OutPoint { height: u64::MAX, tx_index: u32::MAX, out_index: u32::MAX };
+        q.spent_inputs[0].utxo.txid = [255;32];
+        q.spent_inputs[0].utxo.output.amount = u64::MAX;
+        q.outputs[0].amount = u64::MAX - 1;
+        println!("{}", CosignRequestPayload::new(Network::Devnet,q).unwrap().encode().unwrap());
+        return;
+    }
+    if mode == "import-json" {
+        for line in io::stdin().lock().lines() {
+            let line = line.unwrap();
+            let result = serde_json::from_str::<PartialTx>(line.trim()).ok()
+                .and_then(|tx| CosignRequestPayload::new(Network::Devnet,tx).ok())
+                .and_then(|req| req.encode().ok());
+            println!("{}", result.as_deref().unwrap_or("invalid"));
+        }
+        return;
+    }
+    if mode == "export-json" {
+        for line in io::stdin().lock().lines() {
+            let line = line.unwrap();
+            if let Ok(MultisigQrMessage::CosignRequest(q)) = MultisigQrMessage::decode(&line) {
+                let json = serde_json::to_string(&q.partial_tx).unwrap();
+                let decoded: PartialTx = serde_json::from_str(&json).unwrap();
+                assert_eq!(decoded, q.partial_tx);
+                println!("{json}");
+            } else { println!("invalid"); }
         }
         return;
     }

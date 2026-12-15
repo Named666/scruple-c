@@ -17,14 +17,19 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
 
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
-            env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT")}
+            env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT", "SCRUPLE_TEST_COSIGN_JSON",
+                "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None, selected=None):
-                call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env
+            def call(*args, data=None, selected=None, json_review=False, copies=None):
+                call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env.copy()
+                if json_review:
+                    call_env["SCRUPLE_TEST_COSIGN_JSON"] = "1"
+                if copies is not None:
+                    call_env["SCRUPLE_TEST_COSIGN_COPY_CODE"], call_env["SCRUPLE_TEST_COSIGN_COPY_JSON"] = copies
                 result = subprocess.run(args, input=data, capture_output=True, text=True,
                                         env=call_env, timeout=90)
                 assert result.returncode == 0, f"{Path(args[0]).name} failed ({result.returncode})"
@@ -78,6 +83,16 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                         frames = call(oracle, "live-frames", data=code).splitlines()[::-1]
                         assert len(frames) > 2 and all(f.startswith("xslms1:c:") for f in frames)
                         call(gtk, endpoint, cookie, "\n".join([frames[0], *frames]), *phrases)
+                        source = call(oracle, "export-json", data=code)
+                        assert json.loads(source)["spent_inputs"]
+                        call(gtk, endpoint, cookie, source, "Invalid request or wrong network")
+                        call(gtk, endpoint, cookie, "\u2003" + json.dumps(json.loads(source), indent=2),
+                             "PartialTx JSON has no network tag. Reviewed as private devnet.",
+                             *phrases, json_review=True, copies=(code, source))
+                        call(gtk, endpoint, cookie, '{"network":"devnet"}',
+                             "Invalid Rust PartialTx JSON for private devnet review.", json_review=True)
+                        print("Rendered Rust PartialTx JSON matched tagged review only after explicit private devnet selection.")
+                        print("Copied exact reviewed Rust code and JSON; editing invalidated both export actions.")
                 if expected == "ok":
                     expected = f"ok {before['height']} {before['tip_hash']} {rust_summary}"
                 assert got == expected, (got, expected)
