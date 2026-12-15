@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallet_vault_catalog.h"
 #include "address.h"
+#include "wallet_document.h"
 #include "sqi_verify_ref.h"
 
 #include <stdio.h>
@@ -90,7 +91,7 @@ static int hd_owner(char **argv)
     return 0;
 }
 
-static int hd_sign(char **argv)
+static int sign_reviewed(char **argv, int stored)
 {
     const char *path = argv[2];
     XslWalletLock lease;
@@ -111,15 +112,21 @@ static int hd_sign(char **argv)
     CHECK(xsl_cosign_decode(argv[5],strlen(argv[5]),&req));
     char marker, *out = &marker;
     size_t n = 77, added = 77;
-#define RUN(passarg, revision, cancel, ctx) xsl_wallet_cosign_sign_hd_leased(path,hd_pass,passarg, \
-    &lease,revision,id,pin,req,&review,0,cancel,ctx,&out,&n,&added)
+    uint8_t public_key[XSL_SQISIGN_KEY_BYTES] = {0};
+    if (stored) CHECK(strlen(argv[7]) == 2 * sizeof public_key &&
+                      xsl_wallet_unhex(argv[7],2 * sizeof public_key,public_key));
+#define RUN(passarg, revision, cancel, ctx) (stored ? \
+    xsl_wallet_cosign_sign_stored_leased(path,hd_pass,passarg,&lease,revision,id,pin,req,&review,0, \
+        public_key,cancel,ctx,&out,&n,&added) : \
+    xsl_wallet_cosign_sign_hd_leased(path,hd_pass,passarg,&lease,revision,id,pin,req,&review,0, \
+        cancel,ctx,&out,&n,&added))
     CHECK(RUN(&marker,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_AUTH);
     struct stat stale = page.revision;
     ++stale.st_size;
     CHECK(RUN(NULL,&stale,NULL,NULL) == XSL_VAULT_PAGE_STALE);
     CHECK(RUN(NULL,&page.revision,cancelled,&marker) == XSL_VAULT_PAGE_CANCELLED);
     CHECK(out == &marker && n == 77 && added == 77);
-    const int has_key = strcmp(argv[6],"unrelated") != 0;
+    const int has_key = strcmp(argv[6],"unrelated") && strcmp(argv[6],"ambiguous");
     if (has_key) {
         review.checked_tip.hash[0] ^= 1;
         CHECK(RUN(NULL,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_TIP_CHANGED);
@@ -134,7 +141,9 @@ static int hd_sign(char **argv)
         puts(out);
         free(out);
     } else {
-        CHECK(RUN(NULL,&page.revision,NULL,NULL) == XSL_VAULT_PAGE_UNRELATED);
+        XslWalletVaultPageStatus no_key = !strcmp(argv[6],"ambiguous") ?
+            XSL_VAULT_PAGE_INVALID : XSL_VAULT_PAGE_UNRELATED;
+        CHECK(RUN(NULL,&page.revision,NULL,NULL) == no_key);
         CHECK(out == &marker && n == 77 && added == 77);
     }
     xsl_wallet_lock_release(&lease);
@@ -147,7 +156,8 @@ static int hd_sign(char **argv)
 
 int main(int argc, char **argv)
 {
-    if (argc == 7 && !strcmp(argv[1],"hd-sign")) return hd_sign(argv);
+    if (argc == 7 && !strcmp(argv[1],"hd-sign")) return sign_reviewed(argv,0);
+    if (argc == 8 && !strcmp(argv[1],"stored-sign")) return sign_reviewed(argv,1);
     if (argc == 5 && !strcmp(argv[1], "hd-owner")) return hd_owner(argv);
     CHECK(argc == 5 || (argc == 6 && !strcmp(argv[5],"encrypted")));
     XslWalletPassphrase pass = argc == 6 ? fixture_password : NULL;

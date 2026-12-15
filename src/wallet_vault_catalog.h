@@ -98,4 +98,14 @@ XslWalletVaultPageStatus xsl_wallet_cosign_sign_hd_leased(const char *, XslWalle
     const XslRpcPin *, const XslCosignRequest *, const XslCosignInspection *, size_t owner,
     int (*cancelled)(void *), void *context, char **out, size_t *length, size_t *added);
 
+/* Same guards as HD approval, but only for the explicitly approved public
+ * key stored in this encrypted wallet's keys array and present at the
+ * selected vault's matching (legacy or rotating) active slot. Duplicated
+ * records and nonmembers are refused. No fallback to HD or another key. */
+XslWalletVaultPageStatus xsl_wallet_cosign_sign_stored_leased(const char *, XslWalletPassphrase,
+    void *password_context, const XslWalletLock *, const struct stat *, const XslHash vault,
+    const XslRpcPin *, const XslCosignRequest *, const XslCosignInspection *, size_t owner,
+    const uint8_t public_key[XSL_SQISIGN_KEY_BYTES], int (*cancelled)(void *), void *context,
+    char **out, size_t *length, size_t *added);
+
 #endif
