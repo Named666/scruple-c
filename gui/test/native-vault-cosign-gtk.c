@@ -155,6 +155,31 @@ int main(int argc, char **argv)
     CHECK(gtk_widget_is_sensitive(copy_code) == valid && gtk_widget_is_sensitive(copy_json) == valid);
     GtkWidget *save = find(dialog,"cosign-save-json"), *notice = find(dialog,"cosign-copy-notice");
     CHECK(save && notice && gtk_widget_is_sensitive(save) == valid);
+    GtkWidget *final = find(dialog,"cosign-finalize"), *final_copy = find(dialog,"cosign-copy-final");
+    CHECK(final && final_copy && !gtk_widget_is_sensitive(final_copy));
+    const char *wire = g_getenv("SCRUPLE_TEST_COSIGN_FINAL_HEX");
+    if (wire) {
+        CHECK(valid && gtk_widget_is_sensitive(final));
+        GtkClipboard *board = gtk_widget_get_clipboard(dialog,GDK_SELECTION_CLIPBOARD);
+        gtk_clipboard_set_text(board,"final clipboard untouched",-1);
+        gtk_button_clicked(GTK_BUTTON(final));
+        CHECK(!gtk_widget_is_sensitive(final_copy) && wait_review(review));
+        CHECK(gtk_widget_is_sensitive(final_copy));
+        CHECK(strstr(gtk_label_get_text(GTK_LABEL(notice)),"Finalized private devnet transaction. Nothing broadcast."));
+        gchar *value = gtk_clipboard_wait_for_text(board);
+        CHECK(value && !strcmp(value,"final clipboard untouched"));
+        g_free(value);
+        gtk_button_clicked(GTK_BUTTON(final_copy));
+        value = gtk_clipboard_wait_for_text(board);
+        CHECK(value && !strcmp(value,wire));
+        g_free(value);
+        gtk_text_buffer_set_text(buffer,"",0);
+        CHECK(!gtk_widget_is_sensitive(final) && !gtk_widget_is_sensitive(final_copy));
+        gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_CLOSE);
+        gtk_widget_destroy(window);
+        return 0;
+    }
+    CHECK(!gtk_widget_is_sensitive(final));
     const char *save_path = g_getenv("SCRUPLE_TEST_COSIGN_SAVE_FILE");
     if (save_path) {
         CHECK(valid);

@@ -18,19 +18,21 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None):
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
             env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT", "SCRUPLE_TEST_COSIGN_JSON",
-                "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_SAVE_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
+                "SCRUPLE_TEST_COSIGN_FINAL_HEX", "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_SAVE_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
                 "SCRUPLE_TEST_COSIGN_MERGE", "SCRUPLE_TEST_COSIGN_MERGED_CODE", "SCRUPLE_TEST_COSIGN_WRONG_CODE")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None, save=None):
+            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None, save=None, finalize=None):
                 call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env.copy()
                 if json_review:
                     call_env["SCRUPLE_TEST_COSIGN_JSON"] = "1"
                 if file_review:
                     call_env["SCRUPLE_TEST_COSIGN_FILE"] = "1"
+                if finalize is not None:
+                    call_env["SCRUPLE_TEST_COSIGN_FINAL_HEX"] = finalize
                 if save is not None:
                     call_env["SCRUPLE_TEST_COSIGN_SAVE_FILE"] = str(save)
                 if copies is not None:
@@ -150,6 +152,8 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None):
             snapshot = info()
             assert call(probe, endpoint, cookie, return_code) == (
                 f"ok {snapshot['height']} {snapshot['tip_hash']} {return_summary}")
+            complete, wire = call(oracle,"live-return-complete",data=json.dumps(vault_reward)).splitlines()
+            assert complete != approved_code and bytes.fromhex(wire)
             if gtk:
                 wrong_code, _ = call(oracle, "live", data=json.dumps(dict(vault_reward, variant="exact"))).splitlines()
                 assert wrong_code != return_code
@@ -176,6 +180,8 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None):
                 for response in (approved_code, approved_json):
                     call(gtk, endpoint, cookie, return_code, "0 of 2 approvals", "Checked private devnet tip:",
                          merge=(response, approved_code, wrong_code))
+                call(gtk, endpoint, cookie, complete, "2 of 2 approvals", "Checked private devnet tip:", finalize=wire)
+                print("Rendered finalization matched Rust signed bytes exactly; incomplete or edited requests could not export and nothing broadcast.")
                 after = info()
                 assert (after["tip_hash"], after["mempool_len"]) == (snapshot["tip_hash"], snapshot["mempool_len"])
                 print("Rendered merge added exactly one Rust approval from code and JSON, rejected changed spend, and left the node unchanged.")
