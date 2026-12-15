@@ -11,7 +11,9 @@ typedef enum {
 
 /* Explicitly start a Linux video device. No camera is opened by discovery,
  * no filesystem output, and no display or network action. */
-ScrupleCamera *scruple_camera_open(unsigned index);
+typedef int (*ScrupleCameraJpeg)(const uint8_t *, size_t, size_t width, size_t height,
+    uint8_t *out, size_t out_size);
+ScrupleCamera *scruple_camera_open(unsigned index, ScrupleCameraJpeg);
 void scruple_camera_close(ScrupleCamera *);
 
 /* Single nonblocking attempt. Returned luma is owned by the camera until

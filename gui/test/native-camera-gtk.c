@@ -20,10 +20,10 @@ int __wrap_lstat(const char *path, struct stat *st)
     st->st_mode = S_IFCHR;
     return 0;
 }
-ScrupleCamera *scruple_camera_open(unsigned index)
+ScrupleCamera *scruple_camera_open(unsigned index, ScrupleCameraJpeg jpeg)
 {
     static int fake;
-    assert(index == 3);
+    assert(index == 3 && jpeg);
     g_atomic_int_inc(&opened);
     return (void *)&fake;
 }

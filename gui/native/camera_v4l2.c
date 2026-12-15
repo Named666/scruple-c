@@ -23,6 +23,8 @@ struct ScrupleCamera {
     uint8_t *gray;
     size_t width, height, stride;
     ScrupleCameraPixels format;
+    ScrupleCameraJpeg jpeg;
+    int mjpeg;
 };
 
 static int camera_ioctl(int fd, unsigned long command, void *arg)
@@ -49,10 +51,12 @@ void scruple_camera_close(ScrupleCamera *c)
 static int choose_format(ScrupleCamera *c)
 {
     static const struct { uint32_t code, w, h; } choices[] = {
-        {V4L2_PIX_FMT_YUYV, 1280, 720}, {V4L2_PIX_FMT_YUYV, 640, 480},
-        {V4L2_PIX_FMT_GREY, 1280, 720}, {V4L2_PIX_FMT_GREY, 640, 480}
+        {V4L2_PIX_FMT_MJPEG, 1920, 1080}, {V4L2_PIX_FMT_MJPEG, 1280, 720},
+        {V4L2_PIX_FMT_YUYV, 1280, 720}, {V4L2_PIX_FMT_MJPEG, 640, 480},
+        {V4L2_PIX_FMT_YUYV, 640, 480}, {V4L2_PIX_FMT_GREY, 640, 360}
     };
     for (size_t i = 0; i < sizeof choices / sizeof *choices; ++i) {
+        if (!c->jpeg && choices[i].code == V4L2_PIX_FMT_MJPEG) continue;
         struct v4l2_format fmt = {0};
         fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         fmt.fmt.pix.width = choices[i].w;
@@ -64,6 +68,12 @@ static int choose_format(ScrupleCamera *c)
         const size_t w = p->width, h = p->height;
         if (w < 21 || h < 21 || w > 1920 || h > 1920 || w * h > 1920u * 1080u)
             continue;
+        if (p->pixelformat == V4L2_PIX_FMT_MJPEG && c->jpeg) {
+            c->width = w;
+            c->height = h;
+            c->mjpeg = 1;
+            return 1;
+        }
         size_t row = w;
         if (p->pixelformat == V4L2_PIX_FMT_YUYV && !(w % 2)) {
             c->format = SCRUPLE_CAMERA_YUYV422;
@@ -91,13 +101,14 @@ static struct v4l2_buffer camera_buffer(unsigned index)
     return b;
 }
 
-ScrupleCamera *scruple_camera_open(unsigned index)
+ScrupleCamera *scruple_camera_open(unsigned index, ScrupleCameraJpeg jpeg)
 {
     char path[32];
     if (index > 255) { errno = EINVAL; return NULL; }
     (void)snprintf(path, sizeof path, "/dev/video%u", index);
     ScrupleCamera *c = calloc(1, sizeof *c);
     if (!c) return NULL;
+    c->jpeg = jpeg;
     c->fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (c->fd < 0) goto fail;
     struct stat st;
@@ -121,7 +132,7 @@ ScrupleCamera *scruple_camera_open(unsigned index)
     for (unsigned i = 0; i < req.count; ++i) {
         struct v4l2_buffer b = camera_buffer(i);
         if (camera_ioctl(c->fd, VIDIOC_QUERYBUF, &b) < 0) goto fail;
-        if (b.index != i || b.length < c->stride * c->height ||
+        if (b.index != i || !b.length || (!c->mjpeg && b.length < c->stride * c->height) ||
             b.length > MAX_MAPPED_BUFFER) { errno = EIO; goto fail; }
         void *address = mmap(NULL, b.length, PROT_READ | PROT_WRITE, MAP_SHARED, c->fd, b.m.offset);
         if (address == MAP_FAILED) goto fail;
@@ -153,8 +164,11 @@ ScrupleCameraRead scruple_camera_read(ScrupleCamera *c, const uint8_t **luma,
     if (b.index >= c->count) return SCRUPLE_CAMERA_FAILED;
     const int valid = !(b.flags & V4L2_BUF_FLAG_ERROR) &&
         b.bytesused <= c->buffers[b.index].length &&
-        scruple_camera_luma(c->format, c->buffers[b.index].address, b.bytesused,
-            c->width, c->height, c->stride, c->gray, c->width * c->height);
+        (c->mjpeg
+         ? c->jpeg(c->buffers[b.index].address, b.bytesused, c->width, c->height,
+                   c->gray, c->width * c->height)
+         : scruple_camera_luma(c->format, c->buffers[b.index].address, b.bytesused,
+             c->width, c->height, c->stride, c->gray, c->width * c->height));
     b = camera_buffer(b.index);
     if (camera_ioctl(c->fd, VIDIOC_QBUF, &b) < 0) return SCRUPLE_CAMERA_FAILED;
     if (!valid) return SCRUPLE_CAMERA_AGAIN;

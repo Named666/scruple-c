@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "camera_scan_gtk.h"
 #include "camera_v4l2.h"
+#include "camera_jpeg.h"
 #include "cosign_scan.h"
 
 #include <errno.h>
@@ -49,7 +50,7 @@ static gpointer scan_worker(gpointer data)
     ScrupleCamera *camera = NULL;
     if (!scanner) error = "The optional ZBar decoder is unavailable. Paste the code instead.";
     else if (!g_atomic_int_get(&s->stop)) {
-        camera = scruple_camera_open(s->index);
+        camera = scruple_camera_open(s->index, scruple_camera_jpeg_gray);
         if (!camera) error = "Cannot open this camera in a supported format. Paste the code or choose another camera.";
     }
     while (camera && !g_atomic_int_get(&s->stop)) {
