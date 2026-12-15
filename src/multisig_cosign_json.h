@@ -12,4 +12,11 @@ enum { XSL_COSIGN_JSON_MAX = 4 * 1024 * 1024 };
  * output on success. Output and length remain unchanged on error. */
 int xsl_cosign_json_encode(const XslCosignRequest *, char **, size_t *);
 
+/* Validate Rust v0.0.7 PartialTx JSON and transcode to canonical xslms1:p.
+ * JSON has no network; caller selects it explicitly. Malformed signature
+ * hex is omitted only after structural validation, as in Rust's QR encoder.
+ * The caller frees the NUL-terminated result; outputs are unchanged on error.
+ * No verification, wallet access, signing or submission. */
+int xsl_cosign_json_to_code(const char *, size_t, XslNetwork, char **, size_t *);
+
 #endif

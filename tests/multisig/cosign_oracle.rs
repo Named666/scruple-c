@@ -174,6 +174,16 @@ fn main() {
         println!("{}", CosignRequestPayload::new(Network::Devnet,q).unwrap().encode().unwrap());
         return;
     }
+    if mode == "import-json" {
+        for line in io::stdin().lock().lines() {
+            let line = line.unwrap();
+            let result = serde_json::from_str::<PartialTx>(line.trim()).ok()
+                .and_then(|tx| CosignRequestPayload::new(Network::Devnet,tx).ok())
+                .and_then(|req| req.encode().ok());
+            println!("{}", result.as_deref().unwrap_or("invalid"));
+        }
+        return;
+    }
     if mode == "export-json" {
         for line in io::stdin().lock().lines() {
             let line = line.unwrap();

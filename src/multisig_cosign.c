@@ -1,4 +1,4 @@
-#include "multisig_cosign.h"
+#include "multisig_cosign_internal.h"
 #include "multisig_qr_internal.h"
 #include "base64url.h"
 #include "block.h"
@@ -75,7 +75,7 @@ static int valid_descriptors(const XslCosignRequest *q, XslHash *hashes)
     return 1;
 }
 
-int xsl_cosign_measure(const XslCosignRequest *q, XslCosignMeasure *out)
+int xsl_cosign_measure_slots(const XslCosignRequest *q, XslCosignMeasure *out, size_t *slot_cap)
 {
     if (!q || !out || !network_ok(q->network) || !q->inputs || !q->outputs ||
         !q->input_count || q->input_count > XSL_MAX_TX_IO ||
@@ -125,7 +125,13 @@ int xsl_cosign_measure(const XslCosignRequest *q, XslCosignMeasure *out)
                 !memcmp(q->signatures[i].key,q->signatures[j].key,XSL_SQISIGN_KEY_BYTES)) return 0;
     r.fee = r.input_total - r.output_total;
     *out = r;
+    if (slot_cap) *slot_cap = slots < XSL_COSIGN_SIGNATURES ? slots : XSL_COSIGN_SIGNATURES;
     return 1;
+}
+
+int xsl_cosign_measure(const XslCosignRequest *q, XslCosignMeasure *out)
+{
+    return xsl_cosign_measure_slots(q,out,NULL);
 }
 
 static int number(XslMsQrReader *r, uint64_t max, uint64_t *out)
