@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "vault_cosign_gtk.h"
+#include "camera_scan_gtk.h"
 #include "address.h"
 #include "cosign_fee.h"
 #include "multisig_chunks.h"
@@ -644,6 +645,31 @@ static char *request_code(Dialog *ui, GtkTextBuffer *buffer, char *code)
     return joined;
 }
 
+static gboolean scanned_request(const char *raw, void *context)
+{
+    Dialog *ui = context;
+    if (ui->destroyed || ui->cancel) return TRUE;
+    if (g_ascii_strncasecmp(raw, "xslms1:p:", 9) && g_ascii_strncasecmp(raw, "xslms1:c:", 9))
+        return FALSE;
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input));
+    char *code = request_code(ui, buffer, g_strdup(raw));
+    if (!code) { invalidate_copy(ui); return FALSE; }
+    if (g_ascii_strncasecmp(code, "xslms1:p:", 9)) { g_free(code); return FALSE; }
+    gtk_text_buffer_set_text(buffer, code, -1);
+    gtk_label_set_text(GTK_LABEL(ui->summary), "Scanned cosign request. Choose Review request to check it.");
+    g_free(code);
+    return TRUE;
+}
+
+static void scan_request(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (ui->cancel || ui->destroyed || ui->submitting || ui->saving) return;
+    GtkWidget *parent = g_object_ref(ui->dialog);
+    scruple_gui_camera_scan(GTK_WINDOW(parent), scanned_request, ui);
+    g_object_unref(parent);
+}
+
 static void launch_read(Dialog *ui, ReadRequest *r, const char *notice)
 {
     invalidate_copy(ui);
@@ -1192,6 +1218,11 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->reset,"clicked",G_CALLBACK(reset_frames),ui);
     gtk_box_pack_start(GTK_BOX(actions),ui->reset,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),actions,FALSE,FALSE,0);
+
+    GtkWidget *camera = gtk_button_new_with_label("Scan request with camera…");
+    gtk_widget_set_name(camera, "cosign-scan-camera");
+    g_signal_connect(camera, "clicked", G_CALLBACK(scan_request), ui);
+    gtk_box_pack_start(GTK_BOX(box), camera, FALSE, FALSE, 0);
 
     GtkWidget *copies = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     ui->copy_code = gtk_button_new_with_label("Copy reviewed code");

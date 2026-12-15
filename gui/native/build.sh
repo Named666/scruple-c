@@ -92,8 +92,17 @@ if [ "${SCRUPLE_GUI_WALLET:-0}" = 1 ]; then
             -Isrc -Ivendor/blake3 -Ivendor/utf8proc -Igui/vendor-src/qrcode -I"$SQISIGN_INCLUDE_DIR" -c "$unit" -o "$obj"
         set -- "$@" "$obj"
     done
+    for unit in gui/native/camera_scan_gtk.c gui/native/camera_v4l2.c gui/native/camera_luma.c gui/native/cosign_scan.c; do
+        obj="$stage/wallet-$(basename "$unit" .c).o"
+        "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror \
+            $(pkg-config --cflags-only-I gtk+-3.0 | sed 's/-I/-isystem /g') \
+            $(pkg-config --cflags-only-other gtk+-3.0) -c "$unit" -o "$obj"
+    done
+    "${AR:-ar}" rcs "$stage/wallet-camera.a" "$stage/wallet-camera_scan_gtk.o" \
+        "$stage/wallet-camera_v4l2.o" "$stage/wallet-camera_luma.o" "$stage/wallet-cosign_scan.o"
+    set -- "$@" "$stage/wallet-camera.a"
     # rpc_json is already part of the native host and supplies the document parser.
-    set -- "$@" build/libscruple.a "$SQISIGN_LIBRARY" -lcrypto -lm
+    set -- "$@" build/libscruple.a "$SQISIGN_LIBRARY" -lcrypto -lm -ldl
     if [ "${WALLET_LIBARGON2:-0}" = 1 ]; then set -- "$@" -largon2; fi
     if [ "${SCRUPLE_GUI_SMOKE_BUILD:-0}" = 1 ]; then
         "$cc" -std=c99 -pedantic -O2 -Wall -Wextra -Werror -Isrc -Igui/native \
