@@ -271,10 +271,84 @@ done:
     return result;
 }
 
-XslWalletVaultPageStatus xsl_wallet_cosign_vault_match_leased(const char *path,
+/* Negative values distinguish no matching primary from not checking HD. */
+enum { HD_PRIMARY_NONE = -1, HD_PRIMARY_UNCHECKED = -2 };
+
+static XslWalletVaultPageStatus hd_primary(const XslWalletDocument *doc, const XslSavedVaultOwnerSlot *slot,
+    int (*cancelled)(void *), void *context, int *position)
+{
+    *position = HD_PRIMARY_UNCHECKED;
+    if (!doc->encrypted || slot->active_count < 2) return XSL_VAULT_PAGE_OK;
+    static const char *const names[] = {"master_seed_hex"};
+    XslJsonView seed;
+    if (!xsl_json_fields(doc->payload, names, &seed, 1)) return XSL_VAULT_PAGE_INVALID;
+    if (!seed.start || xsl_json_null(seed)) return XSL_VAULT_PAGE_OK;
+    *position = HD_PRIMARY_NONE;
+    for (unsigned i = 0; i < slot->descriptor.key_count; ++i) {
+        int matches;
+        XslWalletMultisigPoolStatus r = xsl_wallet_multisig_key_matches_document(doc,
+            slot->account, 0, slot->primary[i], cancelled, context, &matches);
+        if (r == XSL_WALLET_MS_POOL_CANCELLED) return XSL_VAULT_PAGE_CANCELLED;
+        if (r != XSL_WALLET_MS_POOL_OK) return XSL_VAULT_PAGE_INVALID;
+        if (matches) { *position = (int)i; break; }
+    }
+    return XSL_VAULT_PAGE_OK;
+}
+
+static XslWalletVaultPageStatus hd_for_slot(const XslWalletDocument *doc,
+    const XslSavedVaultOwnerSlot *slot, const XslCosignApproval *owner, int primary,
+    int (*cancelled)(void *), void *context, XslWalletHdOwnerApproval *out)
+{
+    XslWalletHdOwnerApproval result = {.index = slot->index, .hd_checked = primary >= HD_PRIMARY_NONE};
+    if (primary >= 0) {
+        int matches = 1;
+        if (slot->index) {
+            XslWalletMultisigPoolStatus r = xsl_wallet_multisig_key_matches_document(doc,
+                slot->account, slot->index, slot->at_slot[primary], cancelled, context, &matches);
+            if (r == XSL_WALLET_MS_POOL_CANCELLED) return XSL_VAULT_PAGE_CANCELLED;
+            if (r != XSL_WALLET_MS_POOL_OK) return XSL_VAULT_PAGE_INVALID;
+        }
+        if (matches) {
+            unsigned j = 0, count = slot->descriptor.key_count;
+            while (j < count && memcmp(slot->at_slot[primary], slot->descriptor.keys[j], XSL_SQISIGN_KEY_BYTES)) ++j;
+            if (j == count) return XSL_VAULT_PAGE_INVALID;
+            result.local_mask = (uint16_t)(1u << j);
+        }
+    }
+    result.approved_local_mask = owner->valid_key_mask & result.local_mask;
+    *out = result;
+    return XSL_VAULT_PAGE_OK;
+}
+
+typedef struct {
+    const XslWalletDocument *doc;
+    const XslCosignApproval *approvals;
+    XslWalletHdOwnerApproval *output;
+    int (*cancelled)(void *);
+    void *context;
+    unsigned count;
+    int primary, stopped;
+} HdReview;
+
+static void visit_hd(void *opaque, size_t i, const XslSavedVaultOwnerSlot *slot)
+{
+    HdReview *work = opaque;
+    if (work->stopped || work->count >= XSL_HD_OWNER_REVIEW_LIMIT) return;
+    if (work->count++ == 0) {
+        XslWalletVaultPageStatus r = hd_primary(work->doc, slot, work->cancelled, work->context, &work->primary);
+        if (r == XSL_VAULT_PAGE_CANCELLED) { work->stopped = 1; return; }
+        if (r != XSL_VAULT_PAGE_OK) work->primary = HD_PRIMARY_UNCHECKED;
+    }
+    /* Optional HD errors leave this row unchecked, not the fee/return classification. */
+    if (hd_for_slot(work->doc, slot, &work->approvals[i], work->primary, work->cancelled,
+        work->context, &work->output[i]) == XSL_VAULT_PAGE_CANCELLED) work->stopped = 1;
+}
+
+static XslWalletVaultPageStatus review_leased(const char *path,
     XslWalletPassphrase passphrase, void *password_context, const XslWalletLock *lease,
     const XslHash id, const struct stat *expected, const XslCosignInspection *review,
-    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *out)
+    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *out,
+    XslWalletHdOwnerApproval *hd)
 {
     if (!path || !id || !expected || !review || !out) return XSL_VAULT_PAGE_INVALID;
     if (!xsl_wallet_lock_matches(lease,path)) return XSL_VAULT_PAGE_LOST_LEASE;
@@ -290,9 +364,12 @@ XslWalletVaultPageStatus xsl_wallet_cosign_vault_match_leased(const char *path,
     result = selected_vault(doc.payload,hex,cancelled,context,&saved);
     if (result != XSL_VAULT_PAGE_OK) goto done;
     XslSavedVaultOutputMatch checked;
-    XslSavedVaultMatchStatus match = xsl_multisig_saved_vault_match_outputs(saved,XSL_DEVNET,
+    HdReview work = {.doc = &doc, .approvals = review->transaction.approvals, .output = hd,
+        .cancelled = cancelled, .context = context};
+    XslSavedVaultMatchStatus match = xsl_multisig_saved_vault_review(saved,XSL_DEVNET,
         review->transaction.approvals,review->transaction.authorizations,review->outputs,review->output_count,
-        cancelled,context,&checked);
+        cancelled,context,hd ? visit_hd : NULL,&work,&checked);
+    if (work.stopped) { result = XSL_VAULT_PAGE_CANCELLED; goto done; }
     if (match != XSL_VAULT_MATCH_OK) {
         result = match == XSL_VAULT_MATCH_CANCELLED ? XSL_VAULT_PAGE_CANCELLED :
                  match == XSL_VAULT_MATCH_UNRELATED ? XSL_VAULT_PAGE_UNRELATED : XSL_VAULT_PAGE_INVALID;
@@ -308,41 +385,26 @@ done:
     return result;
 }
 
-static XslWalletVaultPageStatus local_hd(const XslWalletDocument *doc,
-    const XslSavedVaultOwnerSlot *slot, const XslCosignApproval *owner,
-    int (*cancelled)(void *), void *context, XslWalletHdOwnerApproval *out)
+XslWalletVaultPageStatus xsl_wallet_cosign_vault_match_leased(const char *path,
+    XslWalletPassphrase passphrase, void *password_context, const XslWalletLock *lease,
+    const XslHash id, const struct stat *expected, const XslCosignInspection *review,
+    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *out)
 {
-    *out = (XslWalletHdOwnerApproval){.index = slot->index};
-    if (!doc->encrypted || slot->active_count < 2) return XSL_VAULT_PAGE_OK;
-    static const char *const names[] = {"master_seed_hex"};
-    XslJsonView seed;
-    if (!xsl_json_fields(doc->payload, names, &seed, 1)) return XSL_VAULT_PAGE_INVALID;
-    if (!seed.start || xsl_json_null(seed)) return XSL_VAULT_PAGE_OK;
-    const unsigned count = slot->descriptor.key_count;
-    for (unsigned cosigner = 0; cosigner < count; ++cosigner) {
-        int matches;
-        XslWalletMultisigPoolStatus result = xsl_wallet_multisig_key_matches_document(doc,
-            slot->account, 0, slot->primary[cosigner], cancelled, context, &matches);
-        if (result == XSL_WALLET_MS_POOL_CANCELLED) return XSL_VAULT_PAGE_CANCELLED;
-        if (result != XSL_WALLET_MS_POOL_OK) return XSL_VAULT_PAGE_INVALID;
-        if (!matches) continue;
-        if (slot->index) {
-            result = xsl_wallet_multisig_key_matches_document(doc, slot->account, slot->index,
-                slot->at_slot[cosigner], cancelled, context, &matches);
-            if (result == XSL_WALLET_MS_POOL_CANCELLED) return XSL_VAULT_PAGE_CANCELLED;
-            if (result != XSL_WALLET_MS_POOL_OK) return XSL_VAULT_PAGE_INVALID;
-        }
-        if (matches) {
-            unsigned j = 0;
-            while (j < count && memcmp(slot->at_slot[cosigner], slot->descriptor.keys[j], XSL_SQISIGN_KEY_BYTES)) ++j;
-            if (j == count) return XSL_VAULT_PAGE_INVALID;
-            out->local_mask = (uint16_t)(1u << j);
-        }
-        break; /* primary keys are unique */
-    }
-    out->approved_local_mask = owner->valid_key_mask & out->local_mask;
-    out->hd_checked = 1;
-    return XSL_VAULT_PAGE_OK;
+    return review_leased(path, passphrase, password_context, lease, id, expected, review,
+        cancelled, context, out, NULL);
+}
+
+XslWalletVaultPageStatus xsl_wallet_cosign_vault_review_leased(const char *path,
+    XslWalletPassphrase passphrase, void *password_context, const XslWalletLock *lease,
+    const XslHash id, const struct stat *expected, const XslCosignInspection *review,
+    int (*cancelled)(void *), void *context, XslWalletSavedVaultReview *out)
+{
+    if (!out) return XSL_VAULT_PAGE_INVALID;
+    XslWalletSavedVaultReview checked = {0};
+    XslWalletVaultPageStatus r = review_leased(path, passphrase, password_context, lease,
+        id, expected, review, cancelled, context, &checked.outputs, checked.owners);
+    if (r == XSL_VAULT_PAGE_OK) *out = checked;
+    return r;
 }
 
 XslWalletVaultPageStatus xsl_wallet_cosign_hd_owner_leased(const char *path,
@@ -374,7 +436,10 @@ XslWalletVaultPageStatus xsl_wallet_cosign_hd_owner_leased(const char *path,
         goto done;
     }
     XslWalletHdOwnerApproval checked;
-    result = local_hd(&doc, &slot, owner, cancelled, context, &checked);
+    int primary;
+    result = hd_primary(&doc, &slot, cancelled, context, &primary);
+    if (result != XSL_VAULT_PAGE_OK) goto done;
+    result = hd_for_slot(&doc, &slot, owner, primary, cancelled, context, &checked);
     if (result != XSL_VAULT_PAGE_OK) goto done;
     if (cancelled && cancelled(context)) { result = XSL_VAULT_PAGE_CANCELLED; goto done; }
     result = check_current(path, lease, &doc.identity);

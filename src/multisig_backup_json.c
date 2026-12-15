@@ -332,9 +332,32 @@ int xsl_multisig_saved_vault_receive(XslJsonView vault, XslNetwork network,
     return ok;
 }
 
-XslSavedVaultMatchStatus xsl_multisig_saved_vault_match_outputs(XslJsonView saved, XslNetwork network,
+static void copy_owner_slot(const DecodedVault *d, const XslMultisigDescriptor *desc,
+    uint32_t index, XslSavedVaultOwnerSlot *out)
+{
+    *out = (XslSavedVaultOwnerSlot){.account = d->vault.account, .index = index,
+        .active_count = d->pools[0].active_count, .descriptor = *desc};
+    for (size_t j = 0; j < d->vault.count; ++j) {
+        memcpy(out->primary[j], d->pools[j].active, XSL_SQISIGN_KEY_BYTES);
+        memcpy(out->at_slot[j], d->pools[j].active + (size_t)index * XSL_SQISIGN_KEY_BYTES,
+            XSL_SQISIGN_KEY_BYTES);
+    }
+}
+
+static int owner_shape(const XslCosignApproval *owner, const XslMultisigDescriptor *desc)
+{
+    if (owner->threshold != desc->threshold || owner->key_count != desc->key_count ||
+        owner->valid_key_mask >> desc->key_count) return 0;
+    unsigned verified = 0;
+    for (unsigned bit = 0; bit < desc->key_count; ++bit)
+        verified += (owner->valid_key_mask >> bit) & 1u;
+    return verified == owner->valid;
+}
+
+XslSavedVaultMatchStatus xsl_multisig_saved_vault_review(XslJsonView saved, XslNetwork network,
     const XslCosignApproval *owners, size_t owner_count, const XslOutput *outputs, size_t output_count,
-    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *out)
+    int (*cancelled)(void *), void *context, XslSavedVaultVisitOwner visit, void *visit_context,
+    XslSavedVaultOutputMatch *out)
 {
     if (!owners || !owner_count || owner_count > XSL_MAX_TX_IO || !outputs ||
         !output_count || output_count > XSL_COSIGN_OUTPUTS || !out) return XSL_VAULT_MATCH_INVALID;
@@ -355,16 +378,24 @@ XslSavedVaultMatchStatus xsl_multisig_saved_vault_match_outputs(XslJsonView save
             !xsl_address_hash_multisig(desc.threshold,desc.key_count,(const uint8_t *)desc.keys,hash))
             goto done;
         int match = 0;
-        if (!input_match)
+        size_t owner_index = owner_count;
+        if (visit || !input_match)
             for (size_t i = 0; i < owner_count; ++i)
                 if (owners[i].version == 2 && !memcmp(owners[i].address,hash,sizeof hash)) {
                     input_match = match = 1;
+                    owner_index = i;
                     break;
                 }
         for (size_t i = 0; i < output_count; ++i)
             if (outputs[i].version == 2 && !memcmp(outputs[i].address,hash,sizeof hash))
                 result.returns_to_vault[i] = match = 1;
         if (match && !selected_curves(&d.vault,index)) goto done;
+        if (visit && owner_index < owner_count) {
+            if (!owner_shape(&owners[owner_index], &desc)) goto done;
+            XslSavedVaultOwnerSlot slot;
+            copy_owner_slot(&d, &desc, index, &slot);
+            visit(visit_context, owner_index, &slot);
+        }
     }
     if (cancelled && cancelled(context)) { status = XSL_VAULT_MATCH_CANCELLED; goto done; }
     if (!input_match) { status = XSL_VAULT_MATCH_UNRELATED; goto done; }
@@ -383,6 +414,14 @@ done:
     return status;
 }
 
+XslSavedVaultMatchStatus xsl_multisig_saved_vault_match_outputs(XslJsonView saved, XslNetwork network,
+    const XslCosignApproval *owners, size_t owner_count, const XslOutput *outputs, size_t output_count,
+    int (*cancelled)(void *), void *context, XslSavedVaultOutputMatch *out)
+{
+    return xsl_multisig_saved_vault_review(saved, network, owners, owner_count, outputs, output_count,
+        cancelled, context, NULL, NULL, out);
+}
+
 XslSavedVaultMatchStatus xsl_multisig_saved_vault_owner_slot(XslJsonView saved, XslNetwork network,
     const XslCosignApproval *owner, int (*cancelled)(void *), void *context,
     XslSavedVaultOwnerSlot *out)
@@ -397,28 +436,17 @@ XslSavedVaultMatchStatus xsl_multisig_saved_vault_owner_slot(XslJsonView saved, 
     XslHash validated;
     if (decoded != XSL_BACKUP_OK || !xsl_multisig_pool_checksum(network, &d.vault, d.id, validated))
         goto done;
-    XslSavedVaultOwnerSlot found = {.account = d.vault.account, .active_count = d.pools[0].active_count};
-    for (uint32_t i = 0; i < found.active_count; ++i) {
+    for (uint32_t i = 0; i < d.pools[0].active_count; ++i) {
         if (cancelled && cancelled(context)) { status = XSL_VAULT_MATCH_CANCELLED; goto done; }
         XslHash hash;
-        XslMultisigDescriptor *desc = &found.descriptor;
-        if (!xsl_multisig_pool_descriptor(&d.vault, i, desc) ||
-            !xsl_address_hash_multisig(desc->threshold, desc->key_count, (const uint8_t *)desc->keys, hash))
+        XslMultisigDescriptor desc;
+        if (!xsl_multisig_pool_descriptor(&d.vault, i, &desc) ||
+            !xsl_address_hash_multisig(desc.threshold, desc.key_count, (const uint8_t *)desc.keys, hash))
             goto done;
         if (memcmp(owner->address, hash, sizeof hash)) continue;
-        if (owner->threshold != desc->threshold || owner->key_count != desc->key_count ||
-            owner->valid_key_mask >> desc->key_count || !selected_curves(&d.vault, i)) goto done;
-        unsigned verified = 0;
-        for (unsigned bit = 0; bit < desc->key_count; ++bit)
-            verified += (owner->valid_key_mask >> bit) & 1u;
-        if (verified != owner->valid) goto done;
+        if (!owner_shape(owner, &desc) || !selected_curves(&d.vault, i)) goto done;
         if (cancelled && cancelled(context)) { status = XSL_VAULT_MATCH_CANCELLED; goto done; }
-        found.index = i;
-        for (size_t j = 0; j < d.vault.count; ++j) {
-            memcpy(found.primary[j], d.pools[j].active, XSL_SQISIGN_KEY_BYTES);
-            memcpy(found.at_slot[j], d.pools[j].active + (size_t)i * XSL_SQISIGN_KEY_BYTES, XSL_SQISIGN_KEY_BYTES);
-        }
-        *out = found;
+        copy_owner_slot(&d, &desc, i, out);
         status = XSL_VAULT_MATCH_OK;
         goto done;
     }

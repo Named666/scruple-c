@@ -58,6 +58,30 @@ static int hd_owner(char **argv)
         CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_OK &&
               result.local_mask == mask && !result.approved_local_mask);
     }
+    review.transaction.authorizations = 3;
+    review.transaction.approvals[1] = *owner;
+    review.transaction.approvals[1].valid = 0;
+    review.transaction.approvals[1].valid_key_mask = 0;
+    memcpy(review.transaction.approvals[1].address, id, XSL_HASH_SIZE);
+    review.transaction.approvals[2].version = 1;
+    memcpy(review.transaction.approvals[2].address, id, XSL_HASH_SIZE);
+    review.output_count = 2;
+    review.transaction.amounts.output_total = 9000;
+    review.outputs[0] = (XslOutput){.version = 2, .amount = 7000};
+    memcpy(review.outputs[0].address, id, XSL_HASH_SIZE);
+    review.outputs[1] = (XslOutput){.version = 1, .amount = 2000, .address = {77}};
+    XslWalletSavedVaultReview batch = {.outputs={.vault_total=77}};
+    CHECK(xsl_wallet_cosign_vault_review_leased(path, hd_pass, NULL, &lease, id, &page.revision,
+        &review, cancelled, &stale, &batch) == XSL_VAULT_PAGE_CANCELLED && batch.outputs.vault_total == 77);
+    CHECK(xsl_wallet_cosign_vault_review_leased(path, hd_pass, NULL, &lease, id, &page.revision,
+        &review, NULL, NULL, &batch) == XSL_VAULT_PAGE_OK);
+    CHECK(batch.outputs.vault_total == 7000 && batch.outputs.external_total == 2000 &&
+          batch.outputs.returns_to_vault[0] && !batch.outputs.returns_to_vault[1]);
+    CHECK(batch.owners[0].hd_checked && batch.owners[0].index == 2 && batch.owners[0].local_mask == mask &&
+          !batch.owners[0].approved_local_mask);
+    CHECK(batch.owners[1].hd_checked && batch.owners[1].index == 0 && batch.owners[1].local_mask &&
+          !batch.owners[1].approved_local_mask && !batch.owners[2].hd_checked);
+    puts("Single wallet review kept return totals and matched HD owners in original order.");
     xsl_wallet_lock_release(&lease);
     CHECK(RUN(NULL, &page.revision, NULL, NULL) == XSL_VAULT_PAGE_LOST_LEASE);
     #undef RUN
