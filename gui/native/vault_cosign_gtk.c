@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "vault_cosign_gtk.h"
 #include "address.h"
 #include "cosign_fee.h"
@@ -6,7 +7,11 @@
 #include "sqi_verify_ref.h"
 #include "wallet_cosign_inspect.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,7 +26,7 @@ typedef struct {
     ScrupleGuiVaultMatch match;
     void *match_context;
     GDestroyNotify release_context;
-    GtkWidget *dialog, *input, *review, *review_json, *summary, *reset;
+    GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
     GtkWidget *copy_code, *copy_json, *copy_notice;
     GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
@@ -31,7 +36,7 @@ typedef struct {
 } Dialog;
 
 typedef struct {
-    char *code, *endpoint, *cookie, *base;
+    char *code, *endpoint, *cookie, *base, *file;
     int timeout_ms;
     gboolean json;
 } ReadRequest;
@@ -43,6 +48,7 @@ static void release_request(gpointer data)
     g_free(r->endpoint);
     g_free(r->cookie);
     g_free(r->base);
+    g_free(r->file);
     g_free(r);
 }
 
@@ -200,6 +206,38 @@ static const char *message(XslCosignInspectionStatus status)
     }
 }
 
+/* The Rust PartialTx::load limit is 4 MiB. Open only regular local files,
+ * read the original descriptor, and reject changes while reading. */
+static char *read_json_file(const char *path, GCancellable *cancel, size_t *length)
+{
+    int fd = open(path,O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat before, after;
+    char *bytes = NULL, *result = NULL;
+    if (fstat(fd,&before) || !S_ISREG(before.st_mode) ||
+        before.st_size <= 0 || before.st_size > XSL_COSIGN_JSON_MAX) goto done;
+    size_t size = (size_t)before.st_size;
+    bytes = g_malloc(size);
+    for (size_t offset = 0; offset < size;) {
+        if (g_cancellable_is_cancelled(cancel)) goto done;
+        size_t left = size - offset;
+        ssize_t got = read(fd,bytes + offset,left > 65536 ? 65536 : left);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) goto done;
+        offset += (size_t)got;
+    }
+    if (fstat(fd,&after) || before.st_size != after.st_size ||
+        before.st_mtim.tv_sec != after.st_mtim.tv_sec || before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+        before.st_ctim.tv_sec != after.st_ctim.tv_sec || before.st_ctim.tv_nsec != after.st_ctim.tv_nsec ||
+        !g_utf8_validate(bytes,(gssize)size,NULL)) goto done;
+    *length = size;
+    result = g_steal_pointer(&bytes);
+done:
+    g_free(bytes);
+    (void)close(fd);
+    return result;
+}
+
 static void read_request(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
     const Dialog *ui = g_object_get_data(source, "scruple-cosign");
@@ -210,10 +248,17 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
     size_t added = 0;
     ReviewResult *reviewed = g_new0(ReviewResult,1);
     const char *code = r->code;
-    size_t length = strlen(code);
+    size_t length = code ? strlen(code) : 0;
     if (r->json) {
-        if (!xsl_cosign_json_to_code(code,length,XSL_DEVNET,&normalized,&length)) {
-            reviewed->text = g_strdup("Invalid Rust PartialTx JSON for private devnet review.");
+        char *file = r->file ? read_json_file(r->file,cancel,&length) : NULL;
+        if (r->file) code = file;
+        gboolean readable = code != NULL;
+        gboolean valid = readable && xsl_cosign_json_to_code(code,length,XSL_DEVNET,&normalized,&length);
+        g_free(file);
+        if (!valid) {
+            reviewed->text = g_strdup(r->file && !readable ?
+                "Could not read a stable UTF-8 local file within the 4 MiB limit." :
+                "Invalid Rust PartialTx JSON for private devnet review.");
             g_task_return_pointer(task,reviewed,release_result);
             return;
         }
@@ -300,8 +345,14 @@ static void finished(GObject *source, GAsyncResult *result, gpointer unused)
     if (!ui->destroyed) {
         gtk_widget_set_sensitive(ui->review, TRUE);
         gtk_widget_set_sensitive(ui->review_json, TRUE);
+        gtk_widget_set_sensitive(ui->open_json, TRUE);
         gtk_widget_set_sensitive(ui->reset, TRUE);
         gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), TRUE);
+        const ReadRequest *request = g_task_get_task_data(G_TASK(result));
+        if (reviewed && request->file && reviewed->tagged) {
+            GtkTextBuffer *input = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input));
+            gtk_text_buffer_set_text(input,reviewed->tagged,-1);
+        }
         if (reviewed && reviewed->merged) {
             gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input)),reviewed->tagged,-1);
             gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->merge_input)),"",0);
@@ -390,42 +441,48 @@ static char *request_code(Dialog *ui, GtkTextBuffer *buffer, char *code)
     return joined;
 }
 
-static void inspect(GtkButton *button, Dialog *ui)
+static void inspect_input(Dialog *ui, gboolean merge, gboolean json, char *file)
 {
-    const gboolean merge = GTK_WIDGET(button) == ui->merge_code || GTK_WIDGET(button) == ui->merge_json;
-    const gboolean json = GTK_WIDGET(button) == ui->review_json || GTK_WIDGET(button) == ui->merge_json;
-    if (ui->cancel || ui->destroyed || (merge && (!ui->result || !ui->result->tagged))) return;
+    if (ui->cancel || ui->destroyed || (merge && (!ui->result || !ui->result->tagged))) {
+        g_free(file);
+        return;
+    }
     const XslRpcClient rpc = ui->node ?
         (XslRpcClient){ui->node->endpoint, ui->node->cookie, 3000} : ui->selected_rpc;
     if ((ui->node && ui->node->pid <= 0) || !rpc.loopback || !*rpc.loopback ||
         !rpc.cookie_path || !*rpc.cookie_path) {
         gtk_label_set_text(GTK_LABEL(ui->summary), "The managed private devnet is not available.");
+        g_free(file);
         return;
     }
-    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(merge ? ui->merge_input : ui->input));
-    GtkTextIter begin, end;
-    gtk_text_buffer_get_bounds(buffer, &begin, &end);
-    char *code = g_strstrip(gtk_text_buffer_get_text(buffer, &begin, &end, TRUE));
-    if (!*code) {
-        gtk_label_set_text(GTK_LABEL(ui->summary), "Paste a cosign request first.");
-        g_free(code);
-        return;
-    }
-    if (strlen(code) > CODE_CAP) {
-        gtk_label_set_text(GTK_LABEL(ui->summary), "The pasted request exceeds the desktop size limit.");
-        g_free(code);
-        return;
-    }
-    if (merge || json) xsl_msqr_assembler_reset(ui->frames);
-    else code = request_code(ui, buffer, code);
-    if (!code) { invalidate_copy(ui); return; }
+    char *code = NULL;
+    if (!file) {
+        GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(merge ? ui->merge_input : ui->input));
+        GtkTextIter begin, end;
+        gtk_text_buffer_get_bounds(buffer, &begin, &end);
+        code = g_strstrip(gtk_text_buffer_get_text(buffer, &begin, &end, TRUE));
+        if (!*code) {
+            gtk_label_set_text(GTK_LABEL(ui->summary), "Paste a cosign request first.");
+            g_free(code);
+            return;
+        }
+        if (strlen(code) > CODE_CAP) {
+            gtk_label_set_text(GTK_LABEL(ui->summary), "The pasted request exceeds the desktop size limit.");
+            g_free(code);
+            return;
+        }
+        if (merge || json) xsl_msqr_assembler_reset(ui->frames);
+        else code = request_code(ui, buffer, code);
+        if (!code) { invalidate_copy(ui); return; }
+    } else xsl_msqr_assembler_reset(ui->frames);
     ReadRequest *r = g_new0(ReadRequest, 1);
     *r = (ReadRequest){code, g_strdup(rpc.loopback), g_strdup(rpc.cookie_path),
-        merge ? g_strdup(ui->result->tagged) : NULL, rpc.timeout_ms, json};
+        merge ? g_strdup(ui->result->tagged) : NULL, file, rpc.timeout_ms, json};
     invalidate_copy(ui);
     ui->cancel = g_cancellable_new();
     gtk_widget_set_sensitive(ui->review, FALSE);
     gtk_widget_set_sensitive(ui->review_json, FALSE);
+    gtk_widget_set_sensitive(ui->open_json, FALSE);
     gtk_widget_set_sensitive(ui->reset, FALSE);
     gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), FALSE);
     gtk_label_set_text(GTK_LABEL(ui->summary), merge ? "Checking incoming approvals and active-chain inputs…" : "Checking request and active-chain inputs…");
@@ -433,6 +490,33 @@ static void inspect(GtkButton *button, Dialog *ui)
     g_task_set_task_data(task, r, release_request);
     g_task_run_in_thread(task, read_request);
     g_object_unref(task);
+}
+
+static void inspect(GtkButton *button, Dialog *ui)
+{
+    GtkWidget *w = GTK_WIDGET(button);
+    inspect_input(ui,w == ui->merge_code || w == ui->merge_json,
+        w == ui->review_json || w == ui->merge_json,NULL);
+}
+
+static void open_json(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (ui->cancel || ui->destroyed) return;
+    GtkWidget *parent = g_object_ref(ui->dialog);
+    GtkWidget *chooser = gtk_file_chooser_dialog_new("Open Rust PartialTx JSON as private devnet",
+        GTK_WINDOW(parent),GTK_FILE_CHOOSER_ACTION_OPEN,"Cancel",GTK_RESPONSE_CANCEL,
+        "Review as private devnet",GTK_RESPONSE_ACCEPT,NULL);
+    g_object_ref_sink(chooser);
+    gtk_widget_set_name(chooser,"cosign-file-picker");
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(chooser),TRUE);
+    gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(chooser),TRUE);
+    char *path = gtk_dialog_run(GTK_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT ?
+        gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser)) : NULL;
+    gtk_widget_destroy(chooser);
+    g_object_unref(chooser);
+    if (path) inspect_input(ui,FALSE,TRUE,path);
+    g_object_unref(parent);
 }
 
 static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
@@ -490,6 +574,10 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     gtk_widget_set_name(ui->review_json,"cosign-review-json");
     g_signal_connect(ui->review_json,"clicked",G_CALLBACK(inspect),ui);
     gtk_box_pack_start(GTK_BOX(actions),ui->review_json,FALSE,FALSE,0);
+    ui->open_json = gtk_button_new_with_label("Open PartialTx JSON file…");
+    gtk_widget_set_name(ui->open_json,"cosign-open-json");
+    g_signal_connect(ui->open_json,"clicked",G_CALLBACK(open_json),ui);
+    gtk_box_pack_start(GTK_BOX(actions),ui->open_json,FALSE,FALSE,0);
     ui->reset = gtk_button_new_with_mnemonic("_Clear request and frames");
     gtk_widget_set_name(ui->reset,"cosign-clear");
     g_signal_connect(ui->reset,"clicked",G_CALLBACK(reset_frames),ui);

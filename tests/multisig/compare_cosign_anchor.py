@@ -18,17 +18,19 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
         def exercise(port, data):
             alice, bob = data / "alice.json", data / "bob.json"
             env = {k: v for k, v in os.environ.items() if k not in ("SCRUPLE_PASSPHRASE", "SCRUPLE_TEST_SELECTED_VAULT", "SCRUPLE_TEST_COSIGN_JSON",
-                "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
+                "SCRUPLE_TEST_COSIGN_FILE", "SCRUPLE_TEST_COSIGN_COPY_CODE", "SCRUPLE_TEST_COSIGN_COPY_JSON",
                 "SCRUPLE_TEST_COSIGN_MERGE", "SCRUPLE_TEST_COSIGN_MERGED_CODE", "SCRUPLE_TEST_COSIGN_WRONG_CODE")}
             payout, recipient = wallet(rust, alice), wallet(rust, bob)
             cookie = data / ".cookie"
             token = cookie.read_text().strip()
             endpoint = f"127.0.0.1:{port}"
 
-            def call(*args, data=None, selected=None, json_review=False, copies=None, merge=None):
+            def call(*args, data=None, selected=None, json_review=False, file_review=False, copies=None, merge=None):
                 call_env = dict(env, SCRUPLE_TEST_SELECTED_VAULT=selected) if selected else env.copy()
                 if json_review:
                     call_env["SCRUPLE_TEST_COSIGN_JSON"] = "1"
+                if file_review:
+                    call_env["SCRUPLE_TEST_COSIGN_FILE"] = "1"
                 if copies is not None:
                     call_env["SCRUPLE_TEST_COSIGN_COPY_CODE"], call_env["SCRUPLE_TEST_COSIGN_COPY_JSON"] = copies
                 if merge is not None:
@@ -36,7 +38,7 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                      call_env["SCRUPLE_TEST_COSIGN_WRONG_CODE"]) = merge
                 result = subprocess.run(args, input=data, capture_output=True, text=True,
                                         env=call_env, timeout=90)
-                assert result.returncode == 0, f"{Path(args[0]).name} failed ({result.returncode})"
+                assert result.returncode == 0, f"{Path(args[0]).name} failed ({result.returncode}): {result.stderr[-500:]}"
                 return result.stdout.strip()
 
             def cli(*args):
@@ -144,6 +146,19 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None):
                 wrong_code, _ = call(oracle, "live", data=json.dumps(dict(vault_reward, variant="exact"))).splitlines()
                 assert wrong_code != return_code
                 approved_json = call(oracle, "export-json", data=approved_code)
+                valid_path = data / "rust-partial.json"
+                valid_bytes = json.dumps(json.loads(approved_json), indent=2).encode("utf-8")
+                valid_path.write_bytes(valid_bytes)
+                call(gtk, endpoint, cookie, valid_path, "Reviewed as private devnet.", "1 of 2 approvals",
+                     "Checked private devnet tip:", file_review=True, copies=(approved_code, approved_json))
+                malformed = data / "malformed-partial.json"
+                malformed.write_bytes(b"{not valid}")
+                call(gtk, endpoint, cookie, malformed, "Invalid Rust PartialTx JSON", file_review=True)
+                oversize = data / "oversize-partial.json"
+                oversize.write_bytes(valid_bytes.ljust(4 * 1024 * 1024 + 1, b" "))
+                call(gtk, endpoint, cookie, oversize, "within the 4 MiB limit", file_review=True)
+                assert valid_path.read_bytes() == valid_bytes
+                print("Rendered native picker opened exact Rust PartialTx JSON, rejected malformed and oversized files, and left source unchanged.")
                 for response in (approved_code, approved_json):
                     call(gtk, endpoint, cookie, return_code, "0 of 2 approvals", "Checked private devnet tip:",
                          merge=(response, approved_code, wrong_code))
