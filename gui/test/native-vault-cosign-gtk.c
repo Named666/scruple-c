@@ -95,7 +95,7 @@ int main(int argc, char **argv)
     const char *mode = g_getenv("SCRUPLE_TEST_SELECTED_VAULT");
     XslRpcClient rpc = {node.endpoint,node.cookie,3000};
     if (mode) scruple_gui_vault_cosign_open_selected(GTK_WINDOW(window), &rpc,
-        "fixture-only", fixture_match, (void *)mode, NULL);
+        "fixture-only", fixture_match, NULL, (void *)mode, NULL);
     else gtk_button_clicked(GTK_BUTTON(open));
 
     GtkWidget *dialog = NULL;

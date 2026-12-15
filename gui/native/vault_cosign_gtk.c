@@ -7,6 +7,7 @@
 #include "sqi_verify_ref.h"
 #include "wallet_cosign_inspect.h"
 #include "wallet_file.h"
+#include "wallet_crypto.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,17 +19,24 @@
 
 enum { CODE_CAP = 2 * 1024 * 1024, FRAME_CAP = 4096 };
 
-typedef struct { char *text, *tagged, *json; gboolean merged; } ReviewResult;
+typedef struct {
+    char *text, *tagged, *json;
+    XslCosignInspection *inspect;
+    size_t owner;
+    uint32_t slot;
+    gboolean merged, signed_now;
+} ReviewResult;
 
 typedef struct {
     const ScrupleDevnet *node;
     GtkWindow *owner;
     XslRpcClient selected_rpc;
     ScrupleGuiVaultMatch match;
+    ScrupleGuiVaultSign sign;
     void *match_context;
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
-    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json;
+    GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd;
     GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
     ReviewResult *result;
     XslMsQrAssembler *frames;
@@ -40,6 +48,9 @@ typedef struct {
     char *code, *endpoint, *cookie, *base, *file;
     int timeout_ms;
     gboolean json;
+    char *password;
+    XslCosignInspection *approval;
+    size_t owner;
 } ReadRequest;
 
 static void release_request(gpointer data)
@@ -50,6 +61,9 @@ static void release_request(gpointer data)
     g_free(r->cookie);
     g_free(r->base);
     g_free(r->file);
+    if (r->password) xsl_wallet_crypto_wipe(r->password,strlen(r->password));
+    g_free(r->password);
+    g_free(r->approval);
     g_free(r);
 }
 
@@ -58,6 +72,7 @@ static void release_result(gpointer data)
     ReviewResult *r = data;
     if (!r) return;
     g_free(r->text);
+    g_free(r->inspect);
     free(r->tagged);
     free(r->json);
     g_free(r);
@@ -67,6 +82,7 @@ static void set_copy_state(Dialog *ui)
 {
     gtk_widget_set_sensitive(ui->copy_code,ui->result && ui->result->tagged);
     gtk_widget_set_sensitive(ui->copy_json,ui->result && ui->result->json);
+    gtk_widget_set_sensitive(ui->sign_hd,ui->sign && ui->result && ui->result->inspect && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->save_json,ui->result && ui->result->tagged && !ui->cancel && !ui->saving);
     gtk_widget_set_sensitive(ui->merge_panel,ui->result && ui->result->tagged && !ui->cancel);
 }
@@ -240,13 +256,40 @@ done:
     return result;
 }
 
+static const char *sign_failure(XslWalletVaultPageStatus status)
+{
+    switch (status) {
+    case XSL_VAULT_PAGE_AUTH: return "Wrong wallet passphrase. Review again before signing.";
+    case XSL_VAULT_PAGE_TIP_CHANGED: return "The reviewed chain tip changed. Review again before signing.";
+    case XSL_VAULT_PAGE_PENDING: return "An input is already spent by a pending transaction. No approval exported.";
+    case XSL_VAULT_PAGE_STALE:
+    case XSL_VAULT_PAGE_LOST_LEASE: return "The selected wallet changed. Reopen Saved vaults.";
+    default: return "Could not authorize the exact wallet approval. No approval exported.";
+    }
+}
+
+static void pick_single_hd(ReviewResult *r, const XslCosignInspection *result,
+    const XslWalletSavedVaultReview *match)
+{
+    size_t eligible = 0, owner = 0;
+    for (size_t i = 0; i < result->transaction.authorizations; ++i)
+        if (match->owners[i].hd_checked && match->owners[i].local_mask &&
+            !match->owners[i].approved_local_mask) { ++eligible; owner = i; }
+    if (eligible == 1) {
+        r->inspect = g_new(XslCosignInspection,1);
+        *r->inspect = *result;
+        r->owner = owner;
+        r->slot = match->owners[owner].index;
+    }
+}
+
 static void read_request(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
     const Dialog *ui = g_object_get_data(source, "scruple-cosign");
     const ReadRequest *r = data;
     const XslRpcClient config = {r->endpoint, r->cookie, r->timeout_ms};
     XslRpcPin *pin = NULL;
-    char *text, *normalized = NULL, *merged = NULL;
+    char *text, *normalized = NULL, *merged = NULL, *signed_code = NULL;
     size_t added = 0;
     ReviewResult *reviewed = g_new0(ReviewResult,1);
     const char *code = r->code;
@@ -293,10 +336,35 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         return;
     }
     if (xsl_rpc_pin(&config, &pin) == XSL_RPC_CALL_OK) {
+        if (r->approval) {
+            XslCosignRequest *q = NULL;
+            XslWalletVaultPageStatus signed_status = XSL_VAULT_PAGE_INVALID;
+            if (ui->sign && xsl_cosign_decode(code,length,&q))
+                signed_status = ui->sign(ui->match_context,r->password,pin,q,r->approval,r->owner,cancel,
+                    &signed_code,&length,&added);
+            xsl_cosign_free(q);
+            if (signed_status != XSL_VAULT_PAGE_OK || added != 1) {
+                xsl_rpc_unpin(pin);
+                free(signed_code);
+                reviewed->text = g_strdup(sign_failure(signed_status));
+                g_task_return_pointer(task,reviewed,release_result);
+                return;
+            }
+            code = signed_code;
+        }
         XslCosignInspection result;
         XslCosignInspectionStatus status = xsl_wallet_cosign_inspect(pin, code, length,
                 xsl_verify_signature_reference, NULL, is_cancelled, cancel, &result);
         xsl_rpc_unpin(pin);
+        if (r->approval && (status.review != XSL_COSIGN_REVIEW_OK ||
+            status.anchor != XSL_COSIGN_ANCHOR_OK ||
+            result.checked_tip.height != r->approval->checked_tip.height ||
+            memcmp(result.checked_tip.hash,r->approval->checked_tip.hash,XSL_HASH_SIZE))) {
+            free(signed_code);
+            reviewed->text = g_strdup("The signed result no longer matches the reviewed tip. No approval exported.");
+            g_task_return_pointer(task,reviewed,release_result);
+            return;
+        }
         if (status.review == XSL_COSIGN_REVIEW_OK && status.anchor == XSL_COSIGN_ANCHOR_OK &&
             !g_cancellable_is_cancelled(cancel)) {
             XslCosignRequest *parsed = NULL;
@@ -313,6 +381,12 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         else {
             XslWalletSavedVaultReview matched;
             XslWalletVaultPageStatus membership = ui->match(ui->match_context, &result, cancel, &matched);
+            if (membership == XSL_VAULT_PAGE_OK && ui->sign && reviewed->tagged)
+                pick_single_hd(reviewed,&result,&matched);
+            if (r->approval && membership != XSL_VAULT_PAGE_OK) {
+                release_result(reviewed);
+                reviewed = g_new0(ReviewResult,1);
+            }
             text = membership == XSL_VAULT_PAGE_OK ? summary(&result, &matched, NULL) :
                 summary(&result, NULL, membership == XSL_VAULT_PAGE_UNRELATED ?
                     "No input belongs to the selected vault." :
@@ -321,6 +395,17 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
     } else text = g_strdup("Could not authenticate the managed private devnet.");
     free(normalized);
     free(merged);
+    free(signed_code);
+    if (r->approval && reviewed->tagged && reviewed->json) {
+        reviewed->signed_now = TRUE;
+        char *labeled = g_strconcat("Added one local HD approval. Nothing broadcast.\n",text,NULL);
+        g_free(text);
+        text = labeled;
+    } else if (r->approval) {
+        g_clear_pointer(&reviewed->tagged,free);
+        g_clear_pointer(&reviewed->json,free);
+        g_clear_pointer(&reviewed->inspect,g_free);
+    }
     if (r->base) {
         reviewed->merged = reviewed->tagged != NULL;
         char *labeled = reviewed->merged ?
@@ -355,7 +440,7 @@ static void finished(GObject *source, GAsyncResult *result, gpointer unused)
             GtkTextBuffer *input = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input));
             gtk_text_buffer_set_text(input,reviewed->tagged,-1);
         }
-        if (reviewed && reviewed->merged) {
+        if (reviewed && (reviewed->merged || reviewed->signed_now)) {
             gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input)),reviewed->tagged,-1);
             gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->merge_input)),"",0);
         }
@@ -443,6 +528,22 @@ static char *request_code(Dialog *ui, GtkTextBuffer *buffer, char *code)
     return joined;
 }
 
+static void launch_read(Dialog *ui, ReadRequest *r, const char *notice)
+{
+    invalidate_copy(ui);
+    ui->cancel = g_cancellable_new();
+    gtk_widget_set_sensitive(ui->review, FALSE);
+    gtk_widget_set_sensitive(ui->review_json, FALSE);
+    gtk_widget_set_sensitive(ui->open_json, FALSE);
+    gtk_widget_set_sensitive(ui->reset, FALSE);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), FALSE);
+    gtk_label_set_text(GTK_LABEL(ui->summary), notice);
+    GTask *task = g_task_new(ui->dialog, ui->cancel, finished, NULL);
+    g_task_set_task_data(task, r, release_request);
+    g_task_run_in_thread(task, read_request);
+    g_object_unref(task);
+}
+
 static void inspect_input(Dialog *ui, gboolean merge, gboolean json, char *file)
 {
     if (ui->cancel || ui->destroyed || (merge && (!ui->result || !ui->result->tagged))) {
@@ -478,20 +579,9 @@ static void inspect_input(Dialog *ui, gboolean merge, gboolean json, char *file)
         if (!code) { invalidate_copy(ui); return; }
     } else xsl_msqr_assembler_reset(ui->frames);
     ReadRequest *r = g_new0(ReadRequest, 1);
-    *r = (ReadRequest){code, g_strdup(rpc.loopback), g_strdup(rpc.cookie_path),
-        merge ? g_strdup(ui->result->tagged) : NULL, file, rpc.timeout_ms, json};
-    invalidate_copy(ui);
-    ui->cancel = g_cancellable_new();
-    gtk_widget_set_sensitive(ui->review, FALSE);
-    gtk_widget_set_sensitive(ui->review_json, FALSE);
-    gtk_widget_set_sensitive(ui->open_json, FALSE);
-    gtk_widget_set_sensitive(ui->reset, FALSE);
-    gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), FALSE);
-    gtk_label_set_text(GTK_LABEL(ui->summary), merge ? "Checking incoming approvals and active-chain inputs…" : "Checking request and active-chain inputs…");
-    GTask *task = g_task_new(ui->dialog, ui->cancel, finished, NULL);
-    g_task_set_task_data(task, r, release_request);
-    g_task_run_in_thread(task, read_request);
-    g_object_unref(task);
+    *r = (ReadRequest){.code=code,.endpoint=g_strdup(rpc.loopback),.cookie=g_strdup(rpc.cookie_path),
+        .base=merge ? g_strdup(ui->result->tagged) : NULL,.file=file,.timeout_ms=rpc.timeout_ms,.json=json};
+    launch_read(ui,r,merge ? "Checking incoming approvals and active-chain inputs…" : "Checking request and active-chain inputs…");
 }
 
 static void inspect(GtkButton *button, Dialog *ui)
@@ -597,8 +687,61 @@ static void save_json(GtkButton *button, Dialog *ui)
     g_object_unref(parent);
 }
 
+static void approve_hd(GtkButton *button, Dialog *ui)
+{
+    (void)button;
+    if (!ui->sign || ui->destroyed || ui->cancel || ui->saving || !ui->result || !ui->result->inspect) return;
+    GtkWidget *parent = g_object_ref(ui->dialog);
+    const ReviewResult *displayed = ui->result;
+    ReadRequest *r = g_new0(ReadRequest,1);
+    r->approval = g_new(XslCosignInspection,1);
+    *r->approval = *displayed->inspect;
+    r->owner = displayed->owner;
+    r->code = g_strdup(displayed->tagged);
+    r->endpoint = g_strdup(ui->selected_rpc.loopback);
+    r->cookie = g_strdup(ui->selected_rpc.cookie_path);
+    r->timeout_ms = ui->selected_rpc.timeout_ms;
+
+    GtkWidget *confirm = gtk_dialog_new_with_buttons("Approve reviewed private devnet spend",
+        GTK_WINDOW(parent),GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,"Cancel",GTK_RESPONSE_CANCEL,
+        "Add HD approval",GTK_RESPONSE_ACCEPT,NULL);
+    g_object_ref_sink(confirm);
+    gtk_widget_set_name(confirm,"cosign-hd-prompt");
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(confirm));
+    gtk_container_set_border_width(GTK_CONTAINER(box),12);
+    gtk_box_set_spacing(GTK_BOX(box),8);
+    GString *detail = g_string_new("Private devnet only. Nothing will be broadcast.\nTransaction ID: ");
+    append_hash(detail,r->approval->transaction.txid);
+    g_string_append(detail,"\nDigest: ");
+    append_hash(detail,r->approval->transaction.digest);
+    g_string_append_printf(detail,"\nSelected vault slot #%" PRIu32 "\nEnter the encrypted wallet passphrase.",displayed->slot);
+    GtkWidget *caption = gtk_label_new(detail->str);
+    gtk_label_set_selectable(GTK_LABEL(caption),TRUE);
+    gtk_box_pack_start(GTK_BOX(box),caption,FALSE,FALSE,0);
+    g_string_free(detail,TRUE);
+    GtkWidget *pass = gtk_entry_new();
+    gtk_widget_set_name(pass,"cosign-hd-password");
+    gtk_entry_set_visibility(GTK_ENTRY(pass),FALSE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(pass),GTK_INPUT_PURPOSE_PASSWORD);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(pass),"Passphrase");
+    gtk_box_pack_start(GTK_BOX(box),pass,FALSE,FALSE,0);
+    g_object_ref(pass);
+    gtk_widget_show_all(confirm);
+    if (gtk_dialog_run(GTK_DIALOG(confirm)) == GTK_RESPONSE_ACCEPT)
+        r->password = g_strdup(gtk_entry_get_text(GTK_ENTRY(pass)));
+    gtk_entry_set_text(GTK_ENTRY(pass),"");
+    g_object_unref(pass);
+    gtk_widget_destroy(confirm);
+    g_object_unref(confirm);
+
+    if (!ui->destroyed && !ui->cancel && ui->result == displayed && r->password && *r->password)
+        launch_read(ui,r,"Checking the reviewed spend and adding the local HD approval…");
+    else release_request(r);
+    g_object_unref(parent);
+}
+
 static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
-    const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match,
+    const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match, ScrupleGuiVaultSign sign,
     void *context, GDestroyNotify release_context)
 {
     GtkWidget *dialog = gtk_dialog_new_with_buttons(match ?
@@ -612,6 +755,7 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
         ui->selected_rpc = (XslRpcClient){g_strdup(rpc->loopback),
             g_strdup(rpc->cookie_path), rpc->timeout_ms};
         ui->match = match;
+        ui->sign = sign;
         ui->match_context = context;
         ui->release_context = release_context;
     }
@@ -682,6 +826,11 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     gtk_box_pack_start(GTK_BOX(copies),ui->copy_code,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(copies),ui->copy_json,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(copies),ui->save_json,FALSE,FALSE,0);
+    ui->sign_hd = gtk_button_new_with_label("Add local HD approval…");
+    gtk_widget_set_name(ui->sign_hd,"cosign-approve-hd");
+    gtk_widget_set_no_show_all(ui->sign_hd,!ui->sign);
+    g_signal_connect(ui->sign_hd,"clicked",G_CALLBACK(approve_hd),ui);
+    gtk_box_pack_start(GTK_BOX(copies),ui->sign_hd,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),copies,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),ui->copy_notice,FALSE,FALSE,0);
 
@@ -730,16 +879,16 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
 }
 
 void scruple_gui_vault_cosign_open_selected(GtkWindow *parent,
-    const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match,
+    const XslRpcClient *rpc, const char *vault_code, ScrupleGuiVaultMatch match, ScrupleGuiVaultSign sign,
     void *context, GDestroyNotify release_context)
 {
     g_return_if_fail(rpc && match);
-    open_review(parent, NULL, rpc, vault_code, match, context, release_context);
+    open_review(parent, NULL, rpc, vault_code, match, sign, context, release_context);
 }
 
 static void open_dialog(GtkButton *button, const ScrupleDevnet *node)
 {
-    open_review(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(button))), node, NULL, NULL, NULL, NULL, NULL);
+    open_review(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(button))), node, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 GtkWidget *scruple_gui_vault_cosign_button(const ScrupleDevnet *node)
