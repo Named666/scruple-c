@@ -9,9 +9,10 @@
 #define CHECK(v) do { if (!(v)) { fprintf(stderr,"cosign anchor:%d: %s\n",__LINE__,#v); exit(1); } } while (0)
 struct XslRpcPin { int marker; };
 enum {GOOD, EMPTY, AMOUNT, TXID, OWNER, COINBASE, REORG, DUP, IMMATURE, LIED_MATURITY,
-      WRONG_NET, RPC_FAIL, VERSION, HEIGHT, CANCEL, SECOND_ADDRESS};
+      WRONG_NET, RPC_FAIL, VERSION, HEIGHT, CANCEL, SECOND_ADDRESS,
+      GUARD_EMPTY, GUARD_UNRELATED, GUARD_CONFLICT, GUARD_MOVE, GUARD_TOO_MANY, GUARD_DUP, GUARD_BAD_TX, GUARD_TIP_MOVE};
 static int scenario;
-static unsigned tips, reads;
+static unsigned tips, reads, pools;
 
 XslPreviewStatus xsl_wallet_read_tip(const XslRpcPin *pin, XslNetwork net,
                                     XslWalletTip *out, XslRpcCallResult *error)
@@ -21,7 +22,7 @@ XslPreviewStatus xsl_wallet_read_tip(const XslRpcPin *pin, XslNetwork net,
     if (scenario == WRONG_NET) return XSL_PREVIEW_CHAIN;
     ++tips;
     out->height = (scenario == IMMATURE || scenario == LIED_MATURITY) ? 40 : 200;
-    memset(out->id, (scenario == REORG && tips == 2) ? 8 : 7, XSL_HASH_SIZE);
+    memset(out->id, ((scenario == REORG && tips == 2) || (scenario == GUARD_TIP_MOVE && tips == 3)) ? 8 : 7, XSL_HASH_SIZE);
     return XSL_PREVIEW_OK;
 }
 
@@ -35,9 +36,44 @@ static void bytes(char out[static 130], unsigned b)
     }
 }
 
+static const char fixture_id[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+int xsl_rpc_client_hash(const char *s) { return !strcmp(s,fixture_id); }
+
+static XslRpcCallResult pend(XslRpcReadMethod method, const char *const keys[], size_t n, XslRpcAnswer *answer)
+{
+    char text[512];
+    int len;
+    if (method == XSL_RPC_READ_MEMPOOL) {
+        CHECK(!keys && n == 0);
+        ++pools;
+        if (scenario == GUARD_EMPTY || (scenario == GUARD_MOVE && pools == 2))
+            len = snprintf(text,sizeof text,"{\"count\":0,\"txs\":[]}");
+        else if (scenario == GUARD_TOO_MANY)
+            len = snprintf(text,sizeof text,"{\"count\":33,\"txs\":[]}");
+        else if (scenario == GUARD_DUP)
+            len = snprintf(text,sizeof text,"{\"count\":2,\"txs\":[{\"txid\":\"%s\",\"inputs\":1},{\"txid\":\"%s\",\"inputs\":1}]}",fixture_id,fixture_id);
+        else
+            len = snprintf(text,sizeof text,"{\"count\":1,\"txs\":[{\"txid\":\"%s\",\"inputs\":1}]}",fixture_id);
+    } else {
+        CHECK(method == XSL_RPC_READ_TX && n == 1 && !strcmp(keys[0],fixture_id));
+        len = snprintf(text,sizeof text,"{\"txid\":\"%s\",\"status\":\"mempool\",\"inputs\":[{\"height\":40,\"tx_index\":3,\"out_index\":%d}]}",
+            scenario == GUARD_BAD_TX ? "bad" : fixture_id, scenario == GUARD_CONFLICT ? 2 : 3);
+    }
+    CHECK(len > 0 && (size_t)len < sizeof text);
+    answer->body = malloc((size_t)len);
+    CHECK(answer->body);
+    memcpy(answer->body,text,(size_t)len);
+    answer->result = (XslJsonView){answer->body,answer->body+len};
+    return XSL_RPC_CALL_OK;
+}
+
 XslRpcCallResult xsl_rpc_pinned_read(const XslRpcPin *pin, XslRpcReadMethod method, uint64_t height,
                                    const char *const keys[], size_t n, XslRpcAnswer *answer)
 {
+    if (scenario >= GUARD_EMPTY && method != XSL_RPC_READ_UTXOS) {
+        CHECK(pin && !height);
+        return pend(method,keys,n,answer);
+    }
     CHECK(pin && method == XSL_RPC_READ_UTXOS && !height && n == (scenario == SECOND_ADDRESS ? 2u : 1u));
     CHECK(strlen(keys[0]) == 64 && !strncmp(keys[0],"03",2));
     if (n == 2) CHECK(!strncmp(keys[1],"04",2));
@@ -101,6 +137,19 @@ int main(void)
             CHECK(tips==2 && reads==1 && anchor.height==200 && anchor.hash[31]==7);
         else CHECK(anchor.height==88 && anchor.hash[0]==11);
     }
+    static const XslCosignSignGuardStatus guard[] = {XSL_COSIGN_SIGN_GUARD_OK,
+        XSL_COSIGN_SIGN_GUARD_OK, XSL_COSIGN_SIGN_GUARD_PENDING, XSL_COSIGN_SIGN_GUARD_STALE,
+        XSL_COSIGN_SIGN_GUARD_LIMIT, XSL_COSIGN_SIGN_GUARD_RESPONSE, XSL_COSIGN_SIGN_GUARD_RESPONSE,
+        XSL_COSIGN_SIGN_GUARD_STALE};
+    for (scenario = GUARD_EMPTY; scenario <= GUARD_TIP_MOVE; ++scenario) {
+        tips = reads = pools = 0;
+        const XslCosignRequest request = {.network=XSL_DEVNET,.input_count=1,.output_count=1,
+            .inputs=inputs,.outputs=&output};
+        XslCosignAnchor anchor = {.height=200};
+        memset(anchor.hash,7,sizeof anchor.hash);
+        CHECK(xsl_wallet_cosign_sign_guard(&pin,&request,&anchor,stop,NULL) == guard[scenario-GUARD_EMPTY]);
+    }
+    puts("Signing guard fails closed for stale, oversized, duplicate and malformed snapshots.");
     puts("Private devnet cosign input anchor: exact fields, unspent and maturity checks, same-height reorg, cancellation.");
     return 0;
 }
