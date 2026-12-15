@@ -1,7 +1,7 @@
 use bip39::Mnemonic;
 use scruple::crypto::{derive_multisig_pubkey, generate_keypair_from_seed};
 use scruple::multisig_qr::{encode_chunked_qr, DEFAULT_QR_CHUNK_CHARS, MAX_SINGLE_QR_CHARS};
-use scruple::multisig_qr::{CosignerRole, FinalVaultPayload, MultisigQrMessage, PairingResponse, VaultCosignerEntry};
+use scruple::multisig_qr::{CosignerRole, FinalVaultPayload, KeySharePayload, MultisigQrMessage, PairingResponse, VaultCosignerEntry};
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap();
@@ -21,7 +21,9 @@ fn main() {
         _ => panic!("expected invite"),
     };
     assert!(invite.callback_url.is_none());
-    let rotating = std::env::args().nth(2).as_deref() == Some("rotating");
+    let mode = std::env::args().nth(2);
+    let rotating = mode.as_deref() == Some("rotating");
+    let paper = mode.as_deref() == Some("paper");
     let seed = Mnemonic::from_entropy(&[0; 16]).unwrap().to_seed("");
     assert_eq!(invite.initiator_pubkey, derive_multisig_pubkey(&seed, invite.account, 0));
     let remote_extra: Vec<_> = if rotating {
@@ -31,16 +33,28 @@ fn main() {
     let mut incorrect = invite.session_id;
     incorrect[0] ^= 1;
     if incorrect == [0; 8] { incorrect[1] = 2; }
-    for session in [incorrect, invite.session_id] {
-        let response = PairingResponse::create_signed_with_pool(
-            invite.network, session, &invite.initiator_pubkey, CosignerRole::Phone, "Fixture phone".into(),
-            key, &secret, remote_extra.clone(),
-        ).unwrap();
-        println!("{}", response.encode().unwrap());
+    if paper {
+        for net in [scruple::params::Network::Testnet, invite.network] {
+            let share = KeySharePayload::create_signed(net, CosignerRole::Phone,
+                "Untrusted label".into(), key, &secret).unwrap();
+            println!("{}", share.encode().unwrap());
+        }
+    } else {
+        for session in [incorrect, invite.session_id] {
+            let response = PairingResponse::create_signed_with_pool(
+                invite.network, session, &invite.initiator_pubkey, CosignerRole::Phone, "Fixture phone".into(),
+                key, &secret, remote_extra.clone(),
+            ).unwrap();
+            println!("{}", response.encode().unwrap());
+        }
     }
     let mut local = VaultCosignerEntry::single(invite.initiator_role,
         invite.initiator_label, invite.initiator_pubkey);
-    let mut remote = VaultCosignerEntry::single(CosignerRole::Phone, "Fixture phone".into(), key);
+    let mut remote = if paper {
+        VaultCosignerEntry::single(CosignerRole::OfflineBackup, "Paper Backup".into(), key)
+    } else {
+        VaultCosignerEntry::single(CosignerRole::Phone, "Fixture phone".into(), key)
+    };
     if rotating {
         local.extra_pubkeys = (1..invite.pool_size)
             .map(|i| derive_multisig_pubkey(&seed, invite.account, i as u32)).collect();
