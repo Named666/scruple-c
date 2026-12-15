@@ -56,11 +56,13 @@ int main(int argc, char **argv)
         if (GTK_IS_DIALOG(i->data) && gtk_widget_get_visible(i->data)) dialog = i->data;
     g_list_free(windows);
     CHECK(dialog);
-    GtkWidget *input = find(dialog,"cosign-code"), *review = find(dialog,"cosign-review"),
+    const gboolean json = g_getenv("SCRUPLE_TEST_COSIGN_JSON") != NULL;
+    GtkWidget *input = find(dialog,"cosign-code"),
+              *review = find(dialog,json ? "cosign-review-json" : "cosign-review"),
               *summary = find(dialog,"cosign-summary");
     CHECK(input && review && summary);
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(input));
-    gboolean chunked = strchr(argv[3],'\n') != NULL;
+    gboolean chunked = !json && strchr(argv[3],'\n') != NULL;
     if (chunked) {
         GtkWidget *clear = find(dialog,"cosign-clear");
         CHECK(clear);
