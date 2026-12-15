@@ -63,14 +63,14 @@ static gboolean unlock_fixture(gpointer data)
     return ++*answered == 2 ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
 }
 
-typedef struct { const char *password; gboolean seen; } ApprovalPrompt;
+typedef struct { const char *password; gboolean seen, stored; } ApprovalPrompt;
 
 static gboolean answer_approval(gpointer data)
 {
     ApprovalPrompt *reply = data;
     GtkWidget *dialog = visible_dialog("Approve reviewed private devnet spend");
     if (!dialog) return G_SOURCE_CONTINUE;
-    GtkWidget *entry = find(dialog,"cosign-hd-password");
+    GtkWidget *entry = find(dialog,reply->stored ? "cosign-stored-password" : "cosign-hd-password");
     if (!entry) return G_SOURCE_CONTINUE;
     reply->seen = TRUE;
     if (reply->password) gtk_entry_set_text(GTK_ENTRY(entry),reply->password);
@@ -85,9 +85,9 @@ static gboolean review_ready(GtkWidget *review)
     return gtk_widget_is_sensitive(review);
 }
 
-static gboolean confirm_fixture(GtkWidget *button, const char *password)
+static gboolean confirm_fixture(GtkWidget *button, const char *password, gboolean stored)
 {
-    ApprovalPrompt reply = {.password=password};
+    ApprovalPrompt reply = {.password=password,.stored=stored};
     guint source = g_timeout_add(20,answer_approval,&reply);
     gtk_button_clicked(GTK_BUTTON(button));
     if (g_main_context_find_source_by_id(NULL,source)) g_source_remove(source);
@@ -106,8 +106,9 @@ int main(int argc, char **argv)
     gtk_widget_show_all(parent);
     gboolean approved = argc == 10 && !strcmp(argv[9], "approved-hd");
     gboolean hd = argc == 10 && (approved || !strcmp(argv[9], "hd") || !strcmp(argv[9], "wrong-hd"));
+    gboolean stored = argc == 10 && g_str_has_prefix(argv[9],"stored-");
     unsigned prompts = 0;
-    if (hd) g_timeout_add(20, unlock_fixture, &prompts);
+    if (hd || stored) g_timeout_add(20, unlock_fixture, &prompts);
     scruple_gui_wallet_startup(GTK_WINDOW(parent), wallet, NULL);
     GtkWidget *button = find(toolbar, "wallet-saved-vaults");
     REQUIRE(button);
@@ -140,7 +141,9 @@ int main(int argc, char **argv)
         REQUIRE(gtk_widget_is_sensitive(submit));
         const char *review_text = gtk_label_get_text(GTK_LABEL(summary));
         REQUIRE(strstr(review_text, argv[5]) && strstr(review_text, argv[6]) && strstr(review_text, argv[7]));
-        if (!strcmp(argv[9], "match") || hd) {
+        if (stored) {
+            REQUIRE(prompts == 2);
+        } else if (!strcmp(argv[9], "match") || hd) {
             REQUIRE(strstr(review_text, "over 5% of outputs outside the selected vault"));
             REQUIRE(!strstr(review_text, "over 0.01 XSL"));
             if (hd) {
@@ -159,14 +162,19 @@ int main(int argc, char **argv)
             REQUIRE(!strstr(review_text, "High fee:"));
             REQUIRE(!strstr(review_text, "Matching local HD key"));
         }
-        GtkWidget *sign = find(review,"cosign-approve-hd"), *copy = find(review,"cosign-copy-code");
-        REQUIRE(sign && copy && gtk_widget_is_sensitive(sign) == !strcmp(argv[9],"hd"));
-        if (!strcmp(argv[9],"hd")) {
+        GtkWidget *sign_hd = find(review,"cosign-approve-hd"), *copy = find(review,"cosign-copy-code");
+        GtkWidget *sign_stored = find(review,"cosign-approve-stored");
+        gboolean ready_stored = !strcmp(argv[9],"stored-ready");
+        REQUIRE(sign_hd && sign_stored && copy);
+        REQUIRE(gtk_widget_is_sensitive(sign_hd) == !strcmp(argv[9],"hd"));
+        REQUIRE(gtk_widget_is_sensitive(sign_stored) == ready_stored);
+        GtkWidget *sign = stored ? sign_stored : sign_hd;
+        if (ready_stored || !strcmp(argv[9],"hd")) {
             GtkClipboard *board = gtk_widget_get_clipboard(review,GDK_SELECTION_CLIPBOARD);
             gtk_clipboard_set_text(board,"fixture clipboard sentinel",-1);
-            REQUIRE(confirm_fixture(sign,NULL));
+            REQUIRE(confirm_fixture(sign,NULL,stored));
             REQUIRE(gtk_widget_is_sensitive(sign) && gtk_widget_is_sensitive(copy));
-            REQUIRE(confirm_fixture(sign,"wrong"));
+            REQUIRE(confirm_fixture(sign,"wrong",stored));
             REQUIRE(review_ready(submit));
             REQUIRE(strstr(gtk_label_get_text(GTK_LABEL(summary)),"Wrong wallet passphrase"));
             REQUIRE(!gtk_widget_is_sensitive(sign) && !gtk_widget_is_sensitive(copy));
@@ -175,9 +183,11 @@ int main(int argc, char **argv)
             g_free(clipboard);
             gtk_button_clicked(GTK_BUTTON(submit));
             REQUIRE(review_ready(submit) && gtk_widget_is_sensitive(sign));
-            REQUIRE(confirm_fixture(sign,"fixture"));
+            REQUIRE(confirm_fixture(sign,"fixture",stored));
             REQUIRE(review_ready(submit));
-            REQUIRE(strstr(gtk_label_get_text(GTK_LABEL(summary)),"Added one local HD approval. Nothing broadcast."));
+            REQUIRE(strstr(gtk_label_get_text(GTK_LABEL(summary)),stored ?
+                "Added one stored-key approval. Nothing broadcast." :
+                "Added one local HD approval. Nothing broadcast."));
             REQUIRE(strstr(gtk_label_get_text(GTK_LABEL(summary)),"1 of 2 approvals"));
             REQUIRE(!gtk_widget_is_sensitive(sign) && gtk_widget_is_sensitive(copy));
             gtk_button_clicked(GTK_BUTTON(copy));

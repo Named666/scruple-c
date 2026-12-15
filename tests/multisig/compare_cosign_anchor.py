@@ -348,6 +348,16 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                     assert not call(hd_sign, "stored-sign", exact, endpoint, cookie, code, "unrelated", "00"*83)
                     for variant, path in files[1:]:
                         assert not call(hd_sign, "stored-sign", path, endpoint, cookie, code, variant, pubkey)
+                    if saved_gtk:
+                        signing = call(saved_gtk, exact, endpoint, cookie, data, "Matching stored key awaiting approval",
+                                       "0 of 2 approvals", "Checked private devnet tip:", code, "stored-ready")
+                        assert call(oracle, "check-live-stored-approval", data=f"{code}\n{signing}\n") == "verified"
+                        call(saved_gtk, exact, endpoint, cookie, data, "Stored key already approved",
+                             "1 of 2 approvals", "Checked private devnet tip:", signing, "stored-approved")
+                        for _, path in files[1:]:
+                            call(saved_gtk, path, endpoint, cookie, data, "0 of 2 approvals",
+                                 "Checked private devnet tip:", "Approvals by input owner:", code, "stored-unavailable")
+                        print("Rendered guarded stored-key approval verified by Rust; cancel, wrong passphrase, repeated or ambiguous keys did not export.")
                     assert all(path.read_bytes() == content and path.stat().st_ino == inode
                                for path,content,inode in images)
                     assert info()["mempool_len"] == before["mempool_len"] and info()["tip_hash"] == before["tip_hash"]

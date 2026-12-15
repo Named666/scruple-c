@@ -333,6 +333,50 @@ typedef struct {
     int primary, stopped;
 } HdReview;
 
+static void inspect_stored_keys(HdReview *work, const XslSavedVaultOwnerSlot *slot,
+                                size_t owner)
+{
+    static const char *const names[] = {"keys"}, *const secret_field[] = {"secret_key_hex"};
+    XslJsonView keys, row;
+    XslJsonArray records;
+    if (!work->doc->encrypted || !xsl_json_fields(work->doc->payload,names,&keys,1) ||
+        !xsl_json_array(keys,&records)) return;
+    uint16_t seen = 0, duplicate = 0, valid = 0;
+    int next;
+    while ((next = xsl_json_next(&records,&row)) > 0) {
+        if (work->cancelled && work->cancelled(work->context)) { work->stopped = 1; return; }
+        XslWalletPublicKey record;
+        uint8_t key[XSL_SQISIGN_KEY_BYTES];
+        if (!xsl_wallet_read_key(row,&record,0) || !xsl_wallet_unhex(record.pubkey,2*sizeof key,key))
+            return;
+        for (size_t i = 0; i < slot->descriptor.key_count; ++i) {
+            if (memcmp(key,slot->descriptor.keys[i],sizeof key)) continue;
+            uint16_t bit = (uint16_t)(1u << i);
+            if (seen & bit) duplicate |= bit;
+            seen |= bit;
+            XslJsonView secret;
+            size_t length;
+            if (xsl_json_fields(row,secret_field,&secret,1) &&
+                xsl_rpc_json_text(&secret,NULL,0,&length) && length == 2*XSL_SQISIGN_SECRET_KEY_BYTES &&
+                xsl_wallet_read_key(row,&record,1)) valid |= bit;
+            break;
+        }
+    }
+    if (next != 0) return;
+    XslWalletHdOwnerApproval *out = &work->output[owner];
+    out->stored_checked = 1;
+    out->stored_mask = valid & (uint16_t)~duplicate;
+    out->approved_stored_mask = out->stored_mask & work->approvals[owner].valid_key_mask;
+    uint16_t awaiting = out->stored_mask & (uint16_t)~out->approved_stored_mask;
+    if (awaiting && !(awaiting & (awaiting - 1u))) {
+        for (size_t i = 0; i < slot->descriptor.key_count; ++i)
+            if (awaiting & (1u << i)) {
+                memcpy(out->single_stored_key,slot->descriptor.keys[i],XSL_SQISIGN_KEY_BYTES);
+                break;
+            }
+    }
+}
+
 static void visit_hd(void *opaque, size_t i, const XslSavedVaultOwnerSlot *slot)
 {
     HdReview *work = opaque;
@@ -345,6 +389,8 @@ static void visit_hd(void *opaque, size_t i, const XslSavedVaultOwnerSlot *slot)
     /* Optional HD errors leave this row unchecked, not the fee/return classification. */
     if (hd_for_slot(work->doc, slot, &work->approvals[i], work->primary, work->cancelled,
         work->context, &work->output[i]) == XSL_VAULT_PAGE_CANCELLED) work->stopped = 1;
+    work->output[i].index = slot->index;
+    if (!work->stopped) inspect_stored_keys(work,slot,i);
 }
 
 static XslWalletVaultPageStatus review_leased(const char *path,

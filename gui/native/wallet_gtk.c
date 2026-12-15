@@ -2517,10 +2517,15 @@ static const char *approval_passphrase(void *opaque) { return opaque; }
 
 static XslWalletVaultPageStatus sign_selected_vault(void *context, const char *password,
     const XslRpcPin *pin, const XslCosignRequest *request, const XslCosignInspection *review,
-    size_t index, GCancellable *cancel, char **code, size_t *length, size_t *added)
+    size_t index, const uint8_t *stored_public_key, GCancellable *cancel,
+    char **code, size_t *length, size_t *added)
 {
     const SelectedCosignVault *selected = context;
     const WalletSession *session = selected->list->session;
+    if (stored_public_key)
+        return xsl_wallet_cosign_sign_stored_leased(session->path,approval_passphrase,(void *)password,
+            &session->lock,&selected->revision,selected->id,pin,request,review,index,stored_public_key,
+            operation_cancelled,cancel,code,length,added);
     return xsl_wallet_cosign_sign_hd_leased(session->path,approval_passphrase,(void *)password,
         &session->lock,&selected->revision,selected->id,pin,request,review,index,
         operation_cancelled,cancel,code,length,added);
