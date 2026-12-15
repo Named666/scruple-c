@@ -1,9 +1,32 @@
 #include "vault_cosign_gtk.h"
+#include "camera_scan_gtk.h"
+#include "multisig_chunks.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #define CHECK(v) do { if (!(v)) { fprintf(stderr,"cosign-gtk:%d: %s\n",__LINE__,#v); return 1; } } while (0)
+
+static const char *camera_code;
+static unsigned camera_cancelled, camera_delivered;
+
+void __wrap_scruple_gui_camera_scan(GtkWindow *window, ScrupleCameraCode receive, void *context)
+{
+    g_assert(window && receive && context);
+    g_assert(!receive("xslms1:r:unrelated", context));
+    g_assert(!receive("xslms1:p:invalid", context));
+    if (!camera_code) { ++camera_cancelled; return; }
+    XslMsQrChunkPlan plan;
+    g_assert(xsl_msqr_chunk_plan(camera_code, strlen(camera_code), 180, &plan) && plan.count > 1);
+    for (size_t i = plan.count; i; --i) {
+        char frame[512];
+        size_t n;
+        g_assert(xsl_msqr_chunk_frame(&plan, i-1, frame, sizeof frame, &n) && n == strlen(frame));
+        g_assert(receive(frame, context) == (i == 1));
+        if (i == plan.count) g_assert(!receive(frame, context));
+    }
+    ++camera_delivered;
+}
 
 static GtkWidget *find(GtkWidget *w, const char *name)
 {
@@ -317,7 +340,26 @@ int main(int argc, char **argv)
         while (g_main_context_iteration(NULL,FALSE)) {}
         GtkTextBuffer *other = gtk_text_view_get_buffer(GTK_TEXT_VIEW(merge_input));
         GtkWidget *merge = *response == '{' ? merge_json : merge_code;
-        gtk_text_buffer_set_text(other,response,-1);
+        if (*response != '{') {
+            GtkWidget *camera = find(dialog, "cosign-scan-response");
+            CHECK(camera && gtk_widget_is_sensitive(camera));
+            gtk_text_buffer_set_text(other,"preserved",-1);
+            gtk_button_clicked(GTK_BUTTON(camera));
+            GtkTextIter begin, end;
+            gtk_text_buffer_get_bounds(other,&begin,&end);
+            char *readback = gtk_text_buffer_get_text(other,&begin,&end,TRUE);
+            CHECK(camera_cancelled == 1 && !camera_delivered && !strcmp(readback,"preserved"));
+            g_free(readback);
+            camera_code = response;
+            gtk_button_clicked(GTK_BUTTON(camera));
+            camera_code = NULL;
+            gtk_text_buffer_get_bounds(other,&begin,&end);
+            readback = gtk_text_buffer_get_text(other,&begin,&end,TRUE);
+            CHECK(camera_delivered == 1 && !strcmp(readback,response));
+            CHECK(gtk_widget_is_sensitive(copy_code) && strstr(gtk_label_get_text(GTK_LABEL(summary)),"Choose Merge tagged response"));
+            g_free(readback);
+            puts("Rendered spend approval camera preserved cancel and staged exact Rust code for explicit merge.");
+        } else gtk_text_buffer_set_text(other,response,-1);
         gtk_button_clicked(GTK_BUTTON(merge));
         CHECK(wait_review(review) && strstr(gtk_label_get_text(GTK_LABEL(summary)),"Merged 1 new approved signature."));
         CHECK(strstr(gtk_label_get_text(GTK_LABEL(summary)),"1 of 2 approvals"));

@@ -238,8 +238,12 @@ def main(probe, rust, daemon, oracle, gtk=None, saved_gtk=None, hd_sign=None, su
                 assert valid_path.read_bytes() == valid_bytes
                 print("Rendered native picker opened exact Rust PartialTx JSON, rejected malformed and oversized files, and left source unchanged.")
                 for response in (approved_code, approved_json):
-                    call(gtk, endpoint, cookie, return_code, "0 of 2 approvals", "Checked private devnet tip:",
-                         merge=(response, approved_code, wrong_code))
+                    rendered = call(gtk, endpoint, cookie, return_code, "0 of 2 approvals", "Checked private devnet tip:",
+                                    merge=(response, approved_code, wrong_code))
+                    if response == approved_code:
+                        line = "Rendered spend approval camera preserved cancel and staged exact Rust code for explicit merge."
+                        assert line in rendered, rendered
+                        print(line)
                 call(gtk, endpoint, cookie, complete, "2 of 2 approvals", "Checked private devnet tip:", finalize=wire)
                 print("Rendered finalization matched Rust signed bytes exactly; incomplete or edited requests could not export and nothing broadcast.")
                 after = info()
