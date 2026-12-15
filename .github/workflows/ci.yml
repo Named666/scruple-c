@@ -155,6 +155,7 @@ jobs:
             -DSQISIGN_VARIANT=p324_3 -DSQISIGN_BUILD_TYPE_REF tests/multisig/cosign_verify_probe.c \
             src/sqi_verify_ref.c build/libscruple.a "$SQISIGN_LIBRARY" -lm -o build/vault-cosign-verify-probe
           upstream/target/release/examples/c_multisig_cosign_verify_oracle | build/vault-cosign-verify-probe
+          upstream/target/release/examples/c_multisig_cosign_verify_oracle merge | build/vault-cosign-verify-probe merge
           cc -std=c99 -pedantic -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc \
             tests/multisig/cosign_anchor_probe.c src/wallet_cosign_anchor.c src/wallet_rpc_coin.c \
             src/wallet_document.c build/libscruple.a -o build/cosign-anchor-probe
