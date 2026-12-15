@@ -22,6 +22,11 @@ typedef struct {
 XslPendingStatus xsl_wallet_pending_status(const char *, const char *, XslNetwork,
                                           XslWalletPassphrase, void *, const XslRpcClient *,
                                           XslPendingObservation *);
+/* Read-only exact wire observation at a stable tip. Borrows raw; never
+ * modifies it, reads a wallet, reserves inputs or sends a transaction. */
+XslPendingStatus xsl_wallet_observe_exact(const XslRpcPin *, XslNetwork, const char *,
+                                        uint8_t *raw, size_t, XslPendingObservation *);
+
 /* Native wallet observer: require a private file and use one pinned active
  * tip across the read. Never release a reservation or retry a submission. */
 XslPendingStatus xsl_wallet_pending_status_private(const char *, const char *, XslNetwork,

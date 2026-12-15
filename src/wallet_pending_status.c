@@ -159,6 +159,40 @@ static void lower_id(const char *txid, char normalized[static 65])
     normalized[64] = 0;
 }
 
+static XslPendingStatus stable_exact(const XslRpcPin *node, XslNetwork network,
+    const char *normalized, const XslWalletBytes *local, XslPendingObservation *obs)
+{
+    XslWalletTip before, after;
+    XslPreviewStatus status = xsl_wallet_read_tip(node, network, &before, &obs->rpc);
+    if (status != XSL_PREVIEW_OK)
+        return status == XSL_PREVIEW_CHAIN ? XSL_PENDING_STATUS_WRONG_NETWORK : XSL_PENDING_STATUS_RPC;
+
+    XslPendingStatus r = check_node(node, normalized, local, obs, NULL);
+    if (r == XSL_PENDING_STATUS_RPC) return r;
+    status = xsl_wallet_read_tip(node, network, &after, &obs->rpc);
+    if (status != XSL_PREVIEW_OK || before.height != after.height ||
+        memcmp(before.id, after.id, sizeof before.id) ||
+        (r == XSL_PENDING_STATUS_CONFIRMED && obs->height > after.height)) {
+        obs->height = 0;
+        obs->block_hash[0] = 0;
+        return status == XSL_PREVIEW_RPC ? XSL_PENDING_STATUS_RPC : XSL_PENDING_STATUS_STALE;
+    }
+    return r;
+}
+
+XslPendingStatus xsl_wallet_observe_exact(const XslRpcPin *node, XslNetwork network,
+    const char *txid, uint8_t *raw, size_t size, XslPendingObservation *obs)
+{
+    if (!obs) return XSL_PENDING_STATUS_BAD_REQUEST;
+    *obs = (XslPendingObservation){0};
+    if (!node || !raw || !size || size > XSL_MAX_TRANSACTION_BYTES || !xsl_rpc_client_hash(txid) ||
+        (unsigned)network > XSL_DEVNET) return XSL_PENDING_STATUS_BAD_REQUEST;
+    char normalized[65];
+    lower_id(txid, normalized);
+    XslWalletBytes local = {.data = raw, .size = size};
+    return stable_exact(node, network, normalized, &local, obs);
+}
+
 static XslPendingStatus pending_status(const char *path, const char *txid, XslNetwork network,
                                           XslWalletPassphrase password, void *ctx,
                                           const XslRpcClient *client, XslPendingObservation *obs,
@@ -178,22 +212,7 @@ static XslPendingStatus pending_status(const char *path, const char *txid, XslNe
     obs->rpc = xsl_rpc_pin(client, &node);
     if (obs->rpc != XSL_RPC_CALL_OK) { r = XSL_PENDING_STATUS_RPC; goto done; }
     if (private_only) {
-        XslWalletTip before, after;
-        XslPreviewStatus status = xsl_wallet_read_tip(node, network, &before, &obs->rpc);
-        if (status != XSL_PREVIEW_OK) {
-            r = status == XSL_PREVIEW_CHAIN ? XSL_PENDING_STATUS_WRONG_NETWORK : XSL_PENDING_STATUS_RPC;
-            goto done;
-        }
-        r = check_node(node, normalized, &local, obs, NULL);
-        if (r == XSL_PENDING_STATUS_RPC) goto done;
-        status = xsl_wallet_read_tip(node, network, &after, &obs->rpc);
-        if (status != XSL_PREVIEW_OK || before.height != after.height ||
-            memcmp(before.id, after.id, sizeof before.id) ||
-            (r == XSL_PENDING_STATUS_CONFIRMED && obs->height > after.height)) {
-            obs->height = 0;
-            obs->block_hash[0] = 0;
-            r = status == XSL_PREVIEW_RPC ? XSL_PENDING_STATUS_RPC : XSL_PENDING_STATUS_STALE;
-        }
+        r = stable_exact(node, network, normalized, &local, obs);
         goto done;
     }
     XslRpcAnswer info;
