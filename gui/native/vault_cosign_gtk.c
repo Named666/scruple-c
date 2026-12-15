@@ -46,7 +46,7 @@ typedef struct {
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset, *open_json;
     GtkWidget *copy_code, *copy_json, *copy_notice, *save_json, *sign_hd, *sign_stored, *finalize, *copy_final, *submit, *phone_qr;
     char *final_hex;
-    GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json;
+    GtkWidget *merge_panel, *merge_input, *merge_code, *merge_json, *merge_scan;
     ReviewResult *result;
     XslMsQrAssembler *frames;
     GCancellable *cancel;
@@ -645,28 +645,52 @@ static char *request_code(Dialog *ui, GtkTextBuffer *buffer, char *code)
     return joined;
 }
 
-static gboolean scanned_request(const char *raw, void *context)
+typedef struct {
+    XslMsQrAssembler *frames;
+    char *code;
+} CameraSpend;
+
+static gboolean scanned_spend(const char *raw, void *context)
 {
-    Dialog *ui = context;
-    if (ui->destroyed || ui->cancel) return TRUE;
-    if (g_ascii_strncasecmp(raw, "xslms1:p:", 9) && g_ascii_strncasecmp(raw, "xslms1:c:", 9))
-        return FALSE;
-    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input));
-    char *code = request_code(ui, buffer, g_strdup(raw));
-    if (!code) { invalidate_copy(ui); return FALSE; }
-    if (g_ascii_strncasecmp(code, "xslms1:p:", 9)) { g_free(code); return FALSE; }
-    gtk_text_buffer_set_text(buffer, code, -1);
-    gtk_label_set_text(GTK_LABEL(ui->summary), "Scanned cosign request. Choose Review request to check it.");
-    g_free(code);
-    return TRUE;
+    CameraSpend *scan = context;
+    const char *code = raw;
+    size_t n = strlen(raw);
+    XslMsQrProgress result = {0};
+    if (!g_ascii_strncasecmp(raw, "xslms1:c:", 9)) {
+        if (n > FRAME_CAP || xsl_msqr_assembler_feed(scan->frames, raw, n, &result) != XSL_MSQR_CHUNK_OK ||
+            !result.completed) return FALSE;
+        code = result.completed;
+        n = result.length;
+    }
+    XslCosignRequest *decoded = NULL;
+    gboolean valid = n <= CODE_CAP && strlen(code) == n &&
+        !g_ascii_strncasecmp(code, "xslms1:p:", 9) && xsl_cosign_decode(code, n, &decoded);
+    if (valid) scan->code = g_strndup(code, n);
+    xsl_cosign_free(decoded);
+    free(result.completed);
+    return valid;
 }
 
 static void scan_request(GtkButton *button, Dialog *ui)
 {
-    (void)button;
-    if (ui->cancel || ui->destroyed || ui->submitting || ui->saving) return;
+    gboolean merge = GTK_WIDGET(button) == ui->merge_scan;
+    if (ui->cancel || ui->destroyed || ui->submitting || ui->saving ||
+        (merge && (!ui->result || !ui->result->tagged))) return;
     GtkWidget *parent = g_object_ref(ui->dialog);
-    scruple_gui_camera_scan(GTK_WINDOW(parent), scanned_request, ui);
+    CameraSpend scan = {.frames=xsl_msqr_assembler_new_limited(CODE_CAP)};
+    if (scan.frames) {
+        scruple_gui_camera_scan(GTK_WINDOW(parent), scanned_spend, &scan);
+        xsl_msqr_assembler_free(scan.frames);
+        if (scan.code && !ui->destroyed && !ui->cancel) {
+            GtkWidget *destination = merge ? ui->merge_input : ui->input;
+            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(destination)), scan.code, -1);
+            if (!merge) xsl_msqr_assembler_reset(ui->frames);
+            gtk_label_set_text(GTK_LABEL(ui->summary), merge ?
+                "Scanned cosigner response. Choose Merge tagged response to verify it against the reviewed spend." :
+                "Scanned cosign request. Choose Review request to check it.");
+        }
+        g_free(scan.code);
+    }
     g_object_unref(parent);
 }
 
@@ -1302,6 +1326,10 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->merge_json,"clicked",G_CALLBACK(inspect),ui);
     gtk_box_pack_start(GTK_BOX(merge_actions),ui->merge_code,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(merge_actions),ui->merge_json,FALSE,FALSE,0);
+    ui->merge_scan = gtk_button_new_with_label("Scan cosigner response…");
+    gtk_widget_set_name(ui->merge_scan,"cosign-scan-response");
+    g_signal_connect(ui->merge_scan,"clicked",G_CALLBACK(scan_request),ui);
+    gtk_box_pack_start(GTK_BOX(merge_actions),ui->merge_scan,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(merge_box),merge_actions,FALSE,FALSE,0);
     gtk_container_add(GTK_CONTAINER(ui->merge_panel),merge_box);
     gtk_box_pack_start(GTK_BOX(box),ui->merge_panel,FALSE,FALSE,0);
