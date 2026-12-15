@@ -12,6 +12,8 @@
 
 enum { CODE_CAP = 2 * 1024 * 1024, FRAME_CAP = 4096 };
 
+typedef struct { char *text, *tagged, *json; } ReviewResult;
+
 typedef struct {
     const ScrupleDevnet *node;
     GtkWindow *owner;
@@ -20,6 +22,8 @@ typedef struct {
     void *match_context;
     GDestroyNotify release_context;
     GtkWidget *dialog, *input, *review, *review_json, *summary, *reset;
+    GtkWidget *copy_code, *copy_json, *copy_notice;
+    ReviewResult *result;
     XslMsQrAssembler *frames;
     GCancellable *cancel;
     gboolean destroyed;
@@ -40,9 +44,45 @@ static void release_request(gpointer data)
     g_free(r);
 }
 
+static void release_result(gpointer data)
+{
+    ReviewResult *r = data;
+    if (!r) return;
+    g_free(r->text);
+    free(r->tagged);
+    free(r->json);
+    g_free(r);
+}
+
+static void set_copy_state(Dialog *ui)
+{
+    gtk_widget_set_sensitive(ui->copy_code,ui->result && ui->result->tagged);
+    gtk_widget_set_sensitive(ui->copy_json,ui->result && ui->result->json);
+}
+
+static void invalidate_copy(Dialog *ui)
+{
+    g_clear_pointer(&ui->result,release_result);
+    set_copy_state(ui);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),"");
+}
+
+static void copy_review(GtkButton *button, Dialog *ui)
+{
+    if (!ui->result || ui->cancel || ui->destroyed) return;
+    gboolean json = GTK_WIDGET(button) == ui->copy_json;
+    const char *value = json ? ui->result->json : ui->result->tagged;
+    if (!value) return;
+    GtkClipboard *board = gtk_widget_get_clipboard(ui->dialog,GDK_SELECTION_CLIPBOARD);
+    gtk_clipboard_set_text(board,value,-1);
+    gtk_label_set_text(GTK_LABEL(ui->copy_notice),json ?
+        "Copied request JSON. It has no network tag." : "Copied the reviewed private devnet request code.");
+}
+
 static void release_dialog(gpointer data)
 {
     Dialog *ui = data;
+    release_result(ui->result);
     xsl_msqr_assembler_free(ui->frames);
     g_free((char *)ui->selected_rpc.loopback);
     g_free((char *)ui->selected_rpc.cookie_path);
@@ -148,18 +188,21 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
     const XslRpcClient config = {r->endpoint, r->cookie, r->timeout_ms};
     XslRpcPin *pin = NULL;
     char *text, *normalized = NULL;
+    ReviewResult *reviewed = g_new0(ReviewResult,1);
     const char *code = r->code;
     size_t length = strlen(code);
     if (r->json) {
         if (!xsl_cosign_json_to_code(code,length,XSL_DEVNET,&normalized,&length)) {
-            g_task_return_pointer(task,g_strdup("Invalid Rust PartialTx JSON for private devnet review."),g_free);
+            reviewed->text = g_strdup("Invalid Rust PartialTx JSON for private devnet review.");
+            g_task_return_pointer(task,reviewed,release_result);
             return;
         }
         code = normalized;
     }
     if (g_cancellable_is_cancelled(cancel)) {
         free(normalized);
-        g_task_return_pointer(task,NULL,g_free);
+        release_result(reviewed);
+        g_task_return_pointer(task,NULL,release_result);
         return;
     }
     if (xsl_rpc_pin(&config, &pin) == XSL_RPC_CALL_OK) {
@@ -167,6 +210,16 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         XslCosignInspectionStatus status = xsl_wallet_cosign_inspect(pin, code, length,
                 xsl_verify_signature_reference, NULL, is_cancelled, cancel, &result);
         xsl_rpc_unpin(pin);
+        if (status.review == XSL_COSIGN_REVIEW_OK && status.anchor == XSL_COSIGN_ANCHOR_OK &&
+            !g_cancellable_is_cancelled(cancel)) {
+            XslCosignRequest *parsed = NULL;
+            if (xsl_cosign_decode(code,length,&parsed)) {
+                size_t n;
+                (void)xsl_cosign_encode(parsed,&reviewed->tagged,&n);
+                (void)xsl_cosign_json_encode(parsed,&reviewed->json,&n);
+                xsl_cosign_free(parsed);
+            }
+        }
         if (status.review != XSL_COSIGN_REVIEW_OK || status.anchor != XSL_COSIGN_ANCHOR_OK)
             text = g_strdup(message(status));
         else if (!ui->match) text = summary(&result, NULL, NULL);
@@ -185,23 +238,25 @@ static void read_request(GTask *task, gpointer source, gpointer data, GCancellab
         g_free(text);
         text = labeled;
     }
-    g_task_return_pointer(task, text, g_free);
+    reviewed->text = text;
+    g_task_return_pointer(task,reviewed,release_result);
 }
 
 static void finished(GObject *source, GAsyncResult *result, gpointer unused)
 {
     (void)unused;
     Dialog *ui = g_object_get_data(source, "scruple-cosign");
-    char *text = g_task_propagate_pointer(G_TASK(result), NULL);
+    ReviewResult *reviewed = g_task_propagate_pointer(G_TASK(result), NULL);
     g_clear_object(&ui->cancel);
     if (!ui->destroyed) {
         gtk_widget_set_sensitive(ui->review, TRUE);
         gtk_widget_set_sensitive(ui->review_json, TRUE);
         gtk_widget_set_sensitive(ui->reset, TRUE);
         gtk_text_view_set_editable(GTK_TEXT_VIEW(ui->input), TRUE);
-        gtk_label_set_text(GTK_LABEL(ui->summary), text ? text : "Review cancelled.");
-    }
-    g_free(text);
+        ui->result = reviewed;
+        set_copy_state(ui);
+        gtk_label_set_text(GTK_LABEL(ui->summary), reviewed ? reviewed->text : "Review cancelled.");
+    } else release_result(reviewed);
 }
 
 static void destroyed(GtkWidget *dialog, Dialog *ui)
@@ -214,6 +269,7 @@ static void destroyed(GtkWidget *dialog, Dialog *ui)
 static void changed(GtkTextBuffer *buffer, Dialog *ui)
 {
     (void)buffer;
+    invalidate_copy(ui);
     gtk_label_set_text(GTK_LABEL(ui->summary), "");
 }
 
@@ -232,6 +288,7 @@ static void reset_frames(GtkButton *button, Dialog *ui)
 {
     (void)button;
     if (ui->cancel) return;
+    invalidate_copy(ui);
     xsl_msqr_assembler_reset(ui->frames);
     gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(ui->input)), "", 0);
     gtk_label_set_text(GTK_LABEL(ui->summary), "Cleared request and collected frames.");
@@ -284,6 +341,7 @@ static void inspect(GtkButton *button, Dialog *ui)
 {
     const gboolean json = GTK_WIDGET(button) == ui->review_json;
     if (ui->cancel || ui->destroyed) return;
+    invalidate_copy(ui);
     const XslRpcClient rpc = ui->node ?
         (XslRpcClient){ui->node->endpoint, ui->node->cookie, 3000} : ui->selected_rpc;
     if ((ui->node && ui->node->pid <= 0) || !rpc.loopback || !*rpc.loopback ||
@@ -382,6 +440,25 @@ static void open_review(GtkWindow *parent, const ScrupleDevnet *node,
     g_signal_connect(ui->reset,"clicked",G_CALLBACK(reset_frames),ui);
     gtk_box_pack_start(GTK_BOX(actions),ui->reset,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(box),actions,FALSE,FALSE,0);
+
+    GtkWidget *copies = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    ui->copy_code = gtk_button_new_with_label("Copy reviewed code");
+    ui->copy_json = gtk_button_new_with_label("Copy reviewed JSON");
+    ui->copy_notice = gtk_label_new("");
+    gtk_label_set_line_wrap(GTK_LABEL(ui->copy_notice),TRUE);
+    gtk_label_set_xalign(GTK_LABEL(ui->copy_notice),0);
+    gtk_widget_set_name(ui->copy_code,"cosign-copy-code");
+    gtk_widget_set_name(ui->copy_json,"cosign-copy-json");
+    gtk_widget_set_name(ui->copy_notice,"cosign-copy-notice");
+    gtk_widget_set_tooltip_text(ui->copy_code,"Copy the request and existing approvals. This does not sign or send.");
+    gtk_widget_set_tooltip_text(ui->copy_json,"Copy offline request JSON and existing approvals, without a network tag.");
+    g_signal_connect(ui->copy_code,"clicked",G_CALLBACK(copy_review),ui);
+    g_signal_connect(ui->copy_json,"clicked",G_CALLBACK(copy_review),ui);
+    set_copy_state(ui);
+    gtk_box_pack_start(GTK_BOX(copies),ui->copy_code,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(copies),ui->copy_json,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(box),copies,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(box),ui->copy_notice,FALSE,FALSE,0);
 
     GtkWidget *out_scroll = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(out_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
