@@ -19,7 +19,7 @@ typedef const char *(*XslRpcSubmitBump)(XslNetwork, XslStore *, const uint8_t *,
 
 typedef const char *(*XslRpcSubmitBlock)(XslNetwork, XslStore *, XslProof **,
                                           const uint8_t *, size_t, const XslBlockWire *,
-                                          XslIndexedHeader *, int *, char error[192]);
+                                          XslIndexedHeader *, int *, int active_only, char error[192]);
 
 typedef struct { XslHash hash; int seen; } XslRpcAddress;
 typedef int (*XslRpcPoolHistory)(XslStore *, uint64_t, XslMempoolHistoryVisitor, void *);
@@ -44,7 +44,7 @@ XslRpc *xsl_rpc_start(XslNetwork, const char *database, const char *host, const 
                       XslRpcPeerCount, XslRpcReadPool, XslRpcReadTx, XslRpcReadProofs, XslRpcSubmitTx,
                       XslRpcSubmitBlock, XslRpcSubmitBump, XslRpcTemplate, XslRpcSeenPool, XslRpcPoolHistory,
                       XslRpcAddPeer, void *peer_context, const char *static_token,
-                      const char *mirror_cookie, char bound_port[6]);
+                      const char *mirror_cookie, int enable_mainnet_mining, char bound_port[6]);
 void xsl_rpc_stop(XslRpc *);
 
 #endif

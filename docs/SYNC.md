@@ -181,9 +181,9 @@ the Rust CLI's `./data` default. The C node uses the Rust reference's
 18333 P2P / 18332 RPC defaults and built-in seed names,
 unless `--no-dns-seeds` is supplied. The opt-in is required before any
 data directory or network is opened. Local tests cover mainnet genesis,
-Rust HELLO, historical block replay, and restart. This does not establish public chain sync
-or readiness for funds. Mainnet mining and templates are still disabled
-in the C daemon.
+Rust HELLO, historical block replay, and restart. This does not establish
+public chain sync or readiness for funds. Solo mining requires a separate
+[`--enable-mainnet-mining` opt-in](MINING.md#enable-solo-mainnet-mining).
 
 Bind to a local or public IPv4/IPv6 interface. Configure up to eight explicit
 `--sync-peer HOST:PORT` endpoints (bracket IPv6 literals); hostnames resolve

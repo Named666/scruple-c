@@ -219,6 +219,11 @@ mining. Node shutdown cancels the job. Like Rust's synchronous path, this
 mode does not restart on a new peer tip; for live progress and stale-tip
 cancellation, prefer `--continuous`.
 
+On mainnet, both RPC methods require [explicit solo-mining opt-in](MINING.md#enable-solo-mainnet-mining).
+The native RPC job checks for a peer and the same validated tip between
+batches; if the tip advances or the last peer disconnects, submit a fresh
+`mine` request after rechecking sync.
+
 These tests do not require a Rust node alongside C for mining, and do not
 verify public-testnet operation. Some address diagnostic strings and
 exact fee-rate tie ordering differ.

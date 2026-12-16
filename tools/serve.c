@@ -1680,7 +1680,8 @@ static const char *submitted_header_error(XslHeaderStatus status)
 
 static const char *rpc_submit_block(XslNetwork net, XslStore *store, XslProof **proof,
                                       const uint8_t *bytes, size_t size, const XslBlockWire *block,
-                                      XslIndexedHeader *accepted, int *became_tip, char error[192])
+                                      XslIndexedHeader *accepted, int *became_tip, int active_only,
+                                      char error[192])
 {
     static const char unavailable[] = "Could not read block chain state";
     if (!xsl_store_read_begin(store)) return unavailable;
@@ -1723,6 +1724,18 @@ lookup_done:
     }
     XslBlockStatus body = XSL_BLOCK_BACKEND;
     XslPrunedReorg pruned = {0};
+    if (active_only) {
+        /* The writer atomically checks active parent and best header again.
+         * A stale local solution must not become a stored losing fork. */
+        XslStoreStatus status = xsl_store_connect_mined(store, accepted, bytes, size,
+                                                        xsl_verify_signature_reference, NULL, &body);
+        if (status == XSL_STORE_STALE) return "active mining tip changed; retry";
+        if (status != XSL_STORE_OK) return "Could not commit active mined block";
+        *became_tip = 1;
+        prune_after_tip(store);
+        xsl_relay_tip(0, accepted);
+        return NULL;
+    }
     XslStoreStatus result = xsl_node_commit_block(net, store, accepted, bytes, size, 0, 1,
                                                   &block_events, &body, became_tip, &pruned);
     if (result == XSL_STORE_OK) return NULL;
@@ -1973,6 +1986,7 @@ static int listen_on(const char *host, const char *service)
 enum { NODE_PATH_MAX = 4096 };
 typedef struct {
     const char *network, *directory, *bind, *port;
+    int enable_mainnet_mining;
     char host_storage[NI_MAXHOST], port_storage[6];
     char database[NODE_PATH_MAX];
 } NamedNode;
@@ -1982,7 +1996,7 @@ typedef struct {
 static int node_option_arity(const char *key)
 {
     static const char *const flags[] = {"--no-listen", "--no-dns-seeds", "--seed-mode", "--txindex",
-        "--mining-full-memory", "--experimental-mainnet"};
+        "--mining-full-memory", "--experimental-mainnet", "--enable-mainnet-mining"};
     static const char *const one[] = {"--network", "--data-dir", "--p2p", "--rpc", "--peer",
         "--sync-peer", "--seed", "--external-addr", "--max-inbound", "--prune", "--rpc-token", "--rpc-cookie",
         "--mining-threads"};
@@ -2021,6 +2035,10 @@ static int parse_named_node(int argc, char **argv, NamedNode *out)
             if (mainnet_opt_in) return 0;
             mainnet_opt_in = 1;
         }
+        if (!strcmp(key, "--enable-mainnet-mining")) {
+            if (out->enable_mainnet_mining) return 0;
+            out->enable_mainnet_mining = 1;
+        }
         i += arity + 1;
     }
     if (!out->network || (strcmp(out->network, "devnet") && strcmp(out->network, "testnet") &&
@@ -2030,6 +2048,10 @@ static int parse_named_node(int argc, char **argv, NamedNode *out)
     }
     if ((!strcmp(out->network, "mainnet")) != mainnet_opt_in) {
         fputs("Use --experimental-mainnet only with node --network mainnet.\n", stderr);
+        return 0;
+    }
+    if (out->enable_mainnet_mining && !mainnet_opt_in) {
+        fputs("--enable-mainnet-mining requires experimental mainnet.\n", stderr);
         return 0;
     }
     if (mainnet_opt_in && !out->directory) {
@@ -2100,7 +2122,7 @@ int main(int argc, char **argv)
                         " [--mine-testnet PAYOUT_HASH BLOCKS|continuous RELAY_IP:PORT OBSERVER_IP:PORT]"
                         " [--mining-threads COUNT] [--mining-full-memory]\n"
                         "       %s node --network devnet|testnet|mainnet [--experimental-mainnet]"
-                        " [--data-dir DIR] [--p2p HOST:PORT]"
+                        " [--enable-mainnet-mining] [--data-dir DIR] [--p2p HOST:PORT]"
                         " [--rpc LOOPBACK:PORT] [--peer HOST:PORT ...] [node options]\n", argv[0], argv[0]);
         return 2;
     }
@@ -2155,7 +2177,8 @@ int main(int argc, char **argv)
             continue;
         }
 #ifdef XSL_FOLLOW_ENABLED
-        if (named && !strcmp(argv[i], "--experimental-mainnet")) continue;
+        if (named && (!strcmp(argv[i], "--experimental-mainnet") ||
+                      !strcmp(argv[i], "--enable-mainnet-mining"))) continue;
         if (named && (!strcmp(argv[i], "--network") || !strcmp(argv[i], "--data-dir") ||
                       !strcmp(argv[i], "--p2p"))) {
             ++i; /* Already checked by parse_named_node(). */
@@ -2607,7 +2630,8 @@ int main(int argc, char **argv)
         char bound[6];
         rpc = xsl_rpc_start(net, database, rpc_host, rpc_port, xsl_relay_connected, rpc_read_pool, rpc_read_tx, rpc_read_proofs, rpc_submit_tx,
                             rpc_submit_block, rpc_submit_bump, prepare_mining_template_to, rpc_seen_pool, rpc_pool_history,
-                            rpc_add_peer, &outbound, rpc_token, rpc_cookie_mirror, bound);
+                            rpc_add_peer, &outbound, rpc_token, rpc_cookie_mirror,
+                            launch.enable_mainnet_mining, bound);
         xsl_rpc_clear_token(rpc_token);
         if (!rpc) {
             fputs("Could not start local RPC or write its private cookie.\n", stderr);
