@@ -12,16 +12,15 @@ from pathlib import Path
 
 from ws_loopback import header, recv_frame, send, upgrade
 
-BITS = 0x207FFFFF
+BITS = {"devnet": 0x207FFFFF, "mainnet": 0x1E0FFFFF}
 DIFF = 1
 PAYOUT = "xsl1:" + "11" * 32
-HEADER = struct.pack("<B32s32sQIQ", 1, b"\x11" * 32, b"\x22" * 32, 1796256000, BITS, 77)
 SEED = b"\x5a" * 32
 RANGES = [(75, 82), (300, 304), (700, 705)]
 
 
-def expected(oracle):
-    lines = "\n".join(f"w {BITS:08x} {DIFF} {first} {last} 3" for first, last in RANGES) + "\n"
+def expected(oracle, network):
+    lines = "\n".join(f"w {BITS[network]:08x} {DIFF} {first} {last} 3" for first, last in RANGES) + "\n"
     out = subprocess.check_output([oracle], input=lines, text=True, timeout=30)
     result = []
     for line, (first, last) in zip(out.splitlines(), RANGES, strict=True):
@@ -35,8 +34,10 @@ def msg(ws, item):
     send(ws, 1, json.dumps(item, ensure_ascii=False).encode())
 
 
-def job(first, last, clean):
-    return dict(type="job", job_id="reused-\u0394", height=10, header_hex=HEADER.hex(),
+def job(network, first, last, clean):
+    raw = struct.pack("<B32s32sQIQ", 1, b"\x11" * 32, b"\x22" * 32,
+                      1796256000, BITS[network], 77)
+    return dict(type="job", job_id="reused-\u0394", height=10, header_hex=raw.hex(),
                 seed_hash=SEED.hex(), share_difficulty=DIFF,
                 nonce_start=first, nonce_end=last, clean_jobs=clean)
 
@@ -83,39 +84,39 @@ def framed(item):
     return header(1, len(body)) + body
 
 
-def command(binary, listener, mode="light"):
+def command(binary, listener, network, mode="light"):
     return [binary, "--pool", f"ws://127.0.0.1:{listener.getsockname()[1]}/ws",
-            "--network", "devnet", "--to", PAYOUT, "--threads", "3", "--worker", "oracle-fixture", "--mode", mode]
+            "--network", network, "--to", PAYOUT, "--threads", "3", "--worker", "oracle-fixture", "--mode", mode]
 
 
-def run(binary, hits, mode):
+def run(binary, hits, mode, network):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(10)
-        with subprocess.Popen(command(binary, listener, mode), stdout=subprocess.PIPE,
+        with subprocess.Popen(command(binary, listener, network, mode), stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env=os.environ, bufsize=0) as proc:
             try:
                 conn, _ = listener.accept()
                 with conn, conn.makefile("rb") as file:
                     conn.settimeout(90 if mode == "full" else 10)
                     start(conn, file)
-                    msg(conn, job(0, 70, True))
-                    welcome(conn)
-                    msg(conn, job(*RANGES[0], True))
+                    msg(conn, job(network, 0, 70, True))
+                    welcome(conn, network)
+                    msg(conn, job(network, *RANGES[0], True))
                     req = verify(conn, file, hits[0], 0, reject_first=True)
                     # Both jobs are delivered in one read burst; only the clean
                     # replacement is eligible, even though it reuses the ID.
-                    conn.sendall(framed(job(200, 299, False)) + framed(job(*RANGES[1], True)))
+                    conn.sendall(framed(job(network, 200, 299, False)) + framed(job(network, *RANGES[1], True)))
                     req = verify(conn, file, hits[1], req)
                     # A last job before CLOSE must not cross the reconnect.
-                    conn.sendall(framed(job(600, 699, True)) + b"\x88\x02\x03\xe8")
+                    conn.sendall(framed(job(network, 600, 699, True)) + b"\x88\x02\x03\xe8")
                 conn, _ = listener.accept()
                 with conn, conn.makefile("rb") as file:
                     conn.settimeout(10)
                     start(conn, file)
-                    welcome(conn)
-                    msg(conn, job(*RANGES[2], True))
+                    welcome(conn, network)
+                    msg(conn, job(network, *RANGES[2], True))
                     req = verify(conn, file, hits[2], req)
                     assert req == sum(map(len, hits))
                     # Wait for the last accepted acknowledgement to be applied.
@@ -138,12 +139,12 @@ def run(binary, hits, mode):
                     proc.kill()
 
 
-def wrong_network(binary):
+def wrong_network(binary, network):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(5)
-        with subprocess.Popen(command(binary, listener), stderr=subprocess.PIPE) as proc:
+        with subprocess.Popen(command(binary, listener, network), stderr=subprocess.PIPE) as proc:
             try:
                 conn, _ = listener.accept()
                 with conn, conn.makefile("rb") as file:
@@ -159,7 +160,9 @@ def wrong_network(binary):
 
 if __name__ == "__main__":
     binary, oracle = (Path(arg).resolve() for arg in sys.argv[1:3])
-    mode = sys.argv[3] if len(sys.argv) == 4 else "light"
-    run(binary, expected(oracle), mode)
-    wrong_network(binary)
-    print(f"native pool miner ({mode}): Rust-exact RandomX shares, clean replacement, reconnect and shutdown")
+    mode = sys.argv[3] if len(sys.argv) > 3 else "light"
+    network = sys.argv[4] if len(sys.argv) > 4 else "devnet"
+    assert mode in ("light", "full") and network in BITS and len(sys.argv) <= 5
+    run(binary, expected(oracle, network), mode, network)
+    wrong_network(binary, network)
+    print(f"native pool miner ({network}, {mode}): Rust-exact RandomX shares, clean replacement, reconnect and shutdown")

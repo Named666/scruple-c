@@ -424,4 +424,5 @@ jobs:
           WALLET_LIBARGON2=1 RANDOMX_INCLUDE_DIR="$rx_dir/include" RANDOMX_LIBRARY="$rx_dir/lib/librandomx.a" ./nob pool-mine
           python3 tests/pool/runner_loopback.py build/scruple-c-pool-mine upstream/target/release/examples/c_pool_oracle light
           python3 tests/pool/runner_loopback.py build/scruple-c-pool-mine upstream/target/release/examples/c_pool_oracle full
+          python3 tests/pool/runner_loopback.py build/scruple-c-pool-mine upstream/target/release/examples/c_pool_oracle light mainnet
           python3 tests/pool/wallet_loopback.py build/scruple-c-pool-mine upstream/target/release/scruple upstream/target/release/examples/c_pool_wallet_fixture

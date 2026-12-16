@@ -255,7 +255,10 @@ The isolated runner fixture checks 19 actual RandomX nonce/hash pairs
 against the Rust reference in each of light and full mode. It also covers
 pre-Welcome work suppression, a clean replacement with a reused job ID,
 reconnect, accepted/rejected accounting, wrong-network rejection, and
-shutdown. This verifies a local pool exchange, not public-pool acceptance.
+shutdown. The mainnet-mode loopback test also uses the official initial
+mainnet target and checks each submitted share against Rust v0.0.7. The
+pool job and payout are synthetic, and the server is on loopback. This does
+not verify public pool acceptance, network-block discovery, or payouts.
 An independent loopback pool also compares C's Hello payout against the
 stock Rust miner using plaintext and encrypted wallets, a leading change
 key, an all-change wallet, and an explicit override. Automatic wallet
