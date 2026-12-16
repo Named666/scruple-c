@@ -23,7 +23,9 @@
 
 #define IP_SCORE_MAX XSL_PEER_BAN_MAX
 enum { SESSION_MAX = XSL_RELAY_SESSION_MAX, MAX_BEHIND = 16, STEM_POOL_MAX = 1024, FLUFFED_CACHE_MAX = 8192, BAN_THRESHOLD = 100 };
-#define STEM_EMBARGO_SECONDS UINT64_C(20)
+#define STEM_EPOCH_MS UINT64_C(600000)
+#define STEM_EMBARGO_MIN_MS UINT64_C(10000)
+#define STEM_EMBARGO_MAX_MS UINT64_C(30000)
 #define DEFAULT_BAN_SECONDS UINT64_C(3600)
 
 typedef struct { XslHash txid; uint8_t *bytes; size_t len; uint64_t deadline; } StemEntry;
@@ -605,11 +607,13 @@ static int random_below(uint64_t bound, uint64_t *out)
     return 1;
 }
 
-static uint64_t monotonic_seconds(void)
+static uint64_t stem_embargo_ms(void)
 {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0) return 0;
-    return (uint64_t)ts.tv_sec;
+    uint64_t offset;
+    if (random_below(STEM_EMBARGO_MAX_MS - STEM_EMBARGO_MIN_MS + 1, &offset))
+        return STEM_EMBARGO_MIN_MS + offset;
+    /* Preserve the fallback relay path if the random source is unavailable. */
+    return (STEM_EMBARGO_MIN_MS + STEM_EMBARGO_MAX_MS) / 2;
 }
 
 static int relay_txid(const uint8_t *bytes, size_t len, XslHash txid)
@@ -717,7 +721,7 @@ static size_t select_stem_peer(uint64_t sender, uint64_t now)
 {
     int current_valid = ready_peer_index(stem_epoch_peer) >= 0;
     if (!stem_epoch_started || now < stem_epoch_started ||
-        now - stem_epoch_started >= 600 || !current_valid) {
+        now - stem_epoch_started >= STEM_EPOCH_MS || !current_valid) {
         stem_epoch_started = now;
         clear_stem_routes();
         size_t selected = random_peer_index(0);
@@ -781,14 +785,16 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
     }
     if (is_fluffed(id)) { pthread_mutex_unlock(&lock); return; }
 
-    uint64_t now = monotonic_seconds(), chance = 0;
+    int64_t timestamp = mono_ms();
+    uint64_t chance = 0;
     /* Rust forwards an inbound stem with probability 0.85, otherwise it fluffs. */
-    if (forwarded && (!now || !random_below(10000, &chance) || chance >= 8500)) {
+    if (timestamp < 0 || (forwarded && (!random_below(10000, &chance) || chance >= 8500))) {
         fluff_locked(origin, id, bytes, len);
         pthread_mutex_unlock(&lock);
         return;
     }
 
+    uint64_t now = (uint64_t)timestamp;
     size_t selected = select_stem_peer(origin, now);
     size_t pending = stem_find(id);
     if (pending == SIZE_MAX && (stem_count == STEM_POOL_MAX || (forwarded && selected == SIZE_MAX))) {
@@ -808,7 +814,7 @@ void xsl_relay_tx(uint64_t origin, uint8_t kind, const uint8_t *bytes, size_t le
         memcpy(stem_pool[pending].txid, id, 32);
         stem_pool[pending].bytes = saved;
         stem_pool[pending].len = len;
-        stem_pool[pending].deadline = now + STEM_EMBARGO_SECONDS;
+        stem_pool[pending].deadline = now + stem_embargo_ms();
     }
     if (selected != SIZE_MAX) (void)queue_tx_locked(origin, XSL_P2P_MSG_TX_STEM, bytes, len, selected);
     else if (forwarded) fluff_locked(origin, id, bytes, len);
@@ -830,8 +836,9 @@ void xsl_relay_requeued(const XslHash id, const uint8_t *bytes, size_t len)
 
 void xsl_relay_tick(void)
 {
-    uint64_t now = monotonic_seconds();
-    if (!now) return;
+    int64_t timestamp = mono_ms();
+    if (timestamp < 0) return;
+    uint64_t now = (uint64_t)timestamp;
     pthread_mutex_lock(&lock);
     for (size_t i = 0; i < stem_count;) {
         StemEntry *entry = &stem_pool[i];
