@@ -23,7 +23,8 @@ fn main() {
     assert!(invite.callback_url.is_none());
     let mode = std::env::args().nth(2);
     let rotating = mode.as_deref() == Some("rotating");
-    let paper = mode.as_deref() == Some("paper");
+    let raw = mode.as_deref() == Some("paper-hex");
+    let paper = raw || mode.as_deref() == Some("paper");
     let seed = Mnemonic::from_entropy(&[0; 16]).unwrap().to_seed("");
     assert_eq!(invite.initiator_pubkey, derive_multisig_pubkey(&seed, invite.account, 0));
     let remote_extra: Vec<_> = if rotating {
@@ -33,7 +34,12 @@ fn main() {
     let mut incorrect = invite.session_id;
     incorrect[0] ^= 1;
     if incorrect == [0; 8] { incorrect[1] = 2; }
-    if paper {
+    if raw {
+        let invalid = [255; scruple::crypto::PK_LEN];
+        assert!(scruple::crypto::validate_public_key_curve(&invalid).is_err());
+        scruple::crypto::validate_public_key_curve(&key).unwrap();
+        println!("{}\n{}", hex::encode(invalid), hex::encode_upper(key));
+    } else if paper {
         for net in [scruple::params::Network::Testnet, invite.network] {
             let share = KeySharePayload::create_signed(net, CosignerRole::Phone,
                 "Untrusted label".into(), key, &secret).unwrap();
