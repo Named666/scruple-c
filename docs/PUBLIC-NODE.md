@@ -107,8 +107,25 @@ in C and compared every raw block, header, cumulative work and complete UTXO
 set with Rust `f93e2e6`. C restarted at 2,111 before accepting 2,112, which
 crosses the first RandomX seed transition. Reproduce with
 `tests/p2p/fetch_mainnet_fixture.py` and
-`tests/p2p/mainnet_transition_roundtrip.py`. This does not establish full
-live mainnet catch-up; see the [readiness review](MAINNET-READINESS.md).
+`tests/p2p/mainnet_transition_roundtrip.py`. This historical replay is
+complementary to the live sync evidence below.
+
+## Live mainnet observer evidence
+
+On 2026-12-16, the outbound-only C observer caught up to the independent Rust
+`f93e2e6` node at height 3,676, tip
+`03eeb532cdf29c1c17b10b6324cc3f311150c5105589f799c4404bad5a1eaf24`. All
+active consensus headers and per-block work matched from genesis. The full
+8,342-entry UTXO set matched exactly, as did all 288 block bodies retained by
+the pruned C node. After a clean restart, C recovered height 3,675, passed
+SQLite integrity checking, and synchronized the next block.
+
+For the serving check, an isolated Rust consumer connected only to an isolated
+C copy. Rust accepted C-served blocks 3,406–3,676; the resulting headers,
+work, retained block bytes and full UTXO set matched. This confirms observer
+sync and serving at the recorded snapshot. It does not clear the remaining
+crash-interruption, reorganization, adversarial peer, or mining-safety gates
+in the [readiness review](MAINNET-READINESS.md).
 
 The primary differential suite targets the pinned [Rust v0.0.7 release][v007].
 For backward compatibility, the same CI job also repeats the historical

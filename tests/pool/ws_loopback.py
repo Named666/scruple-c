@@ -140,6 +140,12 @@ def run(probe, mode, context=None, cafile="-", host="127.0.0.1"):
 
 if __name__ == "__main__":
     probe = Path(sys.argv[1] if len(sys.argv) > 1 else "build/pool-ws-probe").resolve()
+    pool_miner = probe.with_name("scruple-c-pool-mine")
+    if pool_miner.is_file():
+        rejected = subprocess.run([str(pool_miner), "--pool", "wss://pool.invalid/ws",
+                                   "--network", "mainnet", "--to", "xsl1:" + "00" * 32],
+                                  capture_output=True, timeout=5)
+        assert rejected.returncode == 2 and b"network devnet|testnet" in rejected.stderr, rejected.stderr
     run(probe, "good")
     run(probe, "limit")
     with tempfile.TemporaryDirectory() as tmp:

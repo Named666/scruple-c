@@ -234,6 +234,10 @@ include and library settings:
 build/scruple-c-pool-mine --pool "$POOL_URL" --network testnet --to "$XSL_PAYOUT" --threads 4 --mode light
 ~~~
 
+Mainnet is currently rejected by the C pool miner. Pool jobs do not prove
+agreement with the node's validated chain, and this route has no independent
+relay/observer gate.
+
 Specify the network and give either a payout with --to (alias --address)
 or an existing private wallet with --wallet. If both are present, --to
 takes precedence and the wallet is not read. Wallet selection uses the

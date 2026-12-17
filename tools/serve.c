@@ -1991,7 +1991,7 @@ static int node_option_arity(const char *key)
     for (size_t i = 0; i < sizeof one / sizeof one[0]; ++i)
         if (!strcmp(key, one[i])) return 1;
     if (!strcmp(key, "--mine-devnet")) return 2;
-    if (!strcmp(key, "--mine-testnet")) return 4;
+    if (!strcmp(key, "--mine-testnet") || !strcmp(key, "--mine-mainnet")) return 4;
     return -1;
 }
 
@@ -2098,6 +2098,7 @@ int main(int argc, char **argv)
                         " [--max-inbound COUNT] [--no-listen] [--seed-mode] [--prune COUNT]"
                         " [--rpc LOOPBACK:PORT] [--mine-devnet PAYOUT_HASH BLOCKS|continuous]"
                         " [--mine-testnet PAYOUT_HASH BLOCKS|continuous RELAY_IP:PORT OBSERVER_IP:PORT]"
+                        " [--mine-mainnet PAYOUT_HASH BLOCKS|continuous RELAY_IP:PORT OBSERVER_IP:PORT]"
                         " [--mining-threads COUNT] [--mining-full-memory]\n"
                         "       %s node --network devnet|testnet|mainnet [--experimental-mainnet]"
                         " [--data-dir DIR] [--p2p HOST:PORT]"
@@ -2113,8 +2114,8 @@ int main(int argc, char **argv)
     const char *rpc_host = NULL, *rpc_port = NULL, *rpc_token_arg = NULL;
     char rpc_token[XSL_RPC_TOKEN_MAX + 1] = {0};
     const char *rpc_cookie_mirror = NULL;
-    XslTestnetMiningPeers mining_peers;
-    int testnet_mining = 0;
+    XslPublicMiningPeers mining_peers;
+    int public_mining = 0;
     uint64_t prune = 0;
 #else
     if (argc < 5) {
@@ -2240,10 +2241,13 @@ int main(int argc, char **argv)
         }
         int devnet_flag = !strcmp(argv[i], "--mine-devnet");
         int testnet_flag = !strcmp(argv[i], "--mine-testnet");
-        if (devnet_flag || testnet_flag) {
-            int args = testnet_flag ? 4 : 2;
+        int mainnet_flag = !strcmp(argv[i], "--mine-mainnet");
+        int public_flag = testnet_flag || mainnet_flag;
+        if (devnet_flag || public_flag) {
+            int args = public_flag ? 4 : 2;
             if (mining_requested || i + args >= argc ||
-                net != (testnet_flag ? XSL_TESTNET : XSL_DEVNET)) {
+                net != (devnet_flag ? XSL_DEVNET : testnet_flag ? XSL_TESTNET : XSL_MAINNET) ||
+                (mainnet_flag && !named)) {
                 fputs("Use one mining mode on its matching network, with all required arguments.\n",
                       stderr);
                 return 2;
@@ -2259,15 +2263,16 @@ int main(int argc, char **argv)
                       stderr);
                 return 2;
             }
-            if (testnet_flag &&
+            if (public_flag &&
                 (!parse_miner_peer(argv[i + 3], &mining_peers.relay) ||
                  !parse_miner_peer(argv[i + 4], &mining_peers.observer) ||
                  xsl_peer_same(&mining_peers.relay, &mining_peers.observer))) {
-                fputs("Testnet mining needs two distinct numeric relay and observer endpoints.\n", stderr);
+                fprintf(stderr, "%s mining needs two distinct numeric relay and observer endpoints.\n",
+                        mainnet_flag ? "Mainnet" : "Testnet");
                 return 2;
             }
             mining_requested = 1;
-            testnet_mining = testnet_flag;
+            public_mining = public_flag;
             mining_blocks = (unsigned)n;
             i += args;
             continue;
@@ -2338,7 +2343,7 @@ int main(int argc, char **argv)
 
 #ifdef XSL_FOLLOW_ENABLED
     if ((mining_threads || mining_full_memory) && !mining_requested) {
-        fputs("Mining options require --mine-devnet or --mine-testnet.\n", stderr);
+        fputs("Mining options require --mine-devnet, --mine-testnet or --mine-mainnet.\n", stderr);
         return 2;
     }
     if (named && !rpc_host) {
@@ -2367,28 +2372,35 @@ int main(int argc, char **argv)
     }
     if (!configured_inbound && seed_mode) inbound_limit = 256;
     if (no_listen) { inbound_limit = 0; seed_mode = 0; }
-    if (testnet_mining) {
+    if (public_mining) {
         size_t place = upstream_count;
         for (size_t i = 0; i < upstream_count; ++i) {
             XslNumericPeer candidate;
             if (!xsl_peer_numeric(upstream[i].host, upstream[i].port, &candidate)) continue;
             if (xsl_peer_same(&candidate, &mining_peers.observer)) {
-                fputs("The testnet observer is not an outbound sync peer.\n", stderr);
+                fputs("The public mining observer is not an outbound sync peer.\n", stderr);
                 return 2;
             }
             if (xsl_peer_same(&candidate, &mining_peers.relay) && place == upstream_count)
                 place = i;
         }
-        if (place == upstream_count) {
+        int relay_exists = place < upstream_count;
+        if (!relay_exists) {
             if (upstream_count == XSL_FOLLOW_MAX) {
-                fputs("No outbound slot remains for the configured testnet mining relay.\n", stderr);
+                fputs("No outbound slot remains for the configured public mining relay.\n", stderr);
                 return 2;
             }
             ++upstream_count;
         }
-        memmove(upstream + 1, upstream, place * sizeof *upstream);
-        memcpy(upstream[0].host, mining_peers.relay.host, sizeof mining_peers.relay.host);
-        memcpy(upstream[0].port, mining_peers.relay.port, sizeof mining_peers.relay.port);
+        if (relay_exists) {
+            XslFollowPeer relay = upstream[place];
+            memmove(upstream + 1, upstream, place * sizeof *upstream);
+            upstream[0] = relay;
+        } else {
+            memmove(upstream + 1, upstream, (upstream_count - 1) * sizeof *upstream);
+            memcpy(upstream[0].host, mining_peers.relay.host, sizeof mining_peers.relay.host);
+            memcpy(upstream[0].port, mining_peers.relay.port, sizeof mining_peers.relay.port);
+        }
     }
     size_t operator_seed_count = seed_count;
     if (net != XSL_DEVNET && !no_dns_seeds) {
@@ -2541,7 +2553,7 @@ int main(int argc, char **argv)
         endpoint_text(listen_address, sizeof listen_address, bound_host, service);
         advertised = listen_address;
     }
-    if (testnet_mining &&
+    if (public_mining &&
         (mining_endpoint_is_self(&mining_peers.relay, (struct sockaddr *)&local, local_len,
                                  service, external_addr) ||
          mining_endpoint_is_self(&mining_peers.observer, (struct sockaddr *)&local, local_len,
@@ -2561,7 +2573,7 @@ int main(int argc, char **argv)
     }
     OutboundContext outbound = {net, database, external_addr, service,
                                 advertised,
-                                testnet_mining ? &mining_peers.observer : NULL,
+                                public_mining ? &mining_peers.observer : NULL,
                                 (const struct sockaddr *)&local, local_len};
     XslFollow *manager = xsl_follow_start(upstream, upstream_count,
                                            saved_upstream, saved_upstream_count,
@@ -2579,7 +2591,7 @@ int main(int argc, char **argv)
     XslNodeMiner *miner = mining_requested ?
         xsl_node_miner_start(net, database, mining_payout, mining_blocks,
                              mining_threads, mining_full_memory,
-                             testnet_mining ? &mining_peers : NULL, xsl_relay_has_hello,
+                             public_mining ? &mining_peers : NULL, xsl_relay_has_hello,
                              prepare_mining_template, relay_mined, prune_after_tip) :
         NULL;
     if (miner && (mining_threads || mining_full_memory))

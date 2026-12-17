@@ -57,7 +57,7 @@ static int options(int argc, char **argv, Options *o)
         else if (!strcmp(key, "--worker")) o->worker = *v ? v : "default";
         else if (!strcmp(key, "--ca-file")) o->ca_file = v;
         else if (!strcmp(key, "--network")) {
-            if (!strcmp(v, "mainnet")) network = XSL_MAINNET;
+            if (!strcmp(v, "mainnet")) return 0;
             else if (!strcmp(v, "testnet")) network = XSL_TESTNET;
             else if (!strcmp(v, "devnet")) network = XSL_DEVNET;
             else return 0;
@@ -215,7 +215,7 @@ int main(int argc, char **argv)
 {
     Options o = {0};
     if (!options(argc, argv, &o)) {
-        fprintf(stderr, "usage: %s --pool ws[s]://host/path --network devnet|testnet|mainnet"
+        fprintf(stderr, "usage: %s --pool ws[s]://host/path --network devnet|testnet"
                         " (--to ADDRESS | --wallet PATH) [--worker NAME] [--threads N] [--mode light|full] [--ca-file PEM]\n", argv[0]);
         return 2;
     }
