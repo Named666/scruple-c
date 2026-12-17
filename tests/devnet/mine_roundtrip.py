@@ -126,13 +126,14 @@ def c_replay(probe, oracle, blocks):
 
 def rust_utxo_set(port, cookie, blocks):
     address_hashes = sorted({o["addr_hash"] for b in blocks for tx in b["txs"] for o in tx["outputs"]})
-    records = rpc(port, cookie, "utxos", addr_hashes=address_hashes)
     ans = set()
-    for record in records:
-        point, item = record["outpoint"], record["utxo"]
-        o = item["output"]
-        ans.add((point["height"], point["tx_index"], point["out_index"], bytes(item["txid"]).hex(),
-                 o["addr_version"], bytes(o["addr_hash"]).hex(), o["amount"], int(item["is_coinbase"])))
+    for start in range(0, len(address_hashes), 1000):
+        records = rpc(port, cookie, "utxos", addr_hashes=address_hashes[start:start + 1000])
+        for record in records:
+            point, item = record["outpoint"], record["utxo"]
+            o = item["output"]
+            ans.add((point["height"], point["tx_index"], point["out_index"], bytes(item["txid"]).hex(),
+                     o["addr_version"], bytes(o["addr_hash"]).hex(), o["amount"], int(item["is_coinbase"])))
     return ans
 
 

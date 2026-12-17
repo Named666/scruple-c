@@ -9,13 +9,14 @@ import sys
 
 
 MAX_BLOCK = 1_000_000
-MAX_RPC_REPLY = 2 * MAX_BLOCK + 32_768
+# Verbose block JSON can expand a legal 1 MB wire block beyond its raw hex size.
+MAX_RPC_REPLY = 8 * MAX_BLOCK + 65_536
 HASH = re.compile(r"[0-9a-f]{64}")
 
 
-def rpc(port, cookie, method, **params):
+def rpc(port, cookie, method, rpc_timeout=20, **params):
     payload = json.dumps({"method": method, "params": params}).encode()
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=rpc_timeout)
     try:
         conn.request("POST", "/", payload, {
             "Content-Type": "application/json", "X-Scruple-Cookie": cookie

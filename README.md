@@ -1,4 +1,4 @@
-# scruple-c
+# scruple-c [EXPERIMENTAL : DO NOT USE IN PRODUCTION]
 
 An independent C99 implementation of [Scruple](https://scruple.money/spec/).
 The parity target is the official Rust release **v0.0.7** at

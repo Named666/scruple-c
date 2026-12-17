@@ -1,15 +1,19 @@
 # Prove a standalone C node on public testnet
 
 The C validating daemon supports devnet and testnet. Named launch can
-opt into experimental mainnet validation, with genesis and peer startup
-verified on loopback only. Mainnet mining is still disabled. The stock Rust
-daemon supports all three networks. The C node has validated, served and
-mined blocks against independent Rust peers on isolated testnet; no C
-public-testnet result is recorded here.
+opt into experimental mainnet validation. The [loopback suite](../tests/p2p/named_node_roundtrip.py)
+includes genesis, peer startup and replay of historical mainnet blocks 1–62.
+Standalone mainnet mining is still disabled. See the [mainnet readiness review](MAINNET-READINESS.md).
+The stock Rust
+daemon supports all three networks. On 2026-12-16, fresh outbound-only C and
+Rust `f93e2e6` testnet observers both reached height 1,941 and agreed on the
+active tip; exact raw block bytes matched at that height. This records public
+testnet observation only. Public inbound serving, public testnet mining and
+restart/catch-up on the public chain have not been verified.
 
-Prove sync and serving first, without a wallet, mining, or opening an Internet
-listener. This is an acceptance procedure, not a claim that it has been run
-on the public chain.
+Prove sync and serving without a wallet, mining, or opening an Internet
+listener. The outbound testnet observation above has run; use this procedure
+to repeat it and extend coverage to restart and serving checks.
 
 ## 1. Start with a clean node and an independent reference
 
@@ -97,6 +101,14 @@ checks its fee, new outputs, and the coinbase fee reward. Block 61 is the
 first target with 60 prior intervals; block 62 is the first to drop genesis
 from the LWMA window. This is early-chain evidence, not proof of public
 mainnet sync or readiness to mine.
+
+An additional direct-RPC replay accepted canonical mainnet blocks 1–2,112
+in C and compared every raw block, header, cumulative work and complete UTXO
+set with Rust `f93e2e6`. C restarted at 2,111 before accepting 2,112, which
+crosses the first RandomX seed transition. Reproduce with
+`tests/p2p/fetch_mainnet_fixture.py` and
+`tests/p2p/mainnet_transition_roundtrip.py`. This does not establish full
+live mainnet catch-up; see the [readiness review](MAINNET-READINESS.md).
 
 The primary differential suite targets the pinned [Rust v0.0.7 release][v007].
 For backward compatibility, the same CI job also repeats the historical

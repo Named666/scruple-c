@@ -2395,7 +2395,8 @@ int main(int argc, char **argv)
         static const XslFollowPeer mainnet_seeds[] = {
             {"seed1.scruple.money", "18333"},
             {"seed2.scruple.money", "18333"},
-            {"seed3.scruple.money", "18333"}
+            {"seed3.scruple.money", "18333"},
+            {"vm-2294.lnvps.cloud", "18333"}
         };
         static const XslFollowPeer testnet_seeds[] = {
             {"seed1.testnet.scruple.money", "28333"},
