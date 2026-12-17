@@ -186,6 +186,15 @@ XslMultisigPairStatus xsl_multisig_pair_accept_share(XslMultisigPairSession *s, 
     return accept(s, preferred, r->key, NULL, 0, r->role, r->label, allow, cancel, context);
 }
 
+XslMultisigPairStatus xsl_multisig_pair_accept_paper_key(XslMultisigPairSession *s, size_t preferred,
+    const uint8_t key[XSL_SQISIGN_KEY_BYTES], int allow, int (*cancel)(void *), void *context)
+{
+    if (!s || !key) return XSL_MS_PAIR_INVALID;
+    if (cancel && cancel(context)) return XSL_MS_PAIR_CANCELLED;
+    if (!xsl_sqi_validate_public_curve(key)) return XSL_MS_PAIR_INVALID;
+    return accept(s, preferred, key, NULL, 0, 2, "Paper Backup", allow, cancel, context);
+}
+
 int xsl_multisig_pair_final(const XslMultisigPairSession *s, int compact, XslMultisigFinal *out)
 {
     if (!s || !out || xsl_multisig_pair_pending(s)) return 0;

@@ -36,6 +36,13 @@ XslMultisigPairStatus xsl_multisig_pair_accept_share(XslMultisigPairSession *, s
     const XslMultisigKeyShare *, int allow_downgrade, XslVerifySignature, void *verify_context,
     int (*cancelled)(void *), void *cancel_context, XslMultisigProofStatus *proof);
 
+/* Intended for explicitly trusted paper recovery public keys. A raw key has
+ * no proof of possession or network tag. Validate the curve and reject
+ * reused keys before allowing the explicit single-address downgrade. */
+XslMultisigPairStatus xsl_multisig_pair_accept_paper_key(XslMultisigPairSession *, size_t preferred,
+    const uint8_t key[XSL_SQISIGN_KEY_BYTES], int allow_downgrade,
+    int (*cancelled)(void *), void *cancel_context);
+
 /* Requires all slots. A borrowed canonical view; never free it with
  * xsl_multisig_final_free. Do not use it after changing/freeing the session. */
 int xsl_multisig_pair_final(const XslMultisigPairSession *, int compact, XslMultisigFinal *);

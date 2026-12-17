@@ -37,7 +37,7 @@ typedef struct {
     XslMultisigPairSession *session;
     XslMultisigResponse *pending;
     XslMultisigKeyShare paper;
-    gboolean has_paper;
+    gboolean has_paper, paper_is_hex;
     char *password_copy;
     XslMultisigInvite invite;
     XslWalletMultisigPoolStatus prepare_result;
@@ -138,7 +138,10 @@ static void work(GTask *task, gpointer source, gpointer data, GCancellable *canc
         }
         free(keys);
     } else {
-        if (p->has_paper)
+        if (p->has_paper && p->paper_is_hex)
+            p->accept_result = xsl_multisig_pair_accept_paper_key(p->session, 0, p->paper.key,
+                p->allow_downgrade, cancelled, cancel);
+        else if (p->has_paper)
             p->accept_result = xsl_multisig_pair_accept_share(p->session, 0, &p->paper, p->allow_downgrade,
                 xsl_verify_signature_reference, NULL, cancelled, cancel, &p->proof);
         else
@@ -155,6 +158,8 @@ static void work(GTask *task, gpointer source, gpointer data, GCancellable *canc
 
 static const char *rejection(const Pair *p)
 {
+    if (p->has_paper && p->paper_is_hex && p->accept_result == XSL_MS_PAIR_INVALID)
+        return "The paper public key is not a valid SQIsign Level 1 curve.";
     if (p->accept_result == XSL_MS_PAIR_POOL) return "The response has the wrong number of address keys.";
     if (p->accept_result == XSL_MS_PAIR_COLLISION) return "This device duplicates an existing vault key.";
     if (p->accept_result == XSL_MS_PAIR_PROOF && p->proof == XSL_MS_POP_WRONG_NETWORK)
@@ -465,29 +470,68 @@ static void paste(Pair *p)
     launch(p);
 }
 
+static gboolean paper_hex(const char *input, uint8_t key[XSL_SQISIGN_KEY_BYTES])
+{
+    if (strlen(input) != 2u*XSL_SQISIGN_KEY_BYTES) return FALSE;
+    for (size_t i = 0; i < XSL_SQISIGN_KEY_BYTES; ++i) {
+        int hi = g_ascii_xdigit_value(input[2*i]), lo = g_ascii_xdigit_value(input[2*i+1]);
+        if (hi < 0 || lo < 0) return FALSE;
+        key[i] = (uint8_t)(hi*16+lo);
+    }
+    return TRUE;
+}
+
+static gboolean confirm_paper_hex(Pair *p, const char *hex)
+{
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Confirm unsigned paper public key",
+        GTK_WINDOW(p->dialog), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Use this public key", GTK_RESPONSE_ACCEPT, NULL);
+    g_object_ref_sink(dialog);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    GtkWidget *notice = gtk_label_new("This key has no signed proof of ownership or network tag. Compare the full public key with your paper backup before using it.");
+    gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(notice), 60);
+    gtk_box_pack_start(GTK_BOX(box), notice, FALSE, FALSE, 6);
+    GtkWidget *key = gtk_label_new(hex);
+    gtk_label_set_selectable(GTK_LABEL(key), TRUE);
+    gtk_label_set_line_wrap(GTK_LABEL(key), TRUE);
+    gtk_label_set_line_wrap_mode(GTK_LABEL(key), PANGO_WRAP_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(key), 56);
+    gtk_box_pack_start(GTK_BOX(box), key, FALSE, FALSE, 6);
+    gtk_widget_show_all(dialog);
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    if (!p->destroyed) gtk_widget_destroy(dialog);
+    g_object_unref(dialog);
+    return response == GTK_RESPONSE_ACCEPT && !p->destroyed && current(p);
+}
+
 static void import_paper(Pair *p)
 {
     gchar *input = g_strdup(gtk_entry_get_text(GTK_ENTRY(p->input)));
     g_strstrip(input);
-    XslMultisigKeyShare share;
-    const gboolean ok = strlen(input) < ENTRY_LIMIT &&
-        xsl_multisig_key_share_decode(input, strlen(input), &share);
+    XslMultisigKeyShare share = {0};
+    const gboolean raw_key = paper_hex(input, share.key);
+    const gboolean ok = raw_key || (strlen(input) < ENTRY_LIMIT &&
+        xsl_multisig_key_share_decode(input, strlen(input), &share));
+    if (raw_key && !confirm_paper_hex(p, input)) { g_free(input); return; }
     g_free(input);
-    /* Standalone proofs sign the public key and network, not the role or
-     * label. This explicit action chooses Paper Backup independently. */
+    /* Role and label describe the locally chosen slot, not the input. */
     gtk_entry_set_text(GTK_ENTRY(p->input), "");
     xsl_multisig_response_free(p->pending);
     p->pending = NULL;
     p->has_paper = FALSE;
     set_action(p, DOWNGRADE, FALSE);
     if (!ok) {
-        status(p, "Paste a signed paper backup Key Share (xslms1:k:). Do not enter recovery words.");
+        status(p, "Paste 166 public-key hex characters or a signed Key Share (xslms1:k:). Do not enter recovery words.");
         return;
     }
     share.role = 2; /* Rust CosignerRole::OfflineBackup */
     g_strlcpy(share.label, "Paper Backup", sizeof share.label);
     p->paper = share;
     p->has_paper = TRUE;
+    p->paper_is_hex = raw_key;
     p->allow_downgrade = FALSE;
     xsl_msqr_assembler_reset(p->frames);
     launch(p);
@@ -582,7 +626,7 @@ void scruple_gui_vault_pair_run(GtkWindow *parent, const char *path,
     p.dialog = gtk_dialog_new_with_buttons("Set up offline devnet vault", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_Close", GTK_RESPONSE_CLOSE, "_Prepare invitation", PREPARE,
-        "_Verify response", VERIFY, "_Import signed paper key", IMPORT_PAPER,
+        "_Verify response", VERIFY, "_Import paper public key", IMPORT_PAPER,
         "Use one address for the _entire vault", DOWNGRADE,
         "_Save verified vault…", SAVE, NULL);
     g_object_ref_sink(p.dialog);

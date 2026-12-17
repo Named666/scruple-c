@@ -67,7 +67,7 @@ static int poll_again(Work *w)
 int main(void)
 {
     XslNodeMiner m = {.net = XSL_TESTNET, .ready = ready,
-        .testnet = {.relay = {"127.0.0.1", "28333"}, .observer = {"127.0.0.1", "28334"}}};
+        .public_peers = {.relay = {"127.0.0.1", "28333"}, .observer = {"127.0.0.1", "28334"}}};
     assert(!pthread_mutex_init(&m.lock, NULL));
     local.height = 50;
     local.id[0] = 1;

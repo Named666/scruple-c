@@ -326,6 +326,8 @@ jobs:
             "$scratch/pair-rotating.json" "$PWD/upstream/target/release/examples/c_multisig_gui_pair_oracle" rotating
           xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" build/gui-native/native-vault-pair-gtk-test \
             "$scratch/pair-paper.json" "$PWD/upstream/target/release/examples/c_multisig_gui_pair_oracle" paper
+          xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" build/gui-native/native-vault-pair-gtk-test \
+            "$scratch/pair-paper-hex.json" "$PWD/upstream/target/release/examples/c_multisig_gui_pair_oracle" paper-hex
           TMPDIR="$scratch" build/gui-native/native-devnet-test build/scruple-c-node
           TMPDIR="$scratch" xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
             build/gui-native/native-wallet-dialog-test
